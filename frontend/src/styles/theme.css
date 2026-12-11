@@ -1,0 +1,119 @@
+/*
+ * 主题变量：整个界面的颜色、字体、圆角、宽度都在这里定义。
+ * 想调整风格，只改这个文件即可，组件里不写死任何颜色。
+ *
+ *   - 浅色主题写在 :root，深色主题写在 [data-theme='dark']，黑色写在 [data-variant='black']（在深色基础上换底色）；
+ *   - 左下角头像菜单的“外观”可以切换 浅色 / 深色 / 黑色 / 跟随系统（记在浏览器里）；
+ *   - 详细说明见 docs/design/08-界面风格.md。
+ *
+ * 配色取自软件徽标（饭团）：深海军蓝（#111a2b）做文字和结构，亮蓝做强调色，
+ * 底色是偏冷的白和浅灰；版式：正文不用气泡、代码用等宽字体。
+ * 强调色在浅色主题里比徽标的亮蓝略深一点（#1468cc），白字放在上面才看得清；
+ * 深色主题直接用徽标的亮蓝（#38a9f5），按钮上的字改用深蓝。
+ */
+
+:root {
+  /* 告诉浏览器当前是浅色界面：原生控件（下拉框弹出的选项列表、滚动条、日期选择）跟着用浅色 */
+  color-scheme: light;
+  /* —— 颜色：浅色主题 —— */
+  --color-bg: #f6f8fb;             /* 页面底色（冷白） */
+  --color-sidebar: #edf1f6;        /* 左侧栏底色 */
+  --color-surface: #ffffff;        /* 卡片、输入框、弹窗 */
+  --color-surface-2: #e8edf4;      /* 悬停、用户消息、次级块 */
+  --color-border: #dce3ec;         /* 分割线、边框 */
+  --color-border-strong: #c3ccd9;
+  --color-text: #111a2b;           /* 正文（徽标的深海军蓝） */
+  --color-text-muted: #5c6678;     /* 次要文字 */
+  --color-accent: #1468cc;         /* 强调色（亮蓝）：主按钮、选中项、链接 */
+  --color-accent-hover: #0f55a8;
+  --color-accent-soft: #e6f0fc;    /* 强调色的浅底 */
+  --color-on-accent: #ffffff;      /* 强调色上的文字 */
+  --color-code-bg: #eef2f7;        /* 代码块底色 */
+  --color-overlay: rgba(17, 26, 43, 0.38); /* 弹窗遮罩 */
+
+  /* 状态色：成功 / 无数据 / 失败 / 已拒绝 */
+  --color-ok: #2e7d4f;
+  --color-empty: #9a640c;
+  --color-error: #c0392b;
+  --color-denied: #6b4fc0;
+
+  /* —— 字体 —— */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  /* 答复正文字体。想要衬线体的阅读感，可以改成 var(--font-serif)。 */
+  --font-answer: var(--font-sans);
+  --font-serif: 'Source Han Serif SC', 'Noto Serif SC', 'Songti SC', Georgia, serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-size: 14px;
+  --font-size-answer: 15px;
+  --line-height-answer: 1.7;
+
+  /* —— 形状与尺寸 —— */
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 16px;
+  --shadow: 0 1px 2px rgba(17, 26, 43, 0.05), 0 4px 16px rgba(17, 26, 43, 0.07);
+  --sidebar-width: 268px;
+  --chat-width: 780px;              /* 对话内容的最大宽度 */
+  --page-width: 1100px;             /* 知识库、故障、资源管理、设定等页面内容的最大宽度 */
+  --page-width-wide: 1280px;        /* 表格多的页面（知识库）用的最大宽度 */
+  --browser-width: 46vw;            /* 右侧内置浏览器的默认宽度（可拖动调整） */
+}
+
+/* —— 按屏幕宽度放大内容区 ——
+   宽度以浏览器里的 CSS 像素算：2560×1440 的屏幕开 125% 缩放约 2048 宽，开 150% 约 1707 宽，
+   1920×1080 开 100% 是 1920 宽。屏幕越宽，内容区越宽，避免右边空一大片。 */
+@media (max-width: 1180px) {
+  :root { --sidebar-width: 236px; }
+}
+@media (min-width: 1600px) {
+  :root { --page-width: 1320px; --page-width-wide: 1480px; --chat-width: 860px; --sidebar-width: 280px; }
+}
+@media (min-width: 1960px) {
+  :root { --page-width: 1560px; --page-width-wide: 1720px; --chat-width: 940px; --sidebar-width: 292px; }
+}
+@media (min-width: 2400px) {
+  :root { --page-width: 1840px; --page-width-wide: 2000px; --chat-width: 1020px; }
+}
+
+[data-theme='dark'] {
+  /* 深色界面：原生控件也用深色，否则下拉框的选项列表是白底，文字看不清 */
+  color-scheme: dark;
+  --color-bg: #131b28;             /* 带一点海军蓝的深色 */
+  --color-sidebar: #0e1520;
+  --color-surface: #1a2433;
+  --color-surface-2: #222d3e;
+  --color-border: #2b3748;
+  --color-border-strong: #3d4b60;
+  --color-text: #e7ecf3;
+  --color-text-muted: #9ba7b9;
+  --color-accent: #38a9f5;         /* 徽标的亮蓝 */
+  --color-accent-hover: #5cbaf7;
+  --color-accent-soft: #12324d;
+  --color-on-accent: #0b1524;      /* 亮蓝上用深蓝字，白字看不清 */
+  --color-code-bg: #0d131d;
+  --color-overlay: rgba(0, 0, 0, 0.55);
+
+  --color-ok: #6cc28a;
+  --color-empty: #e3ac4f;
+  --color-error: #f0857a;
+  --color-denied: #ae97f0;
+
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+/* 黑色：深色主题的一种，底色换成近黑的中性灰（不带蓝），强调色仍是徽标的亮蓝。
+   只覆盖底色、边框和文字，其余（状态色、按钮上的字）沿用上面的深色。 */
+[data-theme='dark'][data-variant='black'] {
+  --color-bg: #19191b;
+  --color-sidebar: #111112;
+  --color-surface: #242426;
+  --color-surface-2: #2e2e31;
+  --color-border: #333336;
+  --color-border-strong: #4a4a4f;
+  --color-text: #ececec;
+  --color-text-muted: #a1a1a6;
+  --color-accent-soft: #14304a;
+  --color-code-bg: #101011;
+  --color-overlay: rgba(0, 0, 0, 0.6);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 20px rgba(0, 0, 0, 0.45);
+}

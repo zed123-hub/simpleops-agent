@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题
+    url: https://github.com/zed123-hub/simpleops-agent/security/advisories/new
+    about: 漏洞请走私密报告，不要发公开的 Issue
+  - name: 使用手册
+    url: https://github.com/zed123-hub/simpleops-agent/tree/main/docs/manual/zh
+    about: 安装、接入资源、知识库、故障和任务的用法

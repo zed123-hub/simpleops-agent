@@ -1,0 +1,7 @@
+# 构建镜像时不需要送进去的东西（镜像里的前端和后端都在构建过程中现打）。
+.git
+bin
+dist
+frontend/dist
+frontend/node_modules
+examples

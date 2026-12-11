@@ -1,0 +1,341 @@
+// 对话的状态和逻辑（Vue 组合式函数）。ChatView 和故障详情只负责显示，所有“发生了什么”都在这里处理。
+//
+// 回答在服务端后台进行，页面只是“看”它：关掉页面、断网、切到别的会话都不会让回答停下，
+// 回来打开这个会话时接着看（后端先补发到目前为止的进度，再推后续的）。停止要点“停止”按钮（调停止接口）。
+//
+// 一次提问时，页面上的变化依次是：
+//   1. 立刻显示用户的问题，并放一条“草稿”助手消息；
+//   2. 收到 queued：名额满了在排队，草稿显示“排队中，前面还有 N 个”；
+//   3. 收到 started：开始回答；收到 retrying：模型繁忙（例如 429 限流），显示“几秒后重试”；
+//   4. 收到 tool_start / tool_end：在草稿里更新“工作步骤”；
+//   5. 收到 answer_delta：把文字追加到草稿正文（逐字出现）；收到 draft_reset：刚才的文字只是中间想法，清空正文；
+//   6. 收到 done：用最终答复和来源替换草稿（被停止的答复带“已手动停止”的说明）。
+//
+// 连接中途断了（没收到 done）：自动重新订阅，后端从头补发进度，草稿清空后重放一遍，不会重复也不会漏。
+
+import { computed, ref } from 'vue'
+import { askPath, getTurn, listMessages, stopTurn, turnEventsPath } from '../../api/endpoints'
+import { ApiError } from '../../api/http'
+import { openStream, type StreamEvent } from '../../api/sse'
+import type { ChatAttachment, ConversationMemory, Message, Step, TurnState } from '../../api/types'
+import { t } from '../../shared/i18n'
+
+/** 一次“看回答”的结果 */
+type WatchResult =
+  | { kind: 'done' } // 收到了 done，草稿就是最终答复
+  | { kind: 'gone' } // 回答在断开的这段时间里结束了（或在别的实例上结束了），要重新载入消息
+  | { kind: 'detached' } // 页面切到了别的会话，不用再管
+  | { kind: 'rejected'; error: ApiError } // 提问被拒绝（例如会话正在回答上一个问题）
+
+/** 打开一个事件流：onEvent 逐条收到事件，流结束时返回；signal 取消时断开 */
+type Opener = (onEvent: (e: StreamEvent) => void, signal: AbortSignal) => Promise<void>
+
+export function useChat() {
+  const messages = ref<Message[]>([])
+  /** 记忆摘要：较早的消息已经并进摘要（原消息照常显示，页面在分隔处画一条线） */
+  const memory = ref<ConversationMemory | null>(null)
+  /** 进行中的回答（谁问的、能不能停）；没有时为 null */
+  const turn = ref<TurnState | null>(null)
+  /** 这个会话有进行中的回答（自己问的、或者故障会话里别人问的、自动调查的） */
+  const sending = ref(false)
+  /** 已经点了停止，等后端保存好“已停止”的答复 */
+  const stopping = ref(false)
+  const error = ref('')
+  /** 当前用户能不能停止进行中的回答 */
+  const canStop = computed(() => sending.value && !!turn.value?.can_stop)
+
+  let conversation = 0 // 正在看的会话
+  let controller: AbortController | null = null // 当前这次“看”的连接；切换会话时断开（回答照常进行）
+
+  /** 不看了：断开连接、清掉进行中的状态。后端的回答不受影响。 */
+  function detach() {
+    controller?.abort()
+    controller = null
+    sending.value = false
+    stopping.value = false
+    turn.value = null
+  }
+
+  /** 载入某个会话：历史消息、记忆摘要；有进行中的回答就接着看 */
+  async function load(conversationId: number) {
+    detach()
+    conversation = conversationId
+    error.value = ''
+    const data = await listMessages(conversationId)
+    if (conversation !== conversationId) return // 载入期间切到了别的会话
+    messages.value = data.messages
+    memory.value = data.memory
+    if (data.turn) {
+      const question = messages.value[messages.value.length - 1]
+      void watchTurn(conversationId, data.turn, question?.role === 'user' ? question : undefined)
+    }
+  }
+
+  /**
+   * 提问。onChanged 在回答开始和结束时各调用一次（用来刷新会话列表：新标题、“回答中”）。
+   * attachments 是随问题发送的附件（已经上传好）。返回 false 表示提问没被接受（例如附件已失效），
+   * 页面可以把输入的文字和附件放回输入框。
+   */
+  async function ask(
+    conversationId: number,
+    question: string,
+    onChanged?: () => void,
+    attachments: ChatAttachment[] = [],
+    options: { forceKnowledge?: boolean } = {},
+  ): Promise<boolean> {
+    if (sending.value || (!question.trim() && !attachments.length)) return false
+    conversation = conversationId
+    error.value = ''
+    messages.value.push({
+      id: Date.now(), role: 'user', content: question || t('请看附件。'), created_at: new Date().toISOString(),
+      attachments: attachments.length ? attachments : undefined,
+    })
+    const questionMsg = messages.value[messages.value.length - 1]
+    // force_knowledge：答复下面点了“查知识库再答”，第一步必须检索知识库
+    const body = { content: question, attachment_ids: attachments.map((a) => a.id), force_knowledge: options.forceKnowledge || undefined }
+
+    let started = false
+    const post: Opener = (onEvent, signal) =>
+      openStream(askPath(conversationId), { body, signal }, (e) => {
+        if (!started) {
+          started = true
+          onChanged?.()
+        }
+        onEvent(e)
+      })
+    // 自己问的，自己能停。
+    const mine: TurnState = { id: 0, status: 'running', asked_by: '', started_at: questionMsg.created_at, live: true, can_stop: true }
+    const result = await watchTurn(conversationId, mine, questionMsg, post)
+    onChanged?.()
+    return result !== 'rejected'
+  }
+
+  /**
+   * 看一个进行中的回答，直到它结束或页面切走。first 是第一次订阅用的连接（提问时就是提问请求本身），
+   * 之后断线重连都用“重新订阅”接口。
+   */
+  async function watchTurn(conversationId: number, state: TurnState | null, question?: Message, first?: Opener): Promise<WatchResult['kind']> {
+    const ctl = new AbortController()
+    controller = ctl
+    sending.value = true
+    stopping.value = false
+    turn.value = state
+    messages.value.push(newDraft(state))
+    const draft = messages.value[messages.value.length - 1]
+
+    const result = await follow(conversationId, draft, question, ctl.signal, first)
+    if (controller !== ctl) return 'detached' // 已经切到别的会话（或重新载入了），这次的结果不用了
+    controller = null
+    sending.value = false
+    stopping.value = false
+    turn.value = null
+
+    switch (result.kind) {
+      case 'rejected': {
+        // 提问没被接受：撤掉刚放上去的问题和草稿。
+        messages.value = messages.value.filter((m) => m !== draft && m !== question)
+        const code = result.error.data.code
+        if (code === 'turn_running') {
+          await load(conversationId).catch(() => {}) // 接着看正在进行的那个回答
+          error.value = t('这个会话正在回答上一个问题，等它答完再问。')
+        } else {
+          error.value = result.error.message
+        }
+        break
+      }
+      case 'gone':
+        await load(conversationId).catch((e) => (error.value = (e as Error).message))
+        break
+    }
+    return result.kind
+  }
+
+  /** 订阅回答的进度，断线自动重连。 */
+  async function follow(
+    conversationId: number,
+    draft: Message,
+    question: Message | undefined,
+    signal: AbortSignal,
+    first?: Opener,
+  ): Promise<WatchResult> {
+    const resubscribe: Opener = (onEvent, sig) => openStream(turnEventsPath(conversationId), { signal: sig }, onEvent)
+    let open: Opener = first ?? resubscribe
+    let failures = 0
+    while (true) {
+      let fresh = true
+      let finished = false
+      try {
+        await open((e) => {
+          // 每次（重新）订阅，后端都从头补发进度：先清空草稿再重放。
+          if (fresh) {
+            resetDraft(draft)
+            fresh = false
+          }
+          failures = 0
+          if (e.type === 'started') {
+            if (question && !question.asked_by) question.asked_by = e.data.asked_by
+            if (turn.value) turn.value.status = 'running'
+          }
+          applyEvent(draft, e)
+          if (stopping.value && e.type !== 'done') draft.status_note = t('正在停止，保存停止前查到的结果……')
+          if (e.type === 'done') finished = true
+        }, signal)
+        if (finished) return { kind: 'done' }
+      } catch (err) {
+        if (signal.aborted) return { kind: 'detached' }
+        if (err instanceof ApiError) {
+          const code = err.data.code
+          if (first && open === first && fresh) return { kind: 'rejected', error: err }
+          if (code === 'no_turn') return { kind: 'gone' }
+          if (code === 'turn_elsewhere') {
+            // 回答在另一台服务上（多实例部署）：没法订阅实时进度，定时查询，结束后重新载入。
+            draft.status_note = t('这个回答在另一台服务上进行，完成后会自动显示……')
+            await waitUntilFinished(conversationId, signal)
+            return signal.aborted ? { kind: 'detached' } : { kind: 'gone' }
+          }
+          if (err.status === 401 || err.status === 403 || err.status === 404) {
+            draft.error = err.message
+            return { kind: 'done' }
+          }
+        }
+      }
+      if (signal.aborted) return { kind: 'detached' }
+      // 没收到 done 连接就断了：网络中断、服务重启，或者页面太慢被后端断开。等一会儿重新订阅。
+      failures++
+      draft.status_note = t('连接断开，正在重新连接……（回答在服务端照常进行）')
+      await sleep(Math.min(1000 * 2 ** (failures - 1), 10_000), signal)
+      if (signal.aborted) return { kind: 'detached' }
+      open = resubscribe
+    }
+  }
+
+  /** 定时查询进行中的回答，直到它结束（或页面切走） */
+  async function waitUntilFinished(conversationId: number, signal: AbortSignal) {
+    while (!signal.aborted) {
+      await sleep(3000, signal)
+      if (signal.aborted) return
+      try {
+        const { turn: current } = await getTurn(conversationId)
+        if (!current) return
+        turn.value = current
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return
+      }
+    }
+  }
+
+  /**
+   * 停止进行中的回答。后端会中断 Agent（正在执行的命令、查询也会取消），
+   * 并把停止前已经查到的证据保存成一条“已手动停止”的答复，通过 done 推回来。
+   */
+  async function stop() {
+    if (!sending.value || stopping.value || !conversation) return
+    stopping.value = true
+    const draft = messages.value[messages.value.length - 1]
+    if (draft?.id === -1) draft.status_note = t('正在停止，保存停止前查到的结果……')
+    try {
+      await stopTurn(conversation)
+    } catch (e) {
+      stopping.value = false
+      if (draft?.id === -1) draft.status_note = undefined
+      if (e instanceof ApiError && e.data.code === 'no_turn') return // 刚好答完了
+      error.value = (e as Error).message
+    }
+  }
+
+  return { messages, memory, turn, sending, stopping, canStop, error, load, ask, stop, detach }
+}
+
+/** 进行中回答的草稿消息（id 为 -1，答完换成真正的编号） */
+function newDraft(state: TurnState | null): Message {
+  return {
+    id: -1,
+    role: 'assistant',
+    content: '',
+    steps: [],
+    created_at: state?.started_at ?? new Date().toISOString(),
+    queue_position: state?.status === 'queued' ? state.position || 1 : undefined,
+  }
+}
+
+/** 重新订阅前清空草稿（后端会从头补发） */
+function resetDraft(draft: Message) {
+  draft.content = ''
+  draft.steps = []
+  draft.error = undefined
+  draft.status_note = undefined
+  draft.queue_position = undefined
+}
+
+/** 根据一条事件更新草稿消息 */
+function applyEvent(draft: Message, event: StreamEvent) {
+  const steps = (draft.steps ??= [])
+  switch (event.type) {
+    case 'queued':
+      draft.queue_position = event.data.position
+      break
+    case 'started':
+      draft.queue_position = undefined
+      draft.model_name = event.data.model
+      break
+    case 'retrying':
+      draft.status_note = t('{reason}，{wait_seconds} 秒后自动重试（第 {attempt} 次）', { reason: event.data.reason, wait_seconds: event.data.wait_seconds, attempt: event.data.attempt })
+      break
+    case 'tool_start':
+      draft.status_note = undefined
+      steps.push({ ...(event.data as Step), status: 'running' })
+      break
+    case 'tool_end': {
+      const step = steps.find((s) => s.call_id === event.data.call_id)
+      if (step) Object.assign(step, event.data)
+      break
+    }
+    case 'answer_delta':
+      draft.status_note = undefined
+      draft.content += event.data.text
+      break
+    case 'draft_reset':
+      draft.content = ''
+      break
+    case 'error':
+      draft.error = event.data.message
+      break
+    case 'done':
+      draft.id = event.data.message_id
+      draft.created_at = new Date().toISOString() // 和后端一样记答完的时间（复制按钮旁边显示）
+      draft.content = event.data.content
+      draft.sources = event.data.sources
+      draft.stopped = event.data.stopped || undefined
+      draft.error = event.data.error || draft.error
+      draft.model_id = event.data.model_id
+      draft.model_name = event.data.model
+      draft.input_tokens = event.data.input_tokens
+      draft.output_tokens = event.data.output_tokens
+      draft.queue_position = undefined
+      draft.status_note = undefined
+      if (draft.stopped) {
+        for (const step of steps) {
+          if (step.status === 'running') {
+            step.status = 'stopped'
+            step.summary = t('已停止，没有结果')
+          }
+        }
+      }
+      break
+  }
+}
+
+/** 等一段时间；页面切走（signal 取消）时提前结束 */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      { once: true },
+    )
+  })
+}

@@ -1,0 +1,21 @@
+# 演示 Grafana 的数据源：演示项目自己的 Prometheus（demo-prometheus，端口 9190）和 Alertmanager（9193）。
+# Prometheus 的 uid 固定为 demo-prometheus，资源登记里的 grafana_link.datasource_uid 填的就是它。
+# （以前指向 GitLab 自带的 Prometheus 9090；GitLab 的监控是 GitLab 自己的，演示项目不再借用。）
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: demo-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9190
+    isDefault: true
+    editable: false
+  - name: Alertmanager
+    uid: demo-alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://127.0.0.1:9193
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false

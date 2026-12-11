@@ -1,0 +1,160 @@
+<!--
+  左侧栏：
+    品牌 / 收起按钮
+    项目环境选择（ScopePicker.vue：按项目分组的菜单；管理员在最下面有“管理项目和环境…”，跳到资源管理页的“环境与项目”）
+    页面切换：新对话 / 故障 / 知识库 / 资源管理
+      “新对话”（代替原来单独的“新会话”按钮和“对话”）点了就开一个新对话；
+      回到以前的对话点下面会话树里的那一条。正在看一个空的新对话时它是选中状态。
+    会话树（文件夹 + 会话）
+    底部：头像（点开小窗：设定、用量、用户管理、修改密码、外观、退出登录，见 UserMenu.vue）
+-->
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { Scope } from '../../api/types'
+import { t } from '../../shared/i18n'
+import { devAssistantOn, isAdmin } from '../../shared/me'
+import Icon from '../../shared/ui/Icon.vue'
+import ConversationTree from '../conversations/ConversationTree.vue'
+import type { ConversationStore } from '../conversations/useConversations'
+import type { SettingsSection } from '../settings/SettingsView.vue'
+import ScopePicker from './ScopePicker.vue'
+import UserMenu from './UserMenu.vue'
+import { isBlankConversation } from '../conversations/useConversations'
+import logoUrl from '../../assets/brand/logo.png'
+
+export type Tab = 'chat' | 'incidents' | 'tasks' | 'devworks' | 'knowledge' | 'resources' | 'settings'
+
+const props = defineProps<{
+  store: ConversationStore
+  scopes: Scope[]
+  scopeKey: string
+  tab: Tab
+  collapsed: boolean
+}>()
+const emit = defineEmits<{
+  'update:scopeKey': [value: string]
+  'update:tab': [value: Tab]
+  'update:collapsed': [value: boolean]
+  newChat: []
+  select: [id: number]
+  openSettings: [section: SettingsSection | null]
+  changePassword: []
+  logout: []
+  manageScopes: []
+}>()
+
+const tree = ref<InstanceType<typeof ConversationTree> | null>(null)
+const allTabs: { id: Tab; label: string; icon: string; adminOnly?: boolean; beta?: boolean }[] = [
+  { id: 'chat', label: t('新对话'), icon: 'chat' }, // 点它开新对话，不是切到上一个对话
+  { id: 'incidents', label: t('故障'), icon: 'alert' },
+  { id: 'tasks', label: t('任务'), icon: 'clock' },
+  { id: 'devworks', label: t('开发'), icon: 'code', beta: true }, // 运维开发助手（Beta，配置里可以关）：开发单（docs/design/27）
+  { id: 'knowledge', label: t('知识库'), icon: 'book' },
+  { id: 'resources', label: t('资源管理'), icon: 'server', adminOnly: true }, // 资源登记和凭据只有管理员能看能改
+]
+const tabs = computed(() =>
+  allTabs.filter((t) => (!t.adminOnly || isAdmin.value) && (t.id !== 'devworks' || devAssistantOn.value)),
+)
+
+/** 页面切换按钮：“新对话”开新对话，其他切页面 */
+function go(t: Tab) {
+  if (t === 'chat') emit('newChat')
+  else emit('update:tab', t)
+}
+/** 按钮是否选中：“新对话”只在正看着一个空的新对话时选中，看以前的对话时选中的是会话树里那一条 */
+function isActive(t: Tab): boolean {
+  if (t !== 'chat') return props.tab === t
+  const conv = props.store.conversations.value.find((c) => c.id === props.store.activeId.value)
+  return props.tab === 'chat' && (!conv || isBlankConversation(conv))
+}
+
+function select(id: number) {
+  emit('select', id)
+  emit('update:tab', 'chat')
+}
+</script>
+
+<template>
+  <!-- 收起时只显示一列图标 -->
+  <aside v-if="collapsed" class="rail">
+    <button class="icon" :title="t('展开侧栏')" @click="emit('update:collapsed', false)"><Icon name="sidebar" :size="18" /></button>
+    <button
+      v-for="tb in tabs"
+      :key="tb.id"
+      class="icon"
+      :class="{ active: isActive(tb.id) }"
+      :title="tb.label"
+      @click="go(tb.id)"
+    >
+      <Icon :name="tb.icon" :size="18" />
+    </button>
+    <span class="spacer"></span>
+    <UserMenu
+      compact
+      @open-settings="(s) => emit('openSettings', s)"
+      @change-password="emit('changePassword')"
+      @logout="emit('logout')"
+    />
+  </aside>
+
+  <aside v-else class="sidebar">
+    <div class="brand">
+      <img class="logo" :src="logoUrl" alt="" />
+      <strong>SimpleOps</strong>
+      <span class="spacer"></span>
+      <button class="icon" :title="t('收起侧栏')" @click="emit('update:collapsed', true)"><Icon name="sidebar" :size="17" /></button>
+    </div>
+
+    <div class="scope">
+      <span class="muted small">{{ t('项目 / 环境') }}</span>
+      <ScopePicker
+        :scopes="scopes"
+        :model-value="scopeKey"
+        :can-manage="isAdmin"
+        @update:model-value="(v) => emit('update:scopeKey', v)"
+        @manage="emit('manageScopes')"
+      />
+    </div>
+
+    <nav>
+      <button v-for="tb in tabs" :key="tb.id" class="nav-item" :class="{ active: isActive(tb.id) }" @click="go(tb.id)">
+        <Icon :name="tb.icon" /> {{ tb.label }}<span v-if="tb.beta" class="badge beta">Beta</span>
+      </button>
+    </nav>
+
+    <div class="section-head">
+      <span>{{ t('会话') }}</span>
+      <span class="spacer"></span>
+      <button class="icon" :title="t('新建文件夹')" @click="tree?.newFolder()"><Icon name="folder-plus" :size="15" /></button>
+    </div>
+    <div class="tree-scroll">
+      <ConversationTree ref="tree" :store="props.store" @select="select" />
+    </div>
+
+    <footer>
+      <UserMenu
+        @open-settings="(s) => emit('openSettings', s)"
+        @change-password="emit('changePassword')"
+        @logout="emit('logout')"
+      />
+    </footer>
+  </aside>
+</template>
+
+<style scoped>
+.sidebar { width: var(--sidebar-width); flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 10px 10px; background: var(--color-sidebar); border-right: 1px solid var(--color-border); min-height: 0; }
+.rail { width: 52px; flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 0; background: var(--color-sidebar); border-right: 1px solid var(--color-border); }
+.rail .active { color: var(--color-accent); background: var(--color-surface-2); }
+.brand { display: flex; align-items: center; gap: 8px; padding: 2px 4px 4px; font-size: 15px; }
+/* 徽标（饭团）图片自带透明底，不再套强调色方块 */
+.logo { width: 28px; height: 28px; flex: none; }
+.scope { display: flex; flex-direction: column; gap: 4px; padding: 0 2px; }
+nav { display: flex; flex-direction: column; gap: 1px; }
+.nav-item { justify-content: flex-start; border-color: transparent; padding: 7px 10px; color: var(--color-text); }
+.nav-item.active { background: var(--color-surface-2); font-weight: 500; }
+.nav-item.active :deep(.icon) { color: var(--color-accent); }
+.nav-item .beta { margin-left: 6px; font-size: 10px; font-weight: 400; }
+.section-head { display: flex; align-items: center; padding: 6px 6px 0 8px; font-size: 12px; color: var(--color-text-muted); }
+.tree-scroll { flex: 1; overflow: auto; min-height: 0; margin: 0 -4px; padding: 0 4px; }
+footer { padding-top: 6px; border-top: 1px solid var(--color-border); }
+</style>

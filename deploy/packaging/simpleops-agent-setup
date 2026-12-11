@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# rpm/deb 装完后做设置的命令：选数据库、生成安装令牌、装 systemd 服务并启动，最后打印网址。
+#
+#   sudo simpleops-agent-setup
+#
+# 设置逻辑只有一份，就是 install.sh：程序和脚本已经放好，它只做设置，不再复制文件。
+# 可以重复运行，已有的配置和数据不会被覆盖。不想被提问时用环境变量指定数据库，写法见 deploy/setup-db.sh 开头。
+set -euo pipefail
+if [[ $EUID -ne 0 ]]; then echo "请用 root 运行：sudo simpleops-agent-setup" >&2; exit 1; fi
+exec bash /usr/share/simpleops-agent/deploy/install.sh "$@"

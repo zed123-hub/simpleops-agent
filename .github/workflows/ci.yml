@@ -1,0 +1,128 @@
+# 每次推送和每个 PR 都跑一遍：后端格式、静态检查、测试、依赖漏洞扫描，前端翻译检查、类型检查、构建。
+# 本机怎么跑同样的检查见 CONTRIBUTING.md。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同一个分支连续推送时，只保留最新一次。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 后端
+    runs-on: ubuntu-latest
+    services:
+      # 和安装脚本内置数据库用同一个镜像：PostgreSQL + pgvector。
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18
+        env:
+          POSTGRES_USER: simpleops
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: simpleops
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U simpleops"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: 格式检查（gofmt）
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "下面的文件没有用 gofmt 格式化："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go.mod 是否整理过
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+
+      - name: 静态检查（go vet）
+        run: go vet ./...
+
+      - name: 测试
+        env:
+          # 每个测试建自己的 schema，跑完删掉（见 internal/storage/storagetest）。
+          SIMPLEOPS_TEST_DATABASE_URL: postgres://simpleops:ci@127.0.0.1:5432/simpleops?sslmode=disable
+        run: go test ./...
+
+      - name: 依赖漏洞扫描（govulncheck）
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  frontend:
+    name: 前端
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      # npm run build = 翻译检查 + 类型检查 + 构建。
+      - name: 翻译检查、类型检查、构建
+        run: npm run build
+
+      - name: 依赖漏洞扫描（npm audit，只看发布时带上的依赖）
+        run: npm audit --omit=dev --audit-level=high
+
+  licenses:
+    name: 第三方许可清单
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+        working-directory: frontend
+
+      # 依赖变了却没重新生成 THIRD_PARTY_LICENSES 时，这一步会失败。
+      - name: 清单是不是最新的
+        working-directory: backend
+        run: |
+          go run ./internal/tools/licenses -o ../THIRD_PARTY_LICENSES
+          git diff --exit-code -- ../THIRD_PARTY_LICENSES || {
+            echo "::error::依赖变了：请运行 cd backend && go run ./internal/tools/licenses 并提交 THIRD_PARTY_LICENSES"
+            exit 1
+          }

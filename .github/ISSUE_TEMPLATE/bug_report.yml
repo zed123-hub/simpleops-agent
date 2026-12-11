@@ -1,0 +1,52 @@
+name: 报告问题
+description: 某个功能没有按说明工作
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全问题请不要发在这里，按 SECURITY.md 走私密报告。
+        贴日志、配置之前，请把真实地址、账号、密钥换成假的。
+  - type: input
+    id: version
+    attributes:
+      label: 版本
+      description: 安装包或镜像的版本号，例如 v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - rpm
+        - deb
+        - tar 包
+        - Docker
+        - 从源码运行
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统和数据库
+      description: 例如 Rocky Linux 9，内置数据库；或 Ubuntu 24.04，外部 PostgreSQL 16 + pgvector 0.8.2
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么复现
+      description: 一步一步写，别人照着做能看到同样的现象
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望看到什么，实际看到什么
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 服务日志可以用 journalctl -u simpleops-agent -n 100 取
+      render: text

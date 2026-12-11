@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "default",
+      "name": "默认项目",
+      "description": "新装时先把 Agent 所在的这台机器登记在这里。以后可以改名，或者在资源管理里把服务器（连同中间件、MCP）搬到真正的项目和环境。",
+      "environments": [
+        {
+          "id": "default",
+          "name": "默认环境",
+          "timezone": "UTC",
+          "hosts": [],
+          "middlewares": []
+        }
+      ]
+    }
+  ]
+}

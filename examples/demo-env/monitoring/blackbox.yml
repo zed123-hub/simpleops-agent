@@ -1,0 +1,11 @@
+# demo-blackbox 的探测方式（端口 9115）。
+modules:
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: []   # 空表示 2xx 都算成功
+  tcp_connect:
+    prober: tcp
+    timeout: 5s

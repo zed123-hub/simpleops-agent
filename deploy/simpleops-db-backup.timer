@@ -1,0 +1,10 @@
+# 每天 03:30 备份内置数据库（机器当时关着的话，开机后补做一次）
+[Unit]
+Description=每天备份 SimpleOps Agent 内置数据库
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

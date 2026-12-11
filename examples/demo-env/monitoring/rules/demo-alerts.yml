@@ -1,0 +1,68 @@
+# 演示项目的告警规则（项目管理者配置的，不属于 SimpleOps Agent）。
+#
+# 五类告警，阈值都写在表达式里，想改直接改数字，然后 POST http://127.0.0.1:9190/-/reload 生效：
+#   DemoAppPortDown       应用端口挂了：blackbox 探测 storefront /healthz 连续 1 分钟失败
+#   DemoHostCPUHigh       CPU 使用率 > 90%，持续 2 分钟
+#   DemoHostMemoryHigh    内存使用率 > 90%，持续 2 分钟（口径：1 - MemAvailable / MemTotal）
+#   DemoHostDiskHigh      任一实际磁盘分区使用率 > 90%，持续 2 分钟
+#   DemoHostNetworkHigh   任一网卡收或发 > 10 MB/s（约 80 Mbit/s），持续 2 分钟
+#
+# labels.severity：critical（马上处理）/ warning（尽快看）。
+# annotations 用中文写清楚“是什么、现在多少”，告警邮件和 SimpleOps Agent 的故障调查都会用到。
+groups:
+  - name: demo-app
+    rules:
+      - alert: DemoAppPortDown
+        expr: probe_success{job="blackbox-storefront"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: storefront
+        annotations:
+          summary: "应用 storefront 的端口无法访问"
+          description: "blackbox 探测 {{ $labels.instance }} 已连续 1 分钟失败，网店前台可能已经挂了。"
+
+  - name: demo-host
+    rules:
+      - alert: DemoHostCPUHigh
+        expr: 100 - avg by (instance) (rate(node_cpu_seconds_total{job="node",mode="idle"}[2m])) * 100 > 90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机 CPU 使用率超过 90%"
+          description: "{{ $labels.instance }} 的 CPU 使用率为 {{ printf \"%.1f\" $value }}%，已持续 2 分钟超过 90%。"
+
+      - alert: DemoHostMemoryHigh
+        expr: (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"}) * 100 > 90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "主机内存使用率超过 90%"
+          description: "{{ $labels.instance }} 的内存使用率为 {{ printf \"%.1f\" $value }}%，已持续 2 分钟超过 90%。"
+
+      - alert: DemoHostDiskHigh
+        expr: |
+          (1 - node_filesystem_avail_bytes{job="node",fstype!~"tmpfs|devtmpfs|overlay|squashfs|nsfs|fuse.*"}
+             / node_filesystem_size_bytes{job="node",fstype!~"tmpfs|devtmpfs|overlay|squashfs|nsfs|fuse.*"}) * 100 > 90
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "磁盘分区使用率超过 90%"
+          description: "{{ $labels.instance }} 的分区 {{ $labels.mountpoint }}（{{ $labels.device }}）使用率为 {{ printf \"%.1f\" $value }}%，已持续 2 分钟超过 90%。"
+
+      - alert: DemoHostNetworkHigh
+        expr: |
+          max by (instance, device, direction) (
+              label_replace(rate(node_network_receive_bytes_total{job="node",device!~"lo|veth.*"}[2m]), "direction", "接收", "", "")
+            or
+              label_replace(rate(node_network_transmit_bytes_total{job="node",device!~"lo|veth.*"}[2m]), "direction", "发送", "", "")
+          ) / 1024 / 1024 > 10
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "网卡流量过高"
+          description: "{{ $labels.instance }} 的网卡 {{ $labels.device }} {{ $labels.direction }}速率为 {{ printf \"%.1f\" $value }} MB/s，已持续 2 分钟超过 10 MB/s。"

@@ -1,0 +1,94 @@
+/*
+ * 样式入口。分三层：
+ *   theme.css  主题变量（改风格只改这里）
+ *   base.css   基础元素（按钮、输入框、表格……）
+ *   本文件      多个组件共用的样式（答复正文、引用标签、状态徽章、页面容器）
+ * 各组件自己的布局写在组件文件的 <style scoped> 里。
+ */
+@import './theme.css';
+@import './base.css';
+
+/* —— 页面容器（知识库、资源管理） —— */
+.page { flex: 1; overflow: auto; padding: 28px 40px; min-width: 0; }
+.page-inner { max-width: var(--page-width); margin: 0 auto; }
+.page h2 { margin: 0 0 6px; font-size: 22px; }
+.page h3 { margin: 28px 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+.page .lead { color: var(--color-text-muted); margin: 0 0 18px; line-height: 1.6; }
+.card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); }
+.card table tr:last-child td { border-bottom: none; }
+/* 表格卡片：右侧内置浏览器打开、主区变窄时横向滚动，不把列挤成一字一行 */
+.table-card { overflow-x: auto; }
+.table-card table { min-width: 680px; }
+.table-card td.id, .table-card td.nowrap { white-space: nowrap; }
+.table-card td.wide { min-width: 220px; }
+
+/* —— 答复正文（Markdown） —— */
+.markdown { font-family: var(--font-answer); font-size: var(--font-size-answer); line-height: var(--line-height-answer); overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p, .markdown ul, .markdown ol { margin: 0.55em 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin: 1.1em 0 0.45em; line-height: 1.4; }
+.markdown h1 { font-size: 1.35em; } .markdown h2 { font-size: 1.2em; } .markdown h3 { font-size: 1.08em; } .markdown h4 { font-size: 1em; }
+.markdown table { font-size: 13.5px; margin: 10px 0; display: block; overflow-x: auto; }
+.markdown th { color: var(--color-text); background: var(--color-surface-2); }
+.markdown blockquote { margin: 10px 0; padding: 4px 14px; border-left: 3px solid var(--color-border-strong); color: var(--color-text-muted); }
+.markdown :not(pre) > code { background: var(--color-code-bg); padding: 1px 5px; border-radius: 4px; font-size: 0.88em; }
+.markdown hr { border: none; border-top: 1px solid var(--color-border); margin: 16px 0; }
+
+/* 代码块：顶部一条显示语言和“复制”按钮（见 shared/markdown.ts） */
+.markdown .code-block { margin: 10px 0; border: 1px solid var(--color-border); border-radius: var(--radius-sm); overflow: hidden; background: var(--color-code-bg); }
+.markdown .code-head { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 12px; font-size: 12px; color: var(--color-text-muted); border-bottom: 1px solid var(--color-border); font-family: var(--font-mono); }
+.markdown .code-block pre { margin: 0; border-radius: 0; white-space: pre; overflow-x: auto; word-break: normal; font-size: 13px; line-height: 1.55; }
+.markdown .copy-code { font-size: 12px; padding: 2px 8px; border-color: transparent; color: var(--color-text-muted); }
+.markdown .copy-code:hover { color: var(--color-text); }
+.markdown .copy-code.copied { color: var(--color-ok); }
+/* 图片不自动加载，换成虚线框里的文字（外站图片是链接，点了才打开），见 shared/markdown.ts */
+.markdown .blocked-image { display: inline-block; font-size: 12px; padding: 0 6px; border: 1px dashed var(--color-border-strong); border-radius: 4px; color: var(--color-text-muted); }
+
+/* —— 引用标签 [E1] 和状态徽章 —— */
+a.cite, .cite-tag {
+  display: inline-block; font-family: var(--font-sans); font-size: 11px; line-height: 1.5; padding: 0 5px; margin: 0 2px;
+  border-radius: 4px; background: var(--color-accent-soft); color: var(--color-accent); text-decoration: none; vertical-align: super;
+}
+.cite-tag { vertical-align: baseline; }
+.badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; color: var(--color-text-muted); line-height: 1.6; white-space: nowrap; }
+.badge.ok { color: var(--color-ok); }
+.badge.empty { color: var(--color-empty); }
+.badge.error { color: var(--color-error); }
+.badge.denied { color: var(--color-denied); }
+.badge.running { color: var(--color-accent); }
+
+/* —— 横幅提示 —— */
+.banner { padding: 10px 14px; border-radius: var(--radius-sm); background: var(--color-surface-2); border: 1px solid var(--color-border); margin: 0 0 14px; }
+.banner.error { color: var(--color-error); }
+
+/* —— 表单（弹窗和设定页共用；组件里同名的 scoped 样式优先） —— */
+.field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; font-size: 13px; }
+.field > span { color: var(--color-text-muted); }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
+.check input { width: auto; }
+
+/* —— 页内标签页（知识库：文档 / 回收站 / 检索评估） —— */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--color-border); margin-bottom: 14px; }
+.tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 7px 12px; color: var(--color-text-muted); }
+.tabs button:hover:not(:disabled) { background: transparent; color: var(--color-text); }
+.tabs button.active { color: var(--color-text); border-bottom-color: var(--color-accent); font-weight: 500; }
+
+/* —— 提示性徽章：可能过期、草稿 —— */
+.badge.warn { color: var(--color-empty); }
+.badge.draft { color: var(--color-denied); }
+/* —— 一行说明 + “?”（弹窗顶部、页面标题下）：详细说明收进“?”，页面上只留一句 —— */
+.lead-line { margin: 0 0 10px; color: var(--color-text-muted); }
+
+/* 资源卡片（资源管理里的服务器、中间件、告警来源、环境与项目） */
+.res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.res-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.res-head { display: flex; align-items: center; gap: 4px; }
+.res-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.res-title code { font-size: 12px; }
+.res-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.res-desc { margin: 0; line-height: 1.5; }
+.res-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 2px 0 0; font-size: 13px; }
+.res-fields dt { color: var(--color-text-muted); white-space: nowrap; }
+.res-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.empty-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }

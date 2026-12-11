@@ -1,0 +1,69 @@
+# 安装包里的配置模板。第一次运行 simpleops-agent-setup（tar 包是 deploy/install.sh）时复制成
+# /etc/simpleops-agent/config.yaml，之后升级不会覆盖你改过的那一份。
+# 字段和 configs/config.example.yaml 完全相同，这里填的是装在服务器上时的值。
+
+# 可写数据目录：网页上保存的模型设置（key 加密存放）、网页上交给 Agent 的凭据。
+data_dir: "/var/lib/simpleops-agent"
+
+server:
+  listen: "0.0.0.0:18800"                      # 局域网内的浏览器可以访问
+  access_token_ref: "env:SIMPLEOPS_ACCESS_TOKEN"   # 令牌在 /etc/simpleops-agent/simpleops.env
+  # 前面放了反向代理（Nginx、Caddy、负载均衡）时，填代理的 IP 或网段，才认它转发的用户真实地址（X-Forwarded-For）。
+  # 不填（默认）一律用连接地址：别人伪造这个头绕不过登录限速，操作日志也不会记错来源。
+  # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]
+
+database:
+  # builtin：本机内置的 PostgreSQL（容器 simpleops-postgres）；external：你们已有的 PostgreSQL。
+  # 新装时 simpleops-agent-setup 会问用哪种，并改写这一段（也可以用环境变量 SIMPLEOPS_DB_MODE 指定）。
+  mode: "builtin"
+  # 连接串放在只有 root 能改的文件里，这里只写引用。
+  url_ref: "file:/etc/simpleops-agent/credentials/db_url"
+  backup_dir: "/var/lib/simpleops-agent/backups"   # 每日备份放这里（backup-db.sh 写入，页面读取）
+
+inventory:
+  # 放在可写的数据目录里，网页“资源管理”才能增删改（首次安装时从模板 inventory.default.json 生成）。
+  path: "/var/lib/simpleops-agent/inventory.json"
+
+# 第一个模型一般在网页的上手引导里接。这一段只在模型列表还是空的、并且环境变量里已经有 key 时导入一次，
+# 之后以网页“设定 › 模型”为准。
+model:
+  provider: "openai_compatible"
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-flash"
+  api_key_ref: "env:SIMPLEOPS_MODEL_API_KEY"       # 由 set-model-key.sh 写入 /etc/simpleops-agent/simpleops.env
+  extra_fields:
+    thinking:
+      type: "disabled"
+  streaming: true
+  timeout_seconds: 120
+
+agent:
+  max_concurrent_turns: 2      # 小机器：同时最多 2 个回答，多出来的排队
+  memory:
+    recent_tokens: 8000
+    summary_chars: 1200
+    tool_result_tokens: 60000
+
+ssh:
+  command_timeout_seconds: 30
+  max_output_bytes: 65536
+  max_concurrent_per_host: 2
+
+incidents:
+  max_iterations: 12
+  max_tokens: 80000
+  timeout_minutes: 10
+  public_url: "http://127.0.0.1:18800"   # 通知里“打开故障页面”的链接前缀；新装时 simpleops-agent-setup 会换成这台机器的地址
+  refire_reinvestigate_hours: 4   # 告警恢复后又发生：距上次调查超过 4 小时才重新调查并发通知
+
+# 通知渠道（邮件、飞书、企业微信、钉钉等）在网页“设定 › 通知”里管理，不在这个文件里。
+
+# 使用手册：Agent 回答“某个功能在哪、怎么配置”时，按程序版本从项目的 GitHub 仓库读手册，
+# 连不上就读安装包里带的那一份（/usr/share/simpleops-agent/docs/manual）。只请求手册页面，不带任何环境信息。
+# 这台机器上不了外网时打开下面两行，省得每次先等联网超时：
+# product_docs:
+#   offline: true
+
+# 开发助手（Beta，试用中的功能）默认打开；不用时打开下面两行关掉，侧栏不再显示“开发”：
+# dev_assistant:
+#   enabled: false

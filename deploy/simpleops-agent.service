@@ -1,0 +1,36 @@
+# SimpleOps Agent 后端服务（systemd 单元）
+# 安装位置：/etc/systemd/system/simpleops-agent.service（由 simpleops-agent-setup 复制）
+#
+# 常用命令：
+#   systemctl status simpleops-agent      查看状态
+#   journalctl -u simpleops-agent -f      查看日志
+#   systemctl restart simpleops-agent     修改配置后重启
+
+[Unit]
+Description=SimpleOps Agent（只读运维助手）
+# 内置数据库（simpleops-postgres）先启动；用外部数据库时没有这个服务，这两行不起作用。
+After=network-online.target simpleops-postgres.service
+Wants=network-online.target simpleops-postgres.service
+
+[Service]
+Type=simple
+# 用专用的系统账号运行，不用 root。
+User=simpleops-agent
+Group=simpleops-agent
+# 工作目录是脚本和手册所在的目录：上不了网时，Agent 回答“这个功能怎么用”读的是这里的 docs/manual。
+WorkingDirectory=/usr/share/simpleops-agent
+# 凭据（模型 API Key、访问令牌）放在这个只有 root 和 simpleops-agent 能读的文件里；
+# 数据库连接串在 /etc/simpleops-agent/credentials/db_url（config.yaml 里引用）。
+EnvironmentFile=/etc/simpleops-agent/simpleops.env
+ExecStart=/usr/bin/simpleops-server -config /etc/simpleops-agent/config.yaml
+Restart=on-failure
+RestartSec=5
+
+# 安全加固：禁止提权，/usr、/boot、/etc 只读，看不到 /home，使用独立的 /tmp。
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

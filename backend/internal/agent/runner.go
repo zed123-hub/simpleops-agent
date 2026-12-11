@@ -1,0 +1,463 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/cloudwego/eino/adk"
+	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/compose"
+	"github.com/cloudwego/eino/schema"
+
+	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/event"
+	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+)
+
+// Runner 负责运行一轮对话。服务启动时创建一个，所有对话共用（它本身不保存对话状态）。
+type Runner struct {
+	models    ModelSource
+	streaming bool
+}
+
+// NewRunner 创建 Runner。
+func NewRunner(models ModelSource, streaming bool) *Runner {
+	return &Runner{models: models, streaming: streaming}
+}
+
+// Limits 是一次运行的上限，0 表示不限。
+// 网页会话有人看着、可以随时停止，不设上限；以后没人看着的场景（告警自动调查、定时报告等）必须设上限。
+// 到了上限不会报错，而是根据已经查到的结果给出阶段性答复。
+type Limits struct {
+	MaxIterations int // “模型思考 → 发出一批工具调用”最多几轮
+	// MaxTokens 是累计消耗的 token 上限（按模型返回的用量统计；模型不返回用量时无法限制）。
+	// 每次调用模型之前先估算这一次和最后整理答复要用的量，放不下就不再调用（见 budget.go），累计用量不超过上限。
+	MaxTokens int
+}
+
+// toolResultShare 是知道模型上下文长度时，工具结果预算最多占上下文的比例（其余留给说明、工具定义、最近原话和答复）。
+const toolResultShare = 0.4
+
+// unlimitedIterations 代表“不限轮数”。Eino 把 0 当成默认值 20，所以传一个足够大的数。
+const unlimitedIterations = math.MaxInt32
+
+// Pick 返回指定 ID 的模型（0 或不可用时是默认模型）。对话服务在本轮开始时取一次，
+// 推给页面显示，再放进 TurnInput.Model，保证显示的和实际用的是同一个模型。
+func (r *Runner) Pick(id uint) ModelChoice {
+	return r.models.Pick(id)
+}
+
+// TurnInput 是运行一轮对话需要的全部输入。
+type TurnInput struct {
+	Project  *inventory.Project
+	Env      *inventory.Environment
+	Scope    inventory.Scope
+	History  []*schema.Message // 之前的对话（短期记忆），不含本轮问题
+	Question string
+	Tools    *tools.Toolset // 本轮专属的工具（已绑定项目环境和证据记录器）
+	// Skills 是系统提示词里“技能”那一段（skill 包生成，固定加载的全文 + 自动匹配的候选），为空表示没有技能。
+	Skills string
+	// Knowledge 是系统提示词里“知识库里可能相关的文档”那一段（对话服务按问题的关键词粗查生成），为空表示没有。
+	Knowledge string
+	// Attachments 是系统提示词里“本会话的附件”那一段（附件清单），为空表示会话里没有附件。
+	// 本轮附件的内容不在这里，已经接在 Question 后面。
+	Attachments string
+	// Memory 是系统提示词里“本会话较早内容的摘要”和“本会话之前查到的资料”两段（见 chat/memory.go、carry.go），为空表示没有。
+	Memory string
+	// ToolResultTokens 是本轮工具结果累计的预算（估算 token），超过时把较早的工具结果换成摘要（compact.go）。0 表示不压缩。
+	ToolResultTokens int
+	Limits           Limits // 本轮的上限，零值表示不限
+	// Model 是本轮用的模型（对话服务用 Runner.Pick 取得）；为空时用默认模型。
+	Model ModelChoice
+	// Language 是答复用什么语言（见 AnswerLanguage）：有人提问时跟着提问的语言走，没人提问时用环境的设定。
+	Language AnswerLanguage
+	// ForceTools 是本轮前几次调用模型时必须调用的工具（见 forced.go）：第 i 次调用模型时强制调用第 i 个。
+	// 对话服务在“有迹象要查知识库 / 官方手册”时填，例如 [search_knowledge] 或 [search_knowledge, read_simpleops_docs]。
+	// 本轮没有这个工具时跳过；模型接口不支持指定工具时退回让模型自己决定。
+	ForceTools []string
+}
+
+// Step 是本轮调用过的一个工具，保存下来供页面回看。
+type Step struct {
+	CallID      string   `json:"call_id"`
+	Tool        string   `json:"tool"`
+	ToolLabel   string   `json:"tool_label"`
+	Arguments   string   `json:"arguments"`
+	Status      string   `json:"status"`
+	Summary     string   `json:"summary"`
+	EvidenceIDs []string `json:"evidence_ids"`
+}
+
+// PartialPrefix 是阶段性答复（达到轮数或 token 上限）的开头。任务据此把运行记为“到达上限”。
+const PartialPrefix = "> 本轮查询已达到"
+
+// TurnResult 是一轮对话的结果。
+type TurnResult struct {
+	Answer string
+	Steps  []Step
+	// Partial 为 true 表示达到了步数上限，答复是根据已查到的结果给出的阶段性答复。
+	Partial bool
+	// Model 是本轮实际用的模型，Usage 是本轮消耗的 token（出错、停止时也有，统计到出错为止）。
+	Model ModelChoice
+	Usage Usage
+}
+
+// toolRecord 是一次工具调用的原始结果，达到步数上限时用来整理阶段性答复。
+type toolRecord struct {
+	label     string
+	arguments string
+	content   string
+}
+
+// Run 运行一轮对话：创建 Eino Agent，执行，并把过程中的进度通过 sink 推送出去。
+func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnResult, error) {
+	// 本轮开始时定下模型；中途在网页上切换模型，只影响下一轮。
+	choice := in.Model
+	if choice.Model == nil {
+		choice = r.models.Pick(0)
+	}
+	chatModel := choice.Model
+	if chatModel == nil {
+		return &TurnResult{Model: choice}, errors.New("没有可用的模型，请到“设定 › 模型”里新增或修复一个模型")
+	}
+	instruction := buildInstruction(in.Project, in.Env, in.Scope, in.Tools, in.Language, time.Now()) + in.Memory + in.Attachments + in.Knowledge + in.Skills
+	maxIterations := in.Limits.MaxIterations
+	if maxIterations <= 0 {
+		maxIterations = unlimitedIterations
+	}
+	// 工具结果太长时压缩较早的（单次长调查用，见 compact.go）。本地模型上下文短，预算不超过上下文长度的 40%。
+	toolBudget := choice.BudgetFor(in.ToolResultTokens, toolResultShare)
+	var handlers []adk.ChatModelAgentMiddleware
+	if compactor := newToolResultCompactor(toolBudget, func(n int) {
+		log.Printf("本轮工具结果超过 %d tokens，把较早的 %d 条换成了摘要", toolBudget, n)
+	}); compactor != nil {
+		handlers = append(handlers, compactor)
+	}
+	// 有 token 上限时给模型套上调用前检查：再调用一次会超就不发，转去整理阶段性答复（见 budget.go）。
+	agentModel := chatModel
+	var guard *budgetGuard
+	if in.Limits.MaxTokens > 0 {
+		guard = newBudgetGuard(in.Limits.MaxTokens)
+		agentModel = &budgetModel{inner: chatModel, guard: guard}
+	}
+	// 有迹象要先查知识库 / 官方手册时，前几次调用必须调用指定的工具（forced.go）。
+	agentModel = newForcedToolModel(agentModel, in.ForceTools)
+	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+		Name:          "simpleops_assistant",
+		Description:   "只读的运维助手，能查资源登记、Prometheus、日志、主机只读命令和知识库",
+		Instruction:   instruction,
+		Model:         agentModel,
+		ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: in.Tools.Tools}},
+		GenModelInput: plainModelInput,
+		MaxIterations: maxIterations,
+		Handlers:      handlers,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("创建 Agent 失败: %w", err)
+	}
+
+	// 模型被限流、自动重试时推送提醒（llm 包在重试前调用），页面显示“模型繁忙，几秒后重试”。
+	ctx = WithRetryNotice(ctx, func(attempt int, wait time.Duration, reason string) {
+		sink(event.Event{Type: event.TypeRetrying, Data: event.Retrying{
+			Attempt: attempt, WaitSeconds: int(wait.Round(time.Second) / time.Second), Reason: reason}})
+	})
+	// runCtx 用来在达到 token 上限时中止 Agent；用户点“停止”时，外层 ctx 被取消，runCtx 也随之取消。
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	runner := adk.NewRunner(runCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: r.streaming})
+	messages := append(append([]*schema.Message{}, in.History...), schema.UserMessage(in.Question))
+	events := runner.Run(runCtx, messages)
+
+	result := &TurnResult{Model: choice}
+	stepIndex := map[string]int{} // 工具调用 ID → result.Steps 里的下标
+	var records []toolRecord      // 本轮每次工具调用的原始结果
+
+	// stopAtLimit 在达到上限时调用：让模型根据已有结果给出阶段性答复。
+	stopAtLimit := func(reason string) (*TurnResult, error) {
+		cancelRun()
+		answer, err := r.partialAnswer(ctx, chatModel, instruction, messages, records, reason, sink, &result.Usage, guard, in.Limits.MaxTokens)
+		if err != nil {
+			return result, fmt.Errorf("已达到%s，整理阶段性答复时出错: %w", reason, err)
+		}
+		result.Answer, result.Partial = answer, true
+		return result, nil
+	}
+
+	for {
+		ev, ok := events.Next()
+		if !ok {
+			break
+		}
+		if ev.Err != nil {
+			// 达到步数上限不算失败：已经查到的证据仍然有用，让模型据此先给出阶段性答复。
+			if errors.Is(ev.Err, adk.ErrExceedMaxIterations) {
+				return stopAtLimit(fmt.Sprintf("步数上限（%d 轮）", maxIterations))
+			}
+			// 再调用一次模型就会超过 token 上限（调用前检查拦下的，这次没有发出去）：同样给出阶段性答复。
+			if errors.Is(ev.Err, errTokenBudget) {
+				return stopAtLimit(fmt.Sprintf("token 上限（%d）", in.Limits.MaxTokens))
+			}
+			return result, fmt.Errorf("Agent 运行出错: %w", ev.Err)
+		}
+		if ev.Output == nil || ev.Output.MessageOutput == nil {
+			continue
+		}
+		output := ev.Output.MessageOutput
+
+		switch output.Role {
+		case schema.Assistant:
+			// 模型的输出：可能是“要调用工具”，也可能是最终答复。
+			msg, streamed, err := readAssistantMessage(output, sink)
+			if err != nil {
+				return result, err
+			}
+			result.Usage.Add(msg)
+			if len(msg.ToolCalls) == 0 {
+				result.Answer = msg.Content
+				continue
+			}
+			// 带工具调用的那段文字只是中间想法，不是最终答复，通知前端清空草稿。
+			if streamed {
+				sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
+			}
+			for _, call := range msg.ToolCalls {
+				step := Step{
+					CallID:    call.ID,
+					Tool:      call.Function.Name,
+					ToolLabel: in.Tools.Label(call.Function.Name),
+					Arguments: call.Function.Arguments,
+				}
+				stepIndex[call.ID] = len(result.Steps)
+				result.Steps = append(result.Steps, step)
+				sink(event.Event{Type: event.TypeToolStart, Data: event.ToolStart{
+					CallID: step.CallID, Tool: step.Tool, ToolLabel: step.ToolLabel, Arguments: step.Arguments,
+				}})
+			}
+
+		case schema.Tool:
+			// 工具的执行结果：解析出状态、摘要和证据编号，推送给前端。
+			msg, err := output.GetMessage()
+			if err != nil {
+				return result, fmt.Errorf("读取工具结果失败: %w", err)
+			}
+			var out tools.Output
+			_ = json.Unmarshal([]byte(msg.Content), &out) // 解析失败时字段为空，不影响主流程
+
+			i, known := stepIndex[msg.ToolCallID]
+			if !known {
+				i = len(result.Steps)
+				result.Steps = append(result.Steps, Step{CallID: msg.ToolCallID, Tool: output.ToolName, ToolLabel: in.Tools.Label(output.ToolName)})
+			}
+			result.Steps[i].Status = out.Status
+			result.Steps[i].Summary = out.Summary
+			result.Steps[i].EvidenceIDs = out.EvidenceIDs
+			records = append(records, toolRecord{
+				label: result.Steps[i].ToolLabel, arguments: result.Steps[i].Arguments, content: msg.Content,
+			})
+
+			step := result.Steps[i]
+			sink(event.Event{Type: event.TypeToolEnd, Data: event.ToolEnd{
+				CallID: step.CallID, Tool: step.Tool, ToolLabel: step.ToolLabel,
+				EvidenceIDs: step.EvidenceIDs, Status: step.Status, Summary: step.Summary,
+			}})
+		}
+	}
+
+	if strings.TrimSpace(result.Answer) == "" {
+		return result, errors.New("模型没有给出答复")
+	}
+	return result, nil
+}
+
+// 阶段性答复里每次工具结果、以及全部工具结果最多带多少字符给模型，防止超出模型的上下文长度。
+const (
+	partialRecordChars = 3000
+	partialTotalChars  = 40000
+)
+
+// partialAnswer 在达到步数上限时调用：不再给模型任何工具，把本轮已经查到的结果整理成文字交给它，
+// 让它只根据这些结果回答，并说清楚还缺什么。答复开头由程序加上“阶段性答复”的提示。
+//
+// 为什么把工具结果转成文字，而不是原样接在对话后面？
+// 原样接上需要带着“工具调用”消息，而这次调用不再提供工具，部分厂商的接口会因此报错；转成文字最稳妥。
+//
+// 有 token 上限（guard 不为空）时先估算这次调用：剩下的额度放得下就限制输出长度后调用；
+// 放不下就不调用模型，直接列出已经查到的结果（见 listedAnswer），保证累计用量不超过上限。
+func (r *Runner) partialAnswer(ctx context.Context, chatModel model.BaseChatModel, instruction string,
+	messages []*schema.Message, records []toolRecord, reason string, sink event.Sink, usage *Usage,
+	guard *budgetGuard, maxTokens int) (string, error) {
+
+	// 之前推给前端的文字只是中间想法，先清空。
+	sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
+	notice := fmt.Sprintf(PartialPrefix+"%s，下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
+		"需要的话可以接着追问。\n\n", reason)
+	sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: notice}})
+
+	input := make([]*schema.Message, 0, len(messages)+2)
+	input = append(input, schema.SystemMessage(instruction))
+	input = append(input, messages...)
+	input = append(input, schema.UserMessage(partialPrompt(reason, records)))
+
+	var opts []model.Option
+	if guard != nil {
+		used := max(usage.Total(), guard.Used())
+		room := maxTokens - used - guard.EstimateInput(input)
+		if room < minAnswerOutput {
+			text := listedAnswer(records)
+			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: text}})
+			return notice + text, nil
+		}
+		opts = append(opts, model.WithMaxTokens(min(room, maxAnswerOutput)))
+	}
+
+	var text string
+	if r.streaming {
+		stream, err := chatModel.Stream(ctx, input, opts...)
+		if err != nil {
+			return "", err
+		}
+		msg, _, err := readAssistantMessage(&adk.MessageVariant{IsStreaming: true, MessageStream: stream}, sink)
+		if err != nil {
+			return "", err
+		}
+		usage.Add(msg)
+		text = msg.Content
+	} else {
+		msg, err := chatModel.Generate(ctx, input, opts...)
+		if err != nil {
+			return "", err
+		}
+		usage.Add(msg)
+		text = msg.Content
+		sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: text}})
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("模型没有给出答复")
+	}
+	return notice + text, nil
+}
+
+// listedAnswer 是剩下的 token 不够让模型整理答复时，程序直接写的答复：列出本轮每次查询的证据编号和摘要。
+// 不调用模型，所以不花 token；事实和编号都来自工具结果本身。
+func listedAnswer(records []toolRecord) string {
+	var b strings.Builder
+	b.WriteString("剩下的 token 额度不够让模型整理答复，下面直接列出本轮已经查到的结果（未经模型分析）：\n\n")
+	n := 0
+	for _, rec := range records {
+		var out tools.Output
+		if json.Unmarshal([]byte(rec.content), &out) != nil {
+			continue
+		}
+		ids := ""
+		for _, id := range out.EvidenceIDs {
+			ids += "[" + id + "]"
+		}
+		summary := strings.TrimSpace(out.Summary)
+		if summary == "" {
+			summary = out.Status
+		}
+		fmt.Fprintf(&b, "- %s：%s %s\n", rec.label, summary, ids)
+		n++
+	}
+	if n == 0 {
+		b.WriteString("- 本轮还没有查到任何结果。\n")
+	}
+	b.WriteString("\n需要结论的话，可以调高上限后重新运行，或在对话里接着追问。")
+	return b.String()
+}
+
+// partialPrompt 把本轮的工具结果写成一段提示，要求模型只根据这些结果作答。
+func partialPrompt(reason string, records []toolRecord) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "本轮查询已经达到%s，不能再调用任何工具。"+
+		"下面是本轮已经执行过的查询和返回结果（过长的已截断）。请只根据这些结果回答我上面的问题：\n"+
+		"1. 先写已经查明的结论，事实后面照常用 [E编号] 注明来源，编号只能用结果里出现过的 evidence_ids；\n"+
+		"2. 再写还没查清的部分，以及建议人工补查的只读命令（放在代码块里）；\n"+
+		"3. 不要编造结果里没有的数据，也不要说你会继续查询。\n\n", reason)
+	if len(records) == 0 {
+		b.WriteString("（本轮还没有拿到任何查询结果。）\n")
+	}
+	total := 0
+	for i, rec := range records {
+		content := truncateRunes(rec.content, partialRecordChars)
+		if total+len(content) > partialTotalChars {
+			fmt.Fprintf(&b, "（后面还有 %d 次查询的结果，因为太长省略了。）\n", len(records)-i)
+			break
+		}
+		total += len(content)
+		fmt.Fprintf(&b, "### 第 %d 次：%s\n参数：%s\n结果：%s\n\n", i+1, rec.label, rec.arguments, content)
+	}
+	return b.String()
+}
+
+// truncateRunes 把文字截到最多 n 个字符（按字符而不是字节，避免截断半个汉字）。
+func truncateRunes(text string, n int) string {
+	runes := []rune(text)
+	if len(runes) <= n {
+		return text
+	}
+	return string(runes[:n]) + "…（已截断）"
+}
+
+// readAssistantMessage 读取模型的一次输出。流式输出时边读边把文字推给前端。
+// 第二个返回值表示是否已经向前端推送过文字。
+func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.Message, bool, error) {
+	if !output.IsStreaming {
+		msg := output.Message
+		if msg == nil {
+			return nil, false, errors.New("模型返回了空消息")
+		}
+		if len(msg.ToolCalls) == 0 && msg.Content != "" {
+			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: msg.Content}})
+			return msg, true, nil
+		}
+		return msg, false, nil
+	}
+
+	stream := output.MessageStream
+	defer stream.Close()
+
+	var chunks []*schema.Message
+	streamed := false
+	for {
+		chunk, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, streamed, fmt.Errorf("读取模型输出失败: %w", err)
+		}
+		chunks = append(chunks, chunk)
+		if chunk.Content != "" {
+			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: chunk.Content}})
+			streamed = true
+		}
+	}
+	if len(chunks) == 0 {
+		return nil, streamed, errors.New("模型返回了空消息")
+	}
+	msg, err := schema.ConcatMessages(chunks)
+	if err != nil {
+		return nil, streamed, fmt.Errorf("拼接模型输出失败: %w", err)
+	}
+	return msg, streamed, nil
+}
+
+// plainModelInput 把系统提示词放在最前面，后面接对话消息。
+//
+// 为什么不用 Eino 的默认实现？默认实现在某些情况下会把提示词当作模板，
+// 把 {xxx} 当成变量替换；而我们的提示词里有 PromQL（例如 {mode="idle"}），
+// 被当成模板会出错。这里不做任何替换，原样使用。
+func plainModelInput(_ context.Context, instruction string, input *adk.AgentInput) ([]adk.Message, error) {
+	messages := make([]adk.Message, 0, len(input.Messages)+1)
+	messages = append(messages, schema.SystemMessage(instruction))
+	return append(messages, input.Messages...), nil
+}

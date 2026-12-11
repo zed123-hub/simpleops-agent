@@ -1,0 +1,143 @@
+# 演示项目的应用（命名空间 demo-shop）。资源都设了很小的上限，适合内存紧张的虚拟机。
+#
+#   web          正常：nginx，2 个副本
+#   cache        正常：redis
+#   order-worker 故障：启动就报“连不上数据库”然后退出 → CrashLoopBackOff
+#   report-api   故障：镜像地址写错 → ImagePullBackOff
+#   memory-hog   故障：内存超过上限被杀 → OOMKilled
+#
+# 这些故障是故意的，用来练习“为什么这个 Pod 起不来”之类的对话。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: demo-shop
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: demo-shop
+  labels: {app: web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports: [{containerPort: 80}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          readinessProbe:
+            httpGet: {path: /, port: 80}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: demo-shop
+spec:
+  selector: {app: web}
+  ports: [{port: 80, targetPort: 80}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache
+  namespace: demo-shop
+  labels: {app: cache}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: cache}}
+  template:
+    metadata: {labels: {app: cache}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: ["--maxmemory", "32mb", "--save", ""]
+          ports: [{containerPort: 6379}]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cache
+  namespace: demo-shop
+spec:
+  selector: {app: cache}
+  ports: [{port: 6379, targetPort: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: order-worker
+  namespace: demo-shop
+  labels: {app: order-worker}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: order-worker}}
+  template:
+    metadata: {labels: {app: order-worker}}
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c"]
+          args:
+            - |
+              echo "$(date -Iseconds) INFO  order-worker 启动，连接数据库 orders-db.demo-shop.svc:5432"
+              sleep 3
+              echo "$(date -Iseconds) ERROR dial tcp: lookup orders-db.demo-shop.svc: no such host"
+              echo "$(date -Iseconds) FATAL 无法连接数据库，退出"
+              exit 1
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 16Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-api
+  namespace: demo-shop
+  labels: {app: report-api}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: report-api}}
+  template:
+    metadata: {labels: {app: report-api}}
+    spec:
+      containers:
+        - name: api
+          image: registry.demo-shop.invalid/report-api:1.4.2
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 32Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: memory-hog
+  namespace: demo-shop
+  labels: {app: memory-hog}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: memory-hog}}
+  template:
+    metadata: {labels: {app: memory-hog}}
+    spec:
+      containers:
+        - name: hog
+          image: busybox:1.36
+          # 字符串不断翻倍占用内存，超过 32Mi 上限后被内核杀掉（Last State: OOMKilled，退出码 137）。
+          # （早期版本用的是 tail /dev/zero，实际是 tail 报 “Bad address” 后以退出码 1 退出，并不是 OOMKilled。）
+          command: ["sh", "-c", "echo 开始加载缓存数据; x=0123456789; while true; do x=\"$x$x\"; done"]
+          resources:
+            requests: {cpu: 5m, memory: 8Mi}
+            limits: {cpu: 50m, memory: 32Mi}

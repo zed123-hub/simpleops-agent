@@ -1,0 +1,146 @@
+# 发布配置（GoReleaser v2）：打出 tar.gz、rpm、deb 三种安装包，发到 GitHub Releases。
+#
+#   本地试打，不发布：goreleaser release --snapshot --clean --skip=publish
+#   正式发布：推一个 v1.2.3 这样的标签，由 .github/workflows/release.yml 运行
+#
+# 三种包里的东西一样，装出来的位置也一样（程序 /usr/bin，脚本和手册 /usr/share/simpleops-agent，
+# 配置 /etc/simpleops-agent，数据 /var/lib/simpleops-agent），只是放的方式不同：
+#   tar.gz   解压后运行 deploy/install.sh，它把文件复制过去再做设置
+#   rpm/deb  包管理器把文件放好，装完后运行 simpleops-agent-setup 做设置（就是同一个 install.sh）
+# 容器镜像不在这里打，见 Dockerfile 和 release.yml。
+version: 2
+project_name: simpleops-agent
+
+before:
+  hooks:
+    # 前端先打包，并复制到后端的 webui 包里：接下来编译出的 simpleops-server 自带网页。
+    - make web
+
+builds:
+  # 两个程序都是纯 Go（不依赖 CGO），老系统也能直接运行。
+  - id: simpleops-server
+    dir: backend
+    main: ./cmd/simpleops-server
+    binary: simpleops-server
+    env: &build_env
+      - CGO_ENABLED=0
+    goos: &build_goos
+      - linux
+    goarch: &build_goarch
+      - amd64
+      - arm64
+    flags: &build_flags
+      - -trimpath
+    # 把时区数据编进程序：机器上没装 tzdata 时，登记里的环境时区照样能用。
+    tags: &build_tags
+      - timetzdata
+    # 版本号要和标签一模一样（v1.2.3）：程序按它去取同一版本的使用手册。试打时写成快照版本。
+    ldflags: &build_ldflags
+      - -s -w -X github.com/zed123-hub/simpleops-agent/internal/app.Version={{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}
+  - id: simpleops-check
+    dir: backend
+    main: ./cmd/simpleops-check
+    binary: simpleops-check
+    env: *build_env
+    goos: *build_goos
+    goarch: *build_goarch
+    flags: *build_flags
+    tags: *build_tags
+    ldflags: *build_ldflags
+
+# 文件名里不带版本号：README 里的安装命令用 releases/latest/download/<文件名>，每次发版都不用改。
+archives:
+  - id: tar
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
+    wrap_in_directory: true
+    files:
+      # 写目录名就是整个目录；dst 是它在包里的位置。程序由 GoReleaser 自己放在包的最上层（install.sh 认这个位置）。
+      - src: deploy
+        dst: deploy
+      # 安装包里只带使用手册（上不了网时 Agent 读它）；设计记录在 GitHub 上看。
+      - src: docs/manual
+        dst: docs/manual
+      - src: configs/config.default.yaml
+        dst: configs/config.default.yaml
+      - src: configs/inventory.default.json
+        dst: configs/inventory.default.json
+      - src: configs/inventory.full-example.json
+        dst: configs/inventory.full-example.json
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_LICENSES
+      - README.md
+      - CHANGELOG.md
+
+nfpms:
+  - id: packages
+    package_name: simpleops-agent
+    file_name_template: "{{ .PackageName }}-{{ .Os }}-{{ .Arch }}"
+    formats:
+      - rpm
+      - deb
+    vendor: The SimpleOps Agent Authors
+    homepage: https://github.com/zed123-hub/simpleops-agent
+    maintainer: The SimpleOps Agent Authors <noreply@github.com>
+    description: |-
+      SimpleOps Agent：只读的运维助手。
+      接上服务器、监控和日志后，用大白话提问，它去查并给出带来源的答复；收到告警会自动调查。
+    license: Apache-2.0
+    section: admin
+    bindir: /usr/bin
+    contents:
+      # 这几个目录也登记成归这个包所有，卸载时才会一起删掉（rpm 不删不属于任何包的空目录）。
+      - dst: /usr/share/simpleops-agent
+        type: dir
+      - dst: /usr/share/simpleops-agent/configs
+        type: dir
+      - dst: /usr/share/simpleops-agent/docs
+        type: dir
+      - src: deploy/
+        dst: /usr/share/simpleops-agent/deploy/
+        type: tree
+      - src: docs/manual/
+        dst: /usr/share/simpleops-agent/docs/manual/
+        type: tree
+      # 配置模板。真正生效的 /etc/simpleops-agent/config.yaml 由 simpleops-agent-setup 第一次运行时从模板生成，升级不会覆盖它。
+      - src: configs/config.default.yaml
+        dst: /usr/share/simpleops-agent/configs/config.default.yaml
+      - src: configs/inventory.default.json
+        dst: /usr/share/simpleops-agent/configs/inventory.default.json
+      - src: configs/inventory.full-example.json
+        dst: /usr/share/simpleops-agent/configs/inventory.full-example.json
+      - src: LICENSE
+        dst: /usr/share/simpleops-agent/LICENSE
+      - src: NOTICE
+        dst: /usr/share/simpleops-agent/NOTICE
+      - src: THIRD_PARTY_LICENSES
+        dst: /usr/share/simpleops-agent/THIRD_PARTY_LICENSES
+      # 装完后做设置的命令。
+      - src: deploy/packaging/simpleops-agent-setup
+        dst: /usr/bin/simpleops-agent-setup
+        file_info:
+          mode: 0755
+    scripts:
+      postinstall: deploy/packaging/postinstall.sh
+      preremove: deploy/packaging/preremove.sh
+      postremove: deploy/packaging/postremove.sh
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-dev+{{ .ShortCommit }}"
+
+# 更新说明手写在 CHANGELOG.md 里，发布时由 release.yml 截取当前版本那一节传进来，这里不自动生成。
+changelog:
+  disable: true
+
+release:
+  # 先存成草稿：人看过更新说明和安装包再点发布。
+  draft: true
+  # v1.0.0-rc.1 这样的标签自动标成“预发布”，不会成为 latest。
+  prerelease: auto
+  extra_files:
+    - glob: deploy/docker/docker-compose.yml

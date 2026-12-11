@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "demo",
+      "name": "演示项目",
+      "description": "单机虚拟机演示环境，以后扩展为三台虚拟机。",
+      "environments": [
+        {
+          "id": "dev",
+          "name": "开发测试环境",
+          "timezone": "Asia/Tokyo",
+          "hosts": [
+            {
+              "id": "vm-01",
+              "name": "开发测试虚拟机",
+              "address": "127.0.0.1",
+              "description": "CentOS 7，运行 GitLab、Docker 和 SimpleOps Agent 本身。Agent 与它在同一台机器，所以经本机回环地址连接。",
+              "roles": ["app", "monitoring", "simpleops-manager"],
+              "ssh": {
+                "port": 22,
+                "user": "simpleops_ro",
+                "auth_method": "private_key",
+                "credential_ref": "file:/etc/simpleops-agent/credentials/simpleops_ro_ed25519",
+                "access": "read_only",
+                "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              },
+              "prometheus_labels": {
+                "instance": "localhost:9100",
+                "job": "node"
+              }
+            }
+          ],
+          "middlewares": [
+            {
+              "id": "prometheus",
+              "type": "prometheus",
+              "name": "Prometheus（GitLab 自带）",
+              "url": "http://127.0.0.1:9090",
+              "description": "项目已有的 Prometheus，采集本机 node_exporter 和 GitLab 各组件的指标。只监听本机，没有浏览器可打开的地址，所以证据里不附图表链接。"
+            },
+            {
+              "id": "alertmanager",
+              "type": "alertmanager",
+              "name": "Alertmanager（GitLab 自带）",
+              "url": "http://127.0.0.1:9093",
+              "description": "只登记，Agent 目前不直接查询。告警接入在后续版本实现。"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

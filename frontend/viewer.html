@@ -1,0 +1,18 @@
+<!doctype html>
+<!--
+  原件预览页（见 docs/design/15）：只在内置浏览器的隔离 iframe 里打开（sandbox="allow-scripts"，没有同源权限），
+  拿不到登录令牌，也碰不到 Agent 页面。原件由主页面带着登录令牌取回来，用 postMessage 交给它。
+  文档里的链接不打开，宏不执行，外部图片不加载（服务端给这个页面加了 CSP，见 httpapi/static.go）。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>原件预览</title>
+  </head>
+  <body>
+    <div id="status" class="status">正在加载预览组件…</div>
+    <div id="pages"></div>
+    <script type="module" src="/src/viewer/main.ts"></script>
+  </body>
+</html>

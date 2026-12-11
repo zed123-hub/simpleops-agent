@@ -1,0 +1,12 @@
+[
+  {"question": "网店前台打不开了怎么排查", "expected": ["storefront 网店前台"], "note": "DemoAppPortDown"},
+  {"question": "storefront 的对外端口是多少", "expected": ["storefront 网店前台", "Demo Shop 架构"]},
+  {"question": "磁盘使用率超过 90% 怎么处理", "expected": ["主机磁盘满处理"]},
+  {"question": "/boot 分区满了", "expected": ["主机磁盘满处理"]},
+  {"question": "内存告警一直在报是什么原因", "expected": ["内存使用率高排查"]},
+  {"question": "Pod 一直 CrashLoopBackOff", "expected": ["Pod 反复重启排查"]},
+  {"question": "退出码 137 是什么意思", "expected": ["Pod 反复重启排查", "内存使用率高排查"]},
+  {"question": "order-worker 为什么一直重启", "expected": ["Pod 反复重启排查"]},
+  {"question": "项目的 Prometheus 端口是多少", "expected": ["Demo Shop 架构"]},
+  {"question": "critical 告警多久要响应", "expected": ["告警分级与响应"]}
+]

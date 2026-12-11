@@ -1,0 +1,22 @@
+SimpleOps Agent
+Copyright 2026 The SimpleOps Agent Authors
+
+This product is licensed under the Apache License, Version 2.0.
+See the LICENSE file for the full text.
+
+This product bundles third-party software. The license and copyright
+notice of every bundled component are listed in THIRD_PARTY_LICENSES,
+which is kept in this repository and shipped with every release
+package and container image.
+
+Two release artifacts also contain software that is not listed in
+THIRD_PARTY_LICENSES and is distributed under its own licenses:
+
+- The container image (ghcr.io/zed123-hub/simpleops-agent) is built on
+  the Alpine Linux base image. The packages of that base system keep
+  their own licenses.
+- The offline database image archives attached to each release
+  (simpleops-postgres-image-linux-<arch>.tar.gz) are unmodified exports
+  of the pgvector/pgvector image from Docker Hub, the same image the
+  installer pulls by default. PostgreSQL, pgvector and the base system
+  inside that image keep their own licenses.

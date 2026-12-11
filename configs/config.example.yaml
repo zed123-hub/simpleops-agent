@@ -1,0 +1,119 @@
+# SimpleOps Agent 服务配置示例
+#
+# 使用方法：复制一份为 config.yaml，再按实际情况修改。
+#   cp configs/config.example.yaml configs/config.yaml
+#
+# 这里只放“服务怎么跑”。要管理哪些服务器和中间件，写在资源登记文件（inventory.json）里。
+# 所有密码、密钥都不直接写在这里，而是写“凭据引用”：
+#   env:变量名    从环境变量读取
+#   file:路径     从文件读取
+
+# 程序自己的可写数据目录：网页上保存的模型设置（API Key 加密存放，密钥文件 secret.key 也在这里）、
+# 网页上交给 Agent 的凭据（credentials/）。只应让运行 Agent 的账号能读写。
+data_dir: "data"
+
+server:
+  # 监听地址。只给本机用写 127.0.0.1:18800；要让别的电脑通过浏览器访问写 0.0.0.0:18800。
+  listen: "127.0.0.1:18800"
+  # 安装令牌：服务器上的脚本调用接口时用（网页用账号密码登录，见 docs/design/12 第 4.2 节）。
+  # 留空表示不校验、网页也不用登录（只适合本机开发）。
+  access_token_ref: "env:SIMPLEOPS_ACCESS_TOKEN"
+  # 网页已经编进程序，正式安装不用填。开发时填前端打包目录，改了网页重新 npm run build 就生效，不用重编后端；
+  # 前端用 Vite 单独运行时可以留空。
+  web_dir: "../frontend/dist"
+  # 前面放了反向代理（nginx、负载均衡）时，填代理的 IP 或网段，才认它转发的用户真实地址（X-Forwarded-For / X-Real-IP）。
+  # 不填（默认）一律用连接地址：别人伪造这个头绕不过登录限速，操作日志也不会记错来源。
+  # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]
+
+database:
+  # 只支持 PostgreSQL 15 以上，并且要装 pgvector 扩展（0.6.0 以上，推荐 0.8.2 以上）。设计见 docs/design/12。
+  #   builtin：安装脚本在本机用容器跑的内置数据库（单机、演示）；
+  #   external：你们已有的 PostgreSQL（高可用和备份由你们负责）。
+  mode: "external"
+  # 连接串的引用：env:变量名 或 file:文件路径。服务器上由 install.sh 写好，例如
+  #   url_ref: "file:/etc/simpleops-agent/credentials/db_url"
+  url_ref: "env:SIMPLEOPS_DATABASE_URL"    # 例如 postgres://simpleops:密码@127.0.0.1:5432/simpleops?sslmode=disable
+  # url: "postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable"   # 本机开发也可以直接写（没有密码时）
+  # max_open_conns: 10                 # 最多同时打开几个连接
+  # backup_dir: "/var/lib/simpleops-agent/backups"   # 内置数据库的备份目录（“设定 › 数据库”显示备份情况）
+
+inventory:
+  # 资源登记文件路径（相对于启动时的工作目录）。
+  # 网页“资源管理”里的增删改会直接写这个文件（写之前自动备份到同目录的 inventory-backups/），
+  # 所以运行 Agent 的账号要对它和它所在目录有写权限；不可写时网页只能查看。
+  path: "configs/inventory.json"
+
+model:
+  # 这里是启动时的默认模型。在网页“模型设置”里选择厂商、版本并填入 key 保存后，以网页上的设置为准。
+  #
+  # demo：内置演示模型，不需要 key，能跑通整条链路，但不是真实分析。
+  # openai_compatible：兼容 OpenAI 接口的大模型。
+  provider: "demo"
+
+  # —— 以 DeepSeek 为例（provider 改成 openai_compatible 后生效）——
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-flash"                  # 或 deepseek-v4-pro
+  api_key_ref: "env:SIMPLEOPS_MODEL_API_KEY"
+  # DeepSeek 默认开启思考模式；带工具调用时要求回传思考内容，这里关掉以保证多轮对话稳定。
+  extra_fields:
+    thinking:
+      type: "disabled"
+
+  # —— 其他模型的写法 ——
+  # 通义千问：base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1"，model: "qwen3.7-plus"
+  # 本机 Ollama：base_url: "http://127.0.0.1:11434/v1"，model: "qwen2.5:7b"，api_key_ref: "env:OLLAMA_KEY"（随便填一个值）
+
+  streaming: true          # 逐字输出
+  timeout_seconds: 120     # 单次调用模型的超时时间
+
+# 网页会话不限制“模型思考 → 调用工具”的轮数：有人看着，命令又都过只读白名单；
+# 觉得跑偏了随时点输入框右边的“停止”，后端会真正中断这一轮，停止前查到的结果照常保存。
+# 回答在服务端后台进行：关掉页面、断网都不会停，回来打开会话接着看（见 docs/design/14）。
+agent:
+  # 整台服务同时进行的回答最多几个（网页提问、故障自动调查、记忆摘要共用）。
+  # 多出来的排队，页面显示“排队中，前面还有 N 个”。小机器、模型限流严的账号调小。
+  # 管理员在网页“设定 › 并发与重试”保存过之后以网页为准（存在数据库里），这里只是没保存过时的默认值。
+  max_concurrent_turns: 3
+  # 会话记忆：发给模型的是“较早内容的摘要 + 最近的原话”。token 按字数估算（汉字一个算一个，英文约 4 个字符一个）。
+  memory:
+    recent_tokens: 8000        # 最近的原话最多带多少 token；超过时把较早的几条并进摘要（答完后后台做，用量记为“记忆摘要”）
+    summary_chars: 1200        # 摘要最多多少字
+    tool_result_tokens: 60000  # 单次回答里工具结果累计超过这么多时，较早的工具结果换成简短摘要（来源列表不变）；0 表示不压缩
+
+ssh:
+  command_timeout_seconds: 30   # 单条只读命令最长执行时间（排队等待的时间不算）
+  max_output_bytes: 65536       # 单条命令最多保留多少字节输出
+  max_concurrent_per_host: 2    # 同一台主机最多同时执行几条命令，多出来的排队（小机器上并发太多会互相拖到超时）
+
+# 故障：监控系统推来告警后，Agent 自动调查并把结论发给项目负责人。
+# 自动调查没人看着，所以必须有上限：到了上限就停下，给出“到目前为止查到了什么”。
+# 有人在“故障”页面里追问时，和普通会话一样不限轮数。
+incidents:
+  max_iterations: 12       # 一次自动调查最多几轮（模型每调用一次工具算一轮）
+  max_tokens: 80000        # 一次自动调查最多消耗多少 token（输入 + 输出）
+  timeout_minutes: 10      # 一次自动调查最长多少分钟
+  # 网页的访问地址，通知邮件里的“打开故障”链接用它拼出来；不填邮件里就没有链接。
+  public_url: ""           # 例如 "http://192.0.2.10:18800"
+  # 告警恢复后又发生时，距上次调查超过几小时就重新调查一次并再发通知；同一故障反复恢复、又发生时最多这么久调查一次。
+  # 0 表示不重新调查，只记次数（一直在报、没恢复过的告警从来不会重复调查）。
+  refire_reinvestigate_hours: 4
+
+# 通知：调查结论发给谁、走哪个渠道（邮件、企业微信、钉钉、飞书、Slack、Teams、通用 Webhook），
+# 都在网页上设置：“设定 › 通知”里加渠道，资源管理的环境卡片上设“通知规则”。配置文件里没有这一项。
+# 发通知是程序做的，不是模型能调用的工具，模型始终只读。
+
+# SimpleOps 官方文档（使用手册）：Agent 用 read_simpleops_docs 回答“某个功能在哪、怎么配置”这类问题。
+# 官方文档不进知识库，和生产资料严格分开（见 docs/design/17）。按程序版本的 tag 从 GitHub 取，取不到时读安装包里的副本。
+# 不写这一段就按下面的默认值；联网只请求手册页面，不带任何环境信息。装在内网的机器建议 offline: true。
+# product_docs:
+#   enabled: true            # false = 不给 Agent 这个工具（资源管理的内置工具开关也能关）
+#   base_url: "https://raw.githubusercontent.com/zed123-hub/simpleops-agent"   # 可换成镜像、公司自己的 Git 服务器
+#   web_url: ""              # 来源里给人看的链接前缀，留空按 base_url 推算（raw.githubusercontent.com → github.com）
+#   local_dir: "../docs/manual"   # 安装包副本；默认 docs/manual（相对程序的工作目录，服务器上就是 /usr/share/simpleops-agent/docs/manual）
+#   offline: false           # true = 不联网，只读副本（装在内网时推荐）
+#   timeout_seconds: 5
+
+# 开发助手（Beta）：协助起草概要设计 / 详细设计 / 参数表。试用中的功能，以后的版本可能会改。
+# 不写这一段就是打开。false = 侧栏不显示“开发”，开发助手的接口也不提供（已有的开发单和开发资料留在数据库和知识库里，打开后还在）。
+# dev_assistant:
+#   enabled: true

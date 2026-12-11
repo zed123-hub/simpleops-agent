@@ -1,0 +1,25 @@
+# 编译产物
+/bin/
+/dist/
+/frontend/dist/
+# 编进程序的网页：make web 从 frontend/dist 复制过来，只提交占位文件
+/backend/internal/webui/dist/*
+!/backend/internal/webui/dist/.gitkeep
+/frontend/node_modules/
+/backend/coverage.out
+
+# 本机配置和数据（可能含真实地址、令牌）
+/configs/config.yaml
+/configs/inventory.json
+/data/
+*.db
+
+# 凭据：任何情况下都不要提交
+*.env
+*.pem
+*_ed25519
+*_rsa
+
+# Python 缓存
+__pycache__/
+*.pyc

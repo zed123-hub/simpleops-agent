@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "shop",
+      "name": "示例电商系统",
+      "description": "展示全部写法的示例：多台主机、项目自己的 Grafana、通过 MCP 接入 Grafana 和 CloudWatch。账号都由项目管理者创建后登记。",
+      "environments": [
+        {
+          "id": "prod",
+          "name": "生产环境",
+          "timezone": "Asia/Shanghai",
+          "hosts": [
+            {
+              "id": "web-01",
+              "name": "Web 服务器 1",
+              "address": "10.0.1.11",
+              "roles": ["nginx", "app"],
+              "ssh": {
+                "port": 22,
+                "user": "simpleops_ro",
+                "auth_method": "private_key",
+                "credential_ref": "file:/etc/simpleops-agent/credentials/shop-prod_ed25519",
+                "access": "read_only",
+                "host_key_fingerprint": "SHA256:REPLACE_WITH_REAL_FINGERPRINT_OF_WEB01_xxxxxxxxx"
+              },
+              "prometheus_labels": { "instance": "10.0.1.11:9100", "job": "node" },
+              "log_labels": { "host": "web-01" }
+            },
+            {
+              "id": "db-01",
+              "name": "数据库服务器",
+              "address": "10.0.1.21",
+              "roles": ["mysql"],
+              "ssh": {
+                "port": 2222,
+                "user": "simpleops_ro",
+                "auth_method": "password",
+                "credential_ref": "env:SIMPLEOPS_SSH_DB01_PASSWORD",
+                "host_key_fingerprint": "SHA256:REPLACE_WITH_REAL_FINGERPRINT_OF_DB01_xxxxxxxxxx"
+              },
+              "prometheus_labels": { "instance": "10.0.1.21:9100", "job": "node" },
+              "log_labels": { "host": "db-01" }
+            }
+          ],
+          "middlewares": [
+            {
+              "id": "prometheus",
+              "type": "prometheus",
+              "name": "Prometheus",
+              "url": "http://10.0.1.5:9090",
+              "description": "项目的 Prometheus，Agent 用内置的只读查询访问。",
+              "auth": {
+                "method": "basic",
+                "username": "simpleops_ro",
+                "credential_ref": "file:/etc/simpleops-agent/credentials/prometheus_password"
+              },
+              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "prometheus-prod" }
+            },
+            {
+              "id": "loki",
+              "type": "loki",
+              "name": "Loki",
+              "url": "http://10.0.1.5:3100",
+              "description": "项目的 Loki（Grafana Alloy 采集各主机的系统日志和应用日志），Agent 用内置的只读查询访问。",
+              "auth": {
+                "method": "basic",
+                "username": "simpleops_ro",
+                "credential_ref": "file:/etc/simpleops-agent/credentials/loki_password"
+              },
+              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "loki-prod" }
+            },
+            {
+              "id": "grafana",
+              "type": "grafana",
+              "name": "Grafana",
+              "url": "http://10.0.1.5:3000",
+              "browser_url": "https://grafana.shop.example.com",
+              "description": "项目的 Grafana：证据里的图表链接打开这里；Agent 通过 MCP 接入 grafana-mcp 查看看板和告警规则。",
+              "org_id": 1
+            },
+            {
+              "id": "cloudwatch",
+              "type": "cloudwatch",
+              "name": "AWS CloudWatch（ap-northeast-1）",
+              "description": "RDS、ALB 等云资源的指标和日志，通过 MCP 接入 cloudwatch-mcp 查询。"
+            }
+          ],
+          "mcp_servers": [
+            {
+              "id": "grafana-mcp",
+              "name": "Grafana MCP",
+              "description": "Grafana 官方 MCP 服务，用只读的 Viewer 服务账号运行，并加了 --disable-write。",
+              "middleware_id": "grafana",
+              "transport": "stdio",
+              "command": "/usr/local/bin/mcp-grafana",
+              "args": ["--disable-write"],
+              "env": { "GRAFANA_URL": "http://10.0.1.5:3000" },
+              "secret_env": { "GRAFANA_SERVICE_ACCOUNT_TOKEN": "file:/etc/simpleops-agent/credentials/grafana_viewer_token" },
+              "allowed_tools": ["search_dashboards", "get_dashboard_by_uid", "list_datasources", "alerting_rules_read"],
+              "access": "read_only",
+              "timeout_seconds": 30
+            },
+            {
+              "id": "cloudwatch-mcp",
+              "name": "CloudWatch MCP",
+              "description": "AWS Labs 的 CloudWatch MCP 服务，使用只读 IAM 用户。",
+              "middleware_id": "cloudwatch",
+              "transport": "stdio",
+              "command": "/usr/local/bin/uvx",
+              "args": ["awslabs.cloudwatch-mcp-server@latest"],
+              "env": { "AWS_REGION": "ap-northeast-1", "FASTMCP_LOG_LEVEL": "ERROR" },
+              "secret_env": {
+                "AWS_ACCESS_KEY_ID": "env:SIMPLEOPS_AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY": "env:SIMPLEOPS_AWS_SECRET_ACCESS_KEY"
+              },
+              "allowed_tools": ["get_metric_data", "get_metric_metadata", "get_active_alarms", "get_alarm_history", "describe_log_groups", "execute_log_insights_query", "get_logs_insight_query_results"],
+              "access": "read_only",
+              "timeout_seconds": 60
+            },
+            {
+              "id": "cmdb-mcp",
+              "name": "公司 CMDB",
+              "description": "公司内部已经在运行的 MCP 服务（Streamable HTTP），查询资产归属和负责人。",
+              "transport": "http",
+              "url": "http://10.0.1.8:8000/mcp",
+              "secret_headers": { "Authorization": "env:SIMPLEOPS_CMDB_AUTHORIZATION" },
+              "allowed_tools": ["get_asset", "get_owner"]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

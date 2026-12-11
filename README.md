@@ -1,0 +1,118 @@
+<div align="center">
+
+# SimpleOps Agent
+
+**越用越懂你项目的开源运维智能体**
+
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![CI](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/zed123-hub/simpleops-agent?include_prereleases)](https://github.com/zed123-hub/simpleops-agent/releases)
+
+</div>
+
+## 为什么需要它
+
+告警来了，能很快定位问题的，往往只有熟悉这个项目的那一两位老工程师。
+换成新人，或者把问题丢给通用 AI，都要从头查起：该看哪台机器、哪个面板、哪份文档，又慢又费钱。
+查出来的结论还不一定可靠，没人说得清它依据的是什么。
+
+## SimpleOps 怎么做
+
+**1. 收到告警自动调查，结论附证据和来源。**
+它自己去查指标、看服务器、翻项目文档，把结论发到邮件或团队群里。结论里每个事实都标着出处，点开就能核对。
+
+**2. 项目的经验留下来，下次接着用。**
+故障解决后，调查结论和人确认的原因整理成复盘，经人审核后进入这个项目的知识库；常见问题的排查步骤可以写成技能。
+下次遇到同类问题，它从这些经验出发，不用从头查。
+
+**3. 默认只读，自己部署。**
+只用你交给它的只读账号，什么也改不了。它装在你自己的服务器上，资料和记录都存在你自己的数据库里；要让数据完全不出内网，可以接本地模型。
+
+## 它做了什么
+
+1. 监控系统推来一条“磁盘使用率超过 90%”的告警，故障页出现一条新故障。
+2. Agent 自动开始调查：查这台机器的磁盘指标，登录上去看哪个目录占得多，翻知识库里的《磁盘满处理》。
+3. 几分钟后你收到结论：原因是什么、依据哪几条数据、建议怎么处理。每条依据都带编号和来源，能点开看到当时执行的命令和结果。
+
+平时也可以直接问。下面是在演示环境里问“最近一小时这台服务器的 CPU、内存和磁盘怎么样？”得到的真实回答（模型 DeepSeek）：它查了 14 步，结论里的每个数字都带着编号。
+
+![一个带编号依据的回答](docs/images/chat-answer.png)
+
+回答下面的“来源”列出每条依据：知识库里的哪一段、哪条 Prometheus 查询、哪条只读命令。知识库的段落能打开原文，指标能在 Grafana 里按当时的时间段打开。
+
+![回答的来源列表](docs/images/chat-sources.png)
+
+## 快速开始
+
+### 需要什么
+
+- 一台 Linux 服务器（x86_64），内存 2GB 以上。
+- 数据库二选一：
+  - **内置**：安装时自动在本机用容器跑一个 PostgreSQL，每天自动备份。需要先装好 Docker 或 Podman，并且能拉到 `pgvector/pgvector` 镜像；拉不到时 Releases 里有离线镜像包，见[网络受限时安装](docs/manual/zh/install-upgrade.md#网络受限时安装)。
+  - **用已有的**：PostgreSQL 15 以上，装好 pgvector 0.6.0 以上（建议 0.8.2 以上），字符集 UTF8。准备步骤见[安装手册](docs/manual/zh/install-upgrade.md)。
+- 一个大模型的 API Key（DeepSeek、通义千问、Kimi、智谱、OpenAI，或任何兼容 OpenAI 接口的服务），或者一个本地模型（Ollama、vLLM 等）。还没有也能先装，用内置的演示模型看界面。
+
+### 安装
+
+> **现在只有预发布版本 v1.0.0-rc.1。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.1`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.1/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.1`。
+
+RHEL、Rocky、AlmaLinux、openEuler 等：
+
+```bash
+sudo dnf install -y https://github.com/zed123-hub/simpleops-agent/releases/latest/download/simpleops-agent-linux-amd64.rpm
+sudo simpleops-agent-setup
+```
+
+Debian、Ubuntu：
+
+```bash
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/simpleops-agent-linux-amd64.deb
+sudo apt install -y ./simpleops-agent-linux-amd64.deb
+sudo simpleops-agent-setup
+```
+
+Docker：
+
+```bash
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/docker-compose.yml
+docker compose up -d
+```
+
+`simpleops-agent-setup` 会问一次数据库用哪种，然后启动服务，打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。
+其他发行版用 `simpleops-agent-linux-amd64.tar.gz`，解压后运行 `sudo bash deploy/install.sh`。
+
+### 第一次打开
+
+用浏览器打开打印出来的网址（默认是 `http://服务器地址:18800`），用根账号登录：用户名 `SimpleOps`，密码 `SimpleOps`。
+接下来跟着上手引导走三步：接上模型，登记 Agent 所在的这台机器，问第一个问题。
+
+> 默认密码是公开的。试用可以不改，放到真实环境之前请先在左下角头像菜单里改掉。其他注意事项见 [SECURITY.md](SECURITY.md)。
+
+[快速上手](docs/manual/zh/quickstart.md) · [使用手册](docs/manual/zh/index.md) · [怎么给它只读账号](docs/给项目管理者.md) · [安全与数据去向](docs/manual/zh/security.md)
+
+## 目前的状态
+
+v1.0 是第一个公开版本，在 Linux x86_64 上验证过。下面几项开发时只用模拟服务测过，还没有在真实环境里充分验证，遇到问题请提 Issue：
+
+- 本地开源模型（Ollama、vLLM、Xinference、LM Studio、llama.cpp）
+- Loki 日志查询
+- 知识库从 Git 仓库同步
+
+开发助手（协助起草概要设计、详细设计、参数表）是 Beta，以后的版本里界面和用法可能会改；不用的话可以[在配置里关掉](docs/manual/zh/devworks.md#关掉开发助手)。
+
+程序自己只提供 HTTP，需要 HTTPS 时请放在 Nginx、Caddy 等反向代理后面，配置见[配 HTTPS](docs/manual/zh/install-upgrade.md#配-https)。
+
+## 文档
+
+- [使用手册](docs/manual/zh/index.md)：安装、接入资源、知识库、故障、任务、模型、账号
+- [架构总览](docs/架构总览.md)：一次提问和一条告警是怎么走完的，每个模块做什么
+- [扩展指南](docs/扩展指南.md)：加一种告警来源、日志来源、通知渠道、模型厂商；哪些东西在 v1.x 里保持不变
+- [更新说明](CHANGELOG.md)
+
+## 参与
+
+问题和建议请提 [Issue](https://github.com/zed123-hub/simpleops-agent/issues)，想改代码先看 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 走私密报告。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)

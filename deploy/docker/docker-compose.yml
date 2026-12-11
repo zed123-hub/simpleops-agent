@@ -1,0 +1,56 @@
+# SimpleOps Agent：用 Docker Compose 跑起来（Agent 加它自己的 PostgreSQL）。
+#
+#   docker compose up -d
+#   然后用浏览器打开 http://这台机器的地址:18800 ，根账号 SimpleOps / SimpleOps，按上手引导走。
+#
+# 想改下面带 ${...} 的值，在同一个目录放一个 .env 文件，一行一个，例如：
+#   SIMPLEOPS_DB_PASSWORD=换成你自己的密码     只用字母和数字；只在第一次启动前改有效，数据库建好后再改这里不会改库里的密码
+#   PUBLIC_URL=http://ops.example.com:18800 通知里“打开故障页面”的链接前缀，只在第一次启动时写入配置
+#   TZ=Asia/Shanghai                        默认环境的时区
+#   SIMPLEOPS_VERSION=v1.0.0                固定用某个版本（默认 latest）
+#
+# 数据在两个数据卷里，删容器、换镜像都不会丢：
+#   agent-data  配置、资源登记、加密的 Key、交给 Agent 的凭据
+#   db-data     数据库（会话、知识库、故障记录）
+#
+# 备份数据库：docker compose exec db pg_dump -U simpleops -Fc simpleops > simpleops-$(date +%Y%m%d).dump
+# 升级：docker compose pull && docker compose up -d（数据库迁移在启动时自动执行，升级前先备份）
+#
+# 注意：容器里的 127.0.0.1 是容器自己。引导里“登记这台机器”时，地址要填宿主机在内网的地址。
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: simpleops
+      POSTGRES_PASSWORD: ${SIMPLEOPS_DB_PASSWORD:-simpleops-compose-default}
+      POSTGRES_DB: simpleops
+    volumes:
+      # PostgreSQL 18 的镜像把数据放在 /var/lib/postgresql/<大版本>/docker，所以挂载上一级目录。
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simpleops -d simpleops"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    # 不对外开端口：只有 agent 容器能连到它，所以默认密码不会暴露到网络上。
+
+  agent:
+    image: ghcr.io/zed123-hub/simpleops-agent:${SIMPLEOPS_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SIMPLEOPS_DATABASE_URL: postgres://simpleops:${SIMPLEOPS_DB_PASSWORD:-simpleops-compose-default}@db:5432/simpleops?sslmode=disable
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "18800:18800"
+    volumes:
+      - agent-data:/var/lib/simpleops-agent
+
+volumes:
+  agent-data:
+  db-data:

@@ -1,0 +1,9 @@
+# 内置数据库的备份（由 simpleops-db-backup.timer 每天触发一次；也可以手动 systemctl start simpleops-db-backup）
+[Unit]
+Description=SimpleOps Agent 内置数据库备份
+After=simpleops-postgres.service
+Requires=simpleops-postgres.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/share/simpleops-agent/deploy/backup-db.sh

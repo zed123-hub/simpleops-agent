@@ -1,0 +1,45 @@
+# SimpleOps Agent 的内置 PostgreSQL（systemd 单元，只在安装时选“内置数据库”才会装）
+# 安装位置：/etc/systemd/system/simpleops-postgres.service（由 setup-db.sh 复制，并把 @CLI@ 换成 docker 或 podman 的路径）
+#
+# 用容器跑 pgvector 官方镜像，只监听 127.0.0.1:15432，外面连不进来。
+#   数据：/var/lib/simpleops-postgres（删掉容器不会丢数据）
+#   账号密码和镜像版本：/etc/simpleops-agent/postgres.env（只有 root 能读，安装时随机生成）
+#   备份：simpleops-db-backup.timer 每天 03:30 执行 backup-db.sh；恢复用 restore-db.sh
+#
+# 常用命令：
+#   systemctl status simpleops-postgres     查看状态
+#   journalctl -u simpleops-postgres -f     查看数据库日志
+
+[Unit]
+Description=SimpleOps Agent 内置数据库（PostgreSQL + pgvector，容器）
+After=network-online.target docker.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/simpleops-agent/postgres.env
+# 上次异常退出可能留下同名容器，先删掉（数据在宿主机目录里，不受影响）。
+ExecStartPre=-@CLI@ rm -f simpleops-postgres
+# 参数按小内存机器调小（见 docs/design/12 的 2.3 节）：容器最多 384MB，shared_buffers 64MB，最多 30 个连接。
+# PostgreSQL 18 起镜像把数据放在 /var/lib/postgresql/<大版本>/docker，所以挂载上一级目录。
+ExecStart=@CLI@ run --rm --name simpleops-postgres \
+  --publish 127.0.0.1:15432:5432 \
+  --volume /var/lib/simpleops-postgres:/var/lib/postgresql:Z \
+  --memory 384m \
+  --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+  -e POSTGRES_USER -e POSTGRES_PASSWORD -e POSTGRES_DB \
+  ${SIMPLEOPS_PG_IMAGE} \
+  postgres \
+    -c shared_buffers=64MB -c max_connections=30 \
+    -c work_mem=4MB -c maintenance_work_mem=64MB -c effective_cache_size=192MB \
+    -c max_wal_size=256MB -c min_wal_size=64MB \
+    -c max_worker_processes=4 -c max_parallel_workers=2 -c max_parallel_workers_per_gather=0 \
+    -c log_min_duration_statement=1000 -c timezone=UTC
+ExecStop=@CLI@ stop -t 30 simpleops-postgres
+Restart=always
+RestartSec=5
+TimeoutStartSec=0
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

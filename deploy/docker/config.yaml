@@ -1,0 +1,36 @@
+# 容器里用的服务配置模板。
+# 第一次启动时 entrypoint.sh 把它复制到数据卷里的 /var/lib/simpleops-agent/config.yaml，之后以数据卷里那份为准：
+# 要改就改那一份，然后 docker compose restart agent。换新镜像不会覆盖它。
+# 每个字段的说明见仓库里的 configs/config.example.yaml。
+
+data_dir: "/var/lib/simpleops-agent"
+
+server:
+  listen: "0.0.0.0:18800"
+  access_token_ref: "file:/var/lib/simpleops-agent/access_token"   # 安装令牌，第一次启动时随机生成
+
+database:
+  # 数据库在另一个容器里，对 Agent 来说就是“外部数据库”：备份办法见 docker-compose.yml 里的说明。
+  mode: "external"
+  url_ref: "env:SIMPLEOPS_DATABASE_URL"
+
+inventory:
+  path: "/var/lib/simpleops-agent/inventory.json"
+
+# 第一个模型一般在网页的上手引导里接。这一段只在模型列表还是空的、并且环境变量里已经有 key 时导入一次，
+# 之后以网页“设定 › 模型”为准。
+model:
+  provider: "openai_compatible"
+  base_url: "https://api.deepseek.com"
+  model: "deepseek-flash"
+  api_key_ref: "env:SIMPLEOPS_MODEL_API_KEY"
+  extra_fields:
+    thinking:
+      type: "disabled"
+  streaming: true
+  timeout_seconds: 120
+
+incidents:
+  # 通知里“打开故障页面”的链接前缀，例如 http://ops.example.com:18800。
+  # 第一次启动时如果设了环境变量 PUBLIC_URL 会自动填上；留空时通知里不带链接。
+  public_url: ""

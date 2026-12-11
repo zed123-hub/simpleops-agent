@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "demo",
+      "name": "演示项目",
+      "description": "单机虚拟机上模拟的被运维项目：项目自己的 Prometheus、Alertmanager、Grafana、k3s 和测试应用 demo-shop（含正常运行的网店 storefront）。以后扩展为三台虚拟机。",
+      "environments": [
+        {
+          "id": "dev",
+          "name": "开发测试环境",
+          "timezone": "Asia/Tokyo",
+          "hosts": [
+            {
+              "id": "vm-01",
+              "name": "开发测试虚拟机",
+              "address": "127.0.0.1",
+              "description": "CentOS 7，运行 GitLab、Docker、演示用 k3s（服务 k3s-simpleops）、演示项目的监控容器（demo-prometheus、demo-alertmanager、demo-blackbox、demo-grafana）和 SimpleOps Agent 本身。只读账号 simpleops_ro 可以用 kubectl 只读查看 k3s（get/describe/logs/top/events，看不到 Secret），测试应用在命名空间 demo-shop：storefront 是正常的网店前台（NodePort 30080），另有几个故意出故障的应用。",
+              "roles": [
+                "app",
+                "monitoring",
+                "k3s",
+                "simpleops-manager"
+              ],
+              "ssh": {
+                "port": 22,
+                "user": "simpleops_ro",
+                "auth_method": "private_key",
+                "credential_ref": "file:/etc/simpleops-agent/credentials/simpleops_ro_ed25519",
+                "access": "read_only",
+                "host_key_fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              },
+              "prometheus_labels": {
+                "instance": "localhost:9100",
+                "job": "node"
+              }
+            }
+          ],
+          "middlewares": [
+            {
+              "id": "prometheus",
+              "type": "prometheus",
+              "name": "Prometheus（演示项目自己的）",
+              "url": "http://127.0.0.1:9190",
+              "description": "项目自己的 Prometheus（容器 demo-prometheus），采集本机 node_exporter、storefront 的 /metrics 和 blackbox 对 storefront 的探测（probe_success）。告警规则：应用端口挂、CPU/内存/磁盘超过 90%、网卡流量超过 10 MB/s，可以用 ALERTS 指标查看正在发生的告警。证据里的图表链接通过项目的 Grafana（Explore）打开。",
+              "grafana_link": {
+                "grafana_id": "grafana",
+                "datasource_uid": "demo-prometheus"
+              }
+            },
+            {
+              "id": "grafana",
+              "type": "grafana",
+              "name": "Grafana（演示项目自己的）",
+              "url": "http://127.0.0.1:3000",
+              "browser_url": "http://192.0.2.10:3000",
+              "description": "项目的 Grafana，有“vm-01 主机概览”和“Demo Shop 应用与告警”两个看板，数据源是项目自己的 Prometheus。证据里的图表链接打开这里；Agent 通过 MCP 接入 grafana-mcp 查看看板、数据源和告警规则。",
+              "org_id": 1
+            },
+            {
+              "id": "alertmanager",
+              "type": "alertmanager",
+              "name": "Alertmanager（演示项目自己的）",
+              "url": "http://127.0.0.1:9193",
+              "description": "项目自己的 Alertmanager（容器 demo-alertmanager），把 demo-prometheus 的告警发邮件给项目负责人。Agent 目前不直接查询它。",
+              "browser_url": "http://192.0.2.10:9193"
+            }
+          ],
+          "mcp_servers": [
+            {
+              "id": "grafana-mcp",
+              "name": "Grafana MCP",
+              "description": "Grafana 官方 MCP 服务（mcp-grafana），用 Viewer 角色的服务账号运行，并加了 --disable-write。",
+              "middleware_id": "grafana",
+              "transport": "stdio",
+              "command": "/usr/local/bin/mcp-grafana",
+              "args": [
+                "--disable-write"
+              ],
+              "env": {
+                "GRAFANA_URL": "http://127.0.0.1:3000"
+              },
+              "secret_env": {
+                "GRAFANA_SERVICE_ACCOUNT_TOKEN": "file:/etc/simpleops-agent/credentials/grafana_viewer_token"
+              },
+              "allowed_tools": [
+                "search_dashboards",
+                "get_dashboard_summary",
+                "get_dashboard_by_uid",
+                "get_dashboard_panel_queries",
+                "list_datasources",
+                "list_prometheus_metric_names",
+                "alerting_rules_read",
+                "generate_deeplink"
+              ],
+              "access": "read_only",
+              "timeout_seconds": 30
+            }
+          ],
+          "alert_sources": [
+            {
+              "id": "demo-alertmanager",
+              "type": "alertmanager",
+              "name": "演示项目的 Alertmanager",
+              "description": "演示项目的 5 条告警（端口、CPU、内存、磁盘、网络）由它推送给 Agent，Agent 收到后自动调查。",
+              "middleware_id": "alertmanager",
+              "token_ref": "file:/etc/simpleops-agent/credentials/alert_webhook_demo"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

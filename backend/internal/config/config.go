@@ -1,0 +1,380 @@
+// Package config 读取后端服务自己的运行配置（configs/config.yaml）。
+//
+// 这里只放“服务怎么跑”的设置：监听端口、数据库、大模型、超时时间等。
+// “要管理哪些服务器和中间件”属于资源登记，放在 inventory 包，不放这里。
+package config
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/zed123-hub/simpleops-agent/internal/secretref"
+)
+
+// Config 是整个配置文件的结构，和 configs/config.example.yaml 一一对应。
+type Config struct {
+	// DataDir 是程序自己的可写数据目录，存放网页上保存的模型设置所用的加密密钥、
+	// 网页上交给 Agent 的凭据（credentials/）等。必须只有运行账号能读写。
+	DataDir   string          `yaml:"data_dir"`
+	Server    ServerConfig    `yaml:"server"`
+	Database  DatabaseConfig  `yaml:"database"`
+	Inventory InventoryConfig `yaml:"inventory"`
+	Model     ModelConfig     `yaml:"model"`
+	Agent     AgentConfig     `yaml:"agent"`
+	SSH       SSHConfig       `yaml:"ssh"`
+	Incidents IncidentsConfig `yaml:"incidents"`
+	// ProductDocs 是 SimpleOps 官方文档的来源（Agent 的 read_simpleops_docs 工具用）。
+	ProductDocs ProductDocsConfig `yaml:"product_docs"`
+	// DevAssistant 是运维开发助手（网页上的“开发”，Beta）的开关。
+	DevAssistant DevAssistantConfig `yaml:"dev_assistant"`
+}
+
+// DevAssistantConfig 是运维开发助手（Beta）的开关。默认开；写 enabled: false 后网页上不显示“开发”入口，
+// 开发单的接口也不提供（返回 404），已有的开发单留在数据库里，重新打开后还在。
+type DevAssistantConfig struct {
+	Enabled *bool `yaml:"enabled"`
+}
+
+// On 报告开发助手是否开着：没写 enabled 时算开。
+func (d DevAssistantConfig) On() bool { return d.Enabled == nil || *d.Enabled }
+
+// ServerConfig 是 HTTP 服务的设置。
+type ServerConfig struct {
+	// Listen 是监听地址，例如 "0.0.0.0:8080"。
+	Listen string `yaml:"listen"`
+	// AccessTokenRef 是安装令牌的凭据引用：服务器上的脚本调用接口时带上
+	// "Authorization: Bearer <令牌>"，身份是管理员。网页用账号密码登录（access 包）。
+	// 留空表示不校验、网页也不用登录，只适合本机开发。
+	AccessTokenRef string `yaml:"access_token_ref"`
+	// WebDir 一般留空：网页已经编进程序里，后端顺便提供网页，部署时只需开一个端口。
+	// 开发时填前端打包产物（frontend/dist）所在目录，目录存在就改用它，改了前端不用重新编译后端。
+	WebDir string `yaml:"web_dir"`
+	// TrustedProxies 是放在 Agent 前面的反向代理（nginx、负载均衡）的 IP 或网段，例如 ["127.0.0.1", "10.0.0.0/24"]。
+	// 只有从这些地址来的请求，才认请求头里的 X-Forwarded-For / X-Real-IP 当作用户的真实地址；
+	// 留空（默认）一律用 TCP 连接的地址——否则谁都能伪造这个头，绕过登录限速、让操作日志记错来源。
+	TrustedProxies []string `yaml:"trusted_proxies"`
+}
+
+// DatabaseConfig 是数据库设置。数据库只支持 PostgreSQL（需要 pgvector 扩展），
+// 设计见 docs/design/12-RAG知识库与数据库设计.md。
+type DatabaseConfig struct {
+	// Mode 是数据库的部署方式，只影响页面显示和备份信息，连接方式两者一样：
+	//   builtin  ：安装脚本在本机用容器跑的 PostgreSQL（单实例，每天自动备份）
+	//   external ：客户已有的 PostgreSQL（高可用和备份由客户负责）
+	Mode string `yaml:"mode"`
+	// URLRef 是连接串的凭据引用（file: 或 env:）。连接串里有密码，不直接写在配置文件里。
+	// 连接串可以是 postgres://用户:密码@主机:端口/库名?sslmode=disable，
+	// 也可以是 host=… port=… user=… password=… dbname=… 的写法。
+	URLRef string `yaml:"url_ref"`
+	// URL 直接写连接串，只适合本机开发（没有密码的本地库）。URLRef 填了以 URLRef 为准。
+	URL string `yaml:"url"`
+	// MaxOpenConns 是最多同时打开几个连接（内置数据库的 max_connections 是 30，留出余量）。
+	MaxOpenConns int `yaml:"max_open_conns"`
+	// MaxIdleConns 是空闲时保留几个连接。
+	MaxIdleConns int `yaml:"max_idle_conns"`
+	// BackupDir 是内置数据库每日备份的目录，“设定 › 数据库”从这里读备份情况。外部数据库不用填。
+	BackupDir string `yaml:"backup_dir"`
+}
+
+// 数据库部署方式。
+const (
+	DatabaseBuiltin  = "builtin"
+	DatabaseExternal = "external"
+)
+
+// InventoryConfig 指明资源登记文件的位置。
+type InventoryConfig struct {
+	Path string `yaml:"path"`
+}
+
+// ModelConfig 是大模型设置。
+type ModelConfig struct {
+	// Provider 可选：
+	//   "demo"              —— 内置演示模型，不需要 key，按关键词调用工具，用于联调和测试；
+	//   "openai_compatible" —— 任何兼容 OpenAI 接口的模型（DeepSeek、通义千问、Ollama 等）。
+	//
+	// 这里是“启动时的默认模型”。在网页“模型设置”里保存过之后，以网页上的设置为准（存在数据库里）。
+	Provider string `yaml:"provider"`
+	// BaseURL 是模型服务地址，例如 DeepSeek 为 "https://api.deepseek.com"。
+	BaseURL string `yaml:"base_url"`
+	// Model 是模型名称，例如 "deepseek-chat"。
+	Model string `yaml:"model"`
+	// APIKeyRef 是 API Key 的凭据引用，例如 "env:SIMPLEOPS_MODEL_API_KEY"。
+	APIKeyRef string `yaml:"api_key_ref"`
+	// Streaming 为 true 时逐字输出答复。
+	Streaming bool `yaml:"streaming"`
+	// TimeoutSeconds 是单次调用模型的超时时间（秒）。
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+	// ExtraFields 会原样加进每次请求的 JSON 里，用来设置某家模型特有的参数。
+	// 例如 DeepSeek 默认开启“思考模式”，带工具调用时要求回传思考内容，
+	// 我们的多轮历史不保存思考内容，所以用 {"thinking": {"type": "disabled"}} 关掉它。
+	ExtraFields map[string]any `yaml:"extra_fields"`
+}
+
+// AgentConfig 是 Agent 行为设置。
+//
+// 网页会话不设轮数上限：有人看着，命令又都过只读白名单，风险很低；觉得跑偏了随时点“停止”，
+// 后端会真正中断这一轮。没人看着的场景必须限制轮数和 token，
+// 例如告警触发的自动调查，它的上限在 incidents 里配置。
+type AgentConfig struct {
+	// MaxConcurrentTurns 是全局同时进行的回答最多几个（网页提问、故障自动调查、记忆摘要都算），
+	// 多出来的排队，页面显示“排队中”。防止多人同时提问时被模型厂商限流、把小机器的内存吃满。0 表示不限。
+	MaxConcurrentTurns int `yaml:"max_concurrent_turns"`
+	// Memory 是会话的记忆：发给模型的是“较早内容的摘要 + 最近的原话”（见 docs/design/14）。
+	Memory MemoryConfig `yaml:"memory"`
+}
+
+// MemoryConfig 是会话记忆的设置。token 都是按字数估算的（汉字一个算一个，英文约 4 个字符一个）。
+type MemoryConfig struct {
+	// RecentTokens 是每次提问带上的最近原话最多多少 token。更早的内容在回答结束后并进摘要。
+	RecentTokens int `yaml:"recent_tokens"`
+	// SummaryChars 是摘要最多多少字。
+	SummaryChars int `yaml:"summary_chars"`
+	// ToolResultTokens 是一次回答里工具结果累计超过多少 token 时，把较早的工具结果换成摘要（单次长调查用）。
+	ToolResultTokens int `yaml:"tool_result_tokens"`
+}
+
+// SSHConfig 是只读命令执行的设置。
+type SSHConfig struct {
+	// CommandTimeoutSeconds 是单条命令的最长执行时间（秒）。
+	CommandTimeoutSeconds int `yaml:"command_timeout_seconds"`
+	// MaxOutputBytes 是单条命令最多保留多少字节输出，超出部分截断。
+	MaxOutputBytes int `yaml:"max_output_bytes"`
+	// MaxConcurrentPerHost 是同一台主机最多同时执行几条命令，多出来的排队。
+	// 小机器上几条 kubectl 一起跑容易互相拖到超时，默认 2。
+	MaxConcurrentPerHost int `yaml:"max_concurrent_per_host"`
+}
+
+// IncidentsConfig 是故障自动调查的设置。
+//
+// 收到告警后的自动调查没人看着，所以必须有上限：到了轮数或 token 上限就停下，
+// 根据已经查到的结果给出阶段性结论，不会无休止地查下去。
+type IncidentsConfig struct {
+	// MaxIterations 是一次自动调查最多几轮（模型每调用一次工具算一轮）。
+	MaxIterations int `yaml:"max_iterations"`
+	// MaxTokens 是一次自动调查最多消耗多少 token（输入 + 输出）。
+	MaxTokens int `yaml:"max_tokens"`
+	// TimeoutMinutes 是一次自动调查最长多少分钟。
+	TimeoutMinutes int `yaml:"timeout_minutes"`
+	// PublicURL 是网页的访问地址（例如 http://192.0.2.10:18800），通知邮件里的故障链接用它拼出来。
+	PublicURL string `yaml:"public_url"`
+	// RefireReinvestigateHours：告警恢复后又发生时，距上次调查超过几小时就重新调查一次并发通知（默认 4）。
+	// 同一故障反复“恢复—又发生”时最多每这么久调查一次；0 表示不自动重新调查，只记次数。
+	RefireReinvestigateHours int `yaml:"refire_reinvestigate_hours"`
+}
+
+// defaultProductDocsURL 是默认从哪里联网取手册：项目在 GitHub 上的仓库。
+const defaultProductDocsURL = "https://raw.githubusercontent.com/zed123-hub/simpleops-agent"
+
+// ProductDocsConfig 是 SimpleOps 官方文档（使用手册）的来源。
+//
+// 官方文档不进知识库：放在 GitHub 仓库的 docs/manual/ 里，Agent 按程序版本的 tag 联网取；
+// 上不了网时读安装包里的副本（安装目录下的 docs/manual）。见 productdocs 包。
+type ProductDocsConfig struct {
+	// Enabled 为 false 时不给 Agent 这个工具（默认 true）。也可以在资源管理的内置工具开关里关掉。
+	Enabled bool `yaml:"enabled"`
+	// BaseURL 是联网取文档的地址前缀，例如 https://raw.githubusercontent.com/<用户名>/<仓库>；
+	// 可以换成镜像、公司自己的 Git 服务器或放了 docs/manual 的静态站点。默认是项目的 GitHub 仓库；写成空字符串表示不联网，只读副本。
+	BaseURL string `yaml:"base_url"`
+	// WebURL 是给人看的网页地址前缀（来源里的链接），例如 https://github.com/<用户名>/<仓库>。
+	// 留空时按 base_url 推算（raw.githubusercontent.com 能推算出 github.com）。
+	WebURL string `yaml:"web_url"`
+	// LocalDir 是安装包副本目录，相对路径按程序的工作目录（服务里是安装目录）算。
+	LocalDir string `yaml:"local_dir"`
+	// Offline 为 true 时不联网，只读副本（装在内网时推荐，省得每次等超时）。
+	Offline bool `yaml:"offline"`
+	// TimeoutSeconds 是联网取一页的超时（秒）。
+	TimeoutSeconds int `yaml:"timeout_seconds"`
+}
+
+// Load 读取并校验配置文件，没填的项用默认值补上。
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
+	}
+
+	cfg := defaults()
+	if err := yaml.Unmarshal(raw, cfg); err != nil {
+		return nil, fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+	}
+	if err := cfg.validate(); err != nil {
+		return nil, fmt.Errorf("配置文件 %s 有误: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// defaults 返回一份默认配置。配置文件里写了的值会覆盖这里的值。
+func defaults() *Config {
+	return &Config{
+		DataDir:   "data",
+		Server:    ServerConfig{Listen: "127.0.0.1:8080"},
+		Database:  DatabaseConfig{Mode: DatabaseExternal, MaxOpenConns: 10, MaxIdleConns: 2},
+		Inventory: InventoryConfig{Path: "configs/inventory.json"},
+		Model: ModelConfig{
+			Provider:       "demo",
+			Streaming:      true,
+			TimeoutSeconds: 120,
+		},
+		Agent: AgentConfig{MaxConcurrentTurns: 3,
+			Memory: MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000}},
+		SSH:       SSHConfig{CommandTimeoutSeconds: 30, MaxOutputBytes: 64 * 1024, MaxConcurrentPerHost: 2},
+		Incidents: IncidentsConfig{MaxIterations: 12, MaxTokens: 80000, TimeoutMinutes: 10, RefireReinvestigateHours: 4},
+		// 手册默认按程序版本的 tag 从项目的 GitHub 仓库取，取不到读安装包副本
+		ProductDocs: ProductDocsConfig{Enabled: true, BaseURL: defaultProductDocsURL, LocalDir: "docs/manual", TimeoutSeconds: 5},
+	}
+}
+
+// validate 检查配置里明显的错误，尽早在启动时报出来。
+func (c *Config) validate() error {
+	if err := c.Database.normalize(); err != nil {
+		return err
+	}
+	for _, p := range c.Server.TrustedProxies {
+		if !validProxy(p) {
+			return fmt.Errorf("server.trusted_proxies 里的 %q 不是 IP 也不是网段（例如 127.0.0.1、10.0.0.0/24）", p)
+		}
+	}
+
+	switch c.Model.Provider {
+	case "demo":
+	case "openai_compatible":
+		if c.Model.BaseURL == "" || c.Model.Model == "" {
+			return fmt.Errorf("model.provider 为 openai_compatible 时必须填写 base_url 和 model")
+		}
+		if err := secretref.Validate(c.Model.APIKeyRef); err != nil {
+			return fmt.Errorf("model.api_key_ref: %w", err)
+		}
+	default:
+		return fmt.Errorf("model.provider 只能是 demo 或 openai_compatible，当前是 %q", c.Model.Provider)
+	}
+
+	// 下面这些引用是可选的，填了才校验写法。
+	optionalRefs := map[string]string{
+		"server.access_token_ref": c.Server.AccessTokenRef,
+		"database.url_ref":        c.Database.URLRef,
+	}
+	for field, ref := range optionalRefs {
+		if ref == "" {
+			continue
+		}
+		if err := secretref.Validate(ref); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+	}
+
+	if c.DataDir == "" {
+		return fmt.Errorf("data_dir 不能为空")
+	}
+	if c.SSH.CommandTimeoutSeconds <= 0 || c.SSH.MaxOutputBytes <= 0 {
+		return fmt.Errorf("ssh.command_timeout_seconds、ssh.max_output_bytes 必须大于 0")
+	}
+	// 自动调查没人看着，上限必须是正数，不能写 0 表示不限。
+	if c.Incidents.MaxIterations <= 0 || c.Incidents.MaxTokens <= 0 || c.Incidents.TimeoutMinutes <= 0 {
+		return fmt.Errorf("incidents.max_iterations、max_tokens、timeout_minutes 必须大于 0（自动调查没人看着，必须有上限）")
+	}
+	if c.Incidents.RefireReinvestigateHours < 0 {
+		return fmt.Errorf("incidents.refire_reinvestigate_hours 不能是负数（0 表示告警恢复后又发生时不自动重新调查）")
+	}
+	if c.ProductDocs.TimeoutSeconds <= 0 {
+		c.ProductDocs.TimeoutSeconds = 5
+	}
+	return nil
+}
+
+// normalize 检查数据库设置，并补上默认值。
+func (d *DatabaseConfig) normalize() error {
+	if d.URL == "" && d.URLRef == "" {
+		return fmt.Errorf("database.url_ref 没有填：请填数据库连接串的引用，例如 file:/etc/simpleops-agent/credentials/db_url")
+	}
+	switch d.Mode {
+	case "":
+		d.Mode = DatabaseExternal
+	case DatabaseBuiltin, DatabaseExternal:
+	default:
+		return fmt.Errorf("database.mode 只能是 builtin（内置）或 external（外部），当前是 %q", d.Mode)
+	}
+	if d.MaxOpenConns <= 0 {
+		d.MaxOpenConns = 10
+	}
+	if d.MaxIdleConns < 0 || d.MaxIdleConns > d.MaxOpenConns {
+		d.MaxIdleConns = 2
+	}
+	return nil
+}
+
+// ModelTimeout 返回模型调用超时时间。
+func (c *Config) ModelTimeout() time.Duration {
+	return time.Duration(c.Model.TimeoutSeconds) * time.Second
+}
+
+// RefireCooldown 返回告警恢复后又发生时重新调查的最短间隔，0 表示不自动重新调查。
+func (c *Config) RefireCooldown() time.Duration {
+	return time.Duration(c.Incidents.RefireReinvestigateHours) * time.Hour
+}
+
+// IncidentTimeout 返回一次自动调查的最长时间。
+func (c *Config) IncidentTimeout() time.Duration {
+	return time.Duration(c.Incidents.TimeoutMinutes) * time.Minute
+}
+
+// ProductDocsTimeout 返回联网取一页官方文档的超时时间。
+func (c *Config) ProductDocsTimeout() time.Duration {
+	return time.Duration(c.ProductDocs.TimeoutSeconds) * time.Second
+}
+
+// CommandTimeout 返回单条只读命令的超时时间。
+func (c *Config) CommandTimeout() time.Duration {
+	return time.Duration(c.SSH.CommandTimeoutSeconds) * time.Second
+}
+
+// ConnString 返回数据库连接串（url_ref 优先于 url）。连接串里有密码，不要打印到日志。
+func (d DatabaseConfig) ConnString() (string, error) {
+	if d.URLRef != "" {
+		url, err := secretref.Resolve(d.URLRef)
+		if err != nil {
+			return "", fmt.Errorf("读取数据库连接串（%s）失败: %w", d.URLRef, err)
+		}
+		return strings.TrimSpace(url), nil
+	}
+	return d.URL, nil
+}
+
+// validProxy 判断可信反向代理的写法：一个 IP 或一个网段。
+func validProxy(p string) bool {
+	p = strings.TrimSpace(p)
+	if net.ParseIP(p) != nil {
+		return true
+	}
+	_, _, err := net.ParseCIDR(p)
+	return err == nil
+}
+
+// LoopbackListen 判断监听地址是不是只有本机能连（127.0.0.1、::1、localhost）。
+// ":18800"、"0.0.0.0:18800" 这类监听所有网卡的、写主机名的、写不出主机部分的，都按“别的机器也能连”算。
+func LoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// CheckListenToken 是启动前的安全检查：没有安装令牌时网页不用登录、谁都是根账号，
+// 这种模式只能监听本机地址；监听别的地址就必须配 server.access_token_ref，否则拒绝启动。
+func CheckListenToken(listen string, hasToken bool) error {
+	if hasToken || LoopbackListen(listen) {
+		return nil
+	}
+	return fmt.Errorf("监听地址 %s 别的机器也能连，但没有配置安装令牌（server.access_token_ref）："+
+		"这样网页不用登录、任何人都能当根账号使用。请配置安装令牌，或把 server.listen 改成 127.0.0.1:端口 只在本机开发", listen)
+}

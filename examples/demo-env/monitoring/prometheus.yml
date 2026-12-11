@@ -1,0 +1,58 @@
+# 演示项目自己的 Prometheus（容器 demo-prometheus，端口 9190）。不属于 SimpleOps Agent。
+# 机器上 GitLab 自带的 Prometheus（9090）和 Alertmanager（9093）是 GitLab 的，不动它们。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    project: demo
+    environment: dev
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9193"]   # demo-alertmanager
+
+scrape_configs:
+  # Prometheus 自己
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9190"]
+
+  # 主机指标：本机的 node_exporter。target 写 localhost:9100，和资源登记里的 instance 标签一致。
+  - job_name: node
+    static_configs:
+      - targets: ["localhost:9100"]
+
+  # 应用指标：storefront 的 /metrics（k3s NodePort 30080）。
+  # 用本机地址访问，和用户从外面访问网店走的是同一个入口。__HOST__ 由 run-demo-monitoring.sh 换成本机地址（PUBLIC_HOST）。
+  - job_name: storefront
+    static_configs:
+      - targets: ["__HOST__:30080"]
+        labels: {service: storefront}
+
+  # 应用端口探测：blackbox 每 15 秒请求一次 storefront 的 /healthz，失败时 probe_success=0
+  - job_name: blackbox-storefront
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["http://__HOST__:30080/healthz"]
+        labels: {service: storefront}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 127.0.0.1:9115     # demo-blackbox
+
+  - job_name: blackbox
+    static_configs:
+      - targets: ["127.0.0.1:9115"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["127.0.0.1:9193"]
