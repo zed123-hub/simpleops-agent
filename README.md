@@ -54,7 +54,7 @@
 
 ### 安装
 
-> **现在只有预发布版本 v1.0.0-rc.1。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.1`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.1/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.1`。
+> **现在只有预发布版本 v1.0.0-rc.2。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.2`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.2/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.2`。
 
 RHEL、Rocky、AlmaLinux、openEuler 等：
 

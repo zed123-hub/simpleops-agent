@@ -16,7 +16,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---- 2. 后端：编译成不依赖系统库的程序 ----
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 # 版本号要和发布标签一模一样（v1.2.3），程序按它去取同一版本的使用手册。

@@ -6,6 +6,19 @@
 
 ## [未发布]
 
+## [1.0.0-rc.2] - 2026-12-11
+
+第一个公开版本 v1.0.0 的第二个预发布版。功能和 1.0.0-rc.1 相同，只做了安全更新；功能介绍见 [CHANGELOG.md](https://github.com/zed123-hub/simpleops-agent/blob/main/CHANGELOG.md) 里 1.0.0-rc.1 一节。装了 rc.1 的请升级到这一版。
+
+### 安全
+
+- 程序改用 Go 1.26.12 编译（rc.1 用的是 Go 1.26.0），修掉 Go 标准库里已公开的漏洞，涉及 HTTP 收发、TLS、证书校验、邮件地址和 URL 解析等。
+- 第三方组件升到已修复的版本：golang.org/x/net 0.65.0（HTTP/2）、excelize 2.11.1（读取 Excel 文件）、quic-go 0.59.1。
+
+### 升级须知
+
+- 配置和数据不用动，没有新的数据库迁移。rpm/deb 用安装时的命令装新包，服务会自动重启；tar 包解压后再运行一次 `sudo bash deploy/install.sh`；容器方式把 `.env` 里的 `SIMPLEOPS_VERSION` 改成 `v1.0.0-rc.2`，再 `docker compose pull && docker compose up -d`。
+
 ## [1.0.0-rc.1] - 2026-12-11
 
 第一个公开版本 v1.0.0 的预发布版。试用没有问题后，同样的内容发布为 v1.0.0。
