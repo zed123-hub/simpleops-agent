@@ -19,7 +19,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/mcpclient"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/kbmcp"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 )
 
@@ -71,34 +71,12 @@ type settingRow struct {
 
 func (settingRow) TableName() string { return "app_settings" }
 
-// Info 是知识库平台 GET /api/v1/info 的回答。
-type Info struct {
-	Product   string `json:"product"` // 固定是 simpleops-knowledge
-	Version   string `json:"version"`
-	PublicURL string `json:"public_url"` // 用户浏览器打开知识库平台的地址（侧栏“知识库”跳过去）
-	Principal struct {
-		Name     string   `json:"name"`
-		Role     string   `json:"role"`
-		Projects []string `json:"projects,omitempty"` // 令牌限定的项目（空 = 不限）
-	} `json:"principal"`
-	// Projects 是令牌能看到的项目：每个项目一个通用库，每个环境一个环境库。
-	Projects []KBProject `json:"projects"`
-}
-
-// KBProject 是知识库平台上的一个项目和它的环境库。
-type KBProject struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Description  string          `json:"description,omitempty"`
-	Environments []KBEnvironment `json:"environments"`
-}
-
-// KBEnvironment 是项目下的一个环境库。
-type KBEnvironment struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Color string `json:"color,omitempty"`
-}
+// Info、KBProject、KBEnvironment 是知识库平台 GET /api/v1/info 的回答（格式见 kbapi）。
+type (
+	Info          = kbapi.Info
+	KBProject     = kbapi.Project
+	KBEnvironment = kbapi.Environment
+)
 
 // View 是给页面看的设置（不含令牌）。
 type View struct {
@@ -369,7 +347,7 @@ func mcpServer(conn Connection) inventory.MCPServer {
 		ID: "simpleops-knowledge", Name: OwnSourceName, Transport: inventory.MCPTransportHTTP,
 		URL:            conn.URL + "/mcp",
 		Headers:        map[string]string{"Authorization": "Bearer " + conn.Token},
-		AllowedTools:   []string{kbmcp.ToolSearch, kbmcp.ToolFetch},
+		AllowedTools:   []string{kbapi.ToolSearch, kbapi.ToolFetch},
 		TimeoutSeconds: 30,
 	}
 }
@@ -423,9 +401,9 @@ func (s *ownSource) id() string   { return OwnSourceID }
 func (s *ownSource) name() string { return OwnSourceName }
 
 func (s *ownSource) search(ctx context.Context, q Query) ([]Hit, []string, error) {
-	var out kbmcp.SearchOutput
+	var out kbapi.SearchOutput
 	target := s.p.Target(ctx, inventory.Scope{ProjectID: q.ProjectID, Environment: q.Environment})
-	err := s.p.call(ctx, kbmcp.ToolSearch, kbmcp.SearchInput{
+	err := s.p.call(ctx, kbapi.ToolSearch, kbapi.SearchInput{
 		Query: q.Text, Project: target.Project, Environment: target.Library, Service: q.Service, TopK: q.TopK, Mode: string(q.Mode),
 	}, &out)
 	if err != nil {
@@ -445,9 +423,9 @@ func (s *ownSource) search(ctx context.Context, q Query) ([]Hit, []string, error
 }
 
 // Fetch 取自家知识库一篇文档当前版本的全文（MCP fetch）。
-func (p *Platform) Fetch(ctx context.Context, id string) (*kbmcp.FetchOutput, error) {
-	var out kbmcp.FetchOutput
-	if err := p.call(ctx, kbmcp.ToolFetch, kbmcp.FetchInput{ID: id}, &out); err != nil {
+func (p *Platform) Fetch(ctx context.Context, id string) (*kbapi.FetchOutput, error) {
+	var out kbapi.FetchOutput
+	if err := p.call(ctx, kbapi.ToolFetch, kbapi.FetchInput{ID: id}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -132,7 +132,7 @@ func (c *CLI) probeConn(ctx context.Context, conn string) *Probe {
 
 func (c *CLI) printProbe(p *Probe) {
 	if p.Connected {
-		c.printf("新地址：%s（账号 %s），%s，pgvector %s，一次查询 %d ms", p.Target, p.User, p.Server, orDash(p.VectorVersion), p.LatencyMS)
+		c.printf("新地址：%s（账号 %s），%s，一次查询 %d ms", p.Target, p.User, p.Server, p.LatencyMS)
 	}
 	switch p.Contents.Kind {
 	case ContentsEmpty:
@@ -162,13 +162,6 @@ func (c *CLI) printProbe(p *Probe) {
 	} else {
 		c.printf("测试没通过，不能换到这个地址。")
 	}
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "（未启用）"
-	}
-	return s
 }
 
 func (c *CLI) test(ctx context.Context) error {

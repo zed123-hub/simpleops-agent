@@ -285,7 +285,7 @@ type DatabaseInfo interface {
 	Info(ctx context.Context) (any, error)
 }
 
-// getDatabaseInfo GET /database：版本、pgvector、迁移、大小、连接池、最近一次备份。
+// getDatabaseInfo GET /database：版本、迁移、大小、连接池、最近一次备份。
 func (h *Handlers) getDatabaseInfo(c *gin.Context) {
 	if h.Database == nil {
 		errorJSON(c, http.StatusNotFound, "没有提供数据库信息")

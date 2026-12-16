@@ -1,13 +1,13 @@
 <!--
-  连接数据库（Agent 和知识库平台共用；后端见 internal/dbsetup、httpapi/setup_router.go）。
+  连接数据库（后端见 internal/dbsetup、httpapi/setup_router.go）。
 
   程序和数据库是分开的：安装时不碰数据库，程序装好就能启动，处在“还没接数据库”的状态。
   这时打开网页先到这一页：
     1. 用默认管理员登录（账号表还不存在，只认初始账号密码 SimpleOps / SimpleOps）；
-    2. 填数据库服务的地址、专属账号、密码 → 测试连接：库不存在就用这个账号建（Agent 建 simpleops，
-       知识库平台建 simpleops_knowledge），再做启动自检、看库里有什么；
+    2. 填数据库服务的地址、专属账号、密码 → 测试连接：库 simpleops 不存在就用这个账号建，
+       再做启动自检、看库里有什么；
     3. 保存：地址加密记在程序的数据目录里，程序原地重启，用这个库建表，然后回到正常的登录页、首次引导。
-  两个程序填同一个数据库服务的地址，就是同一个 PostgreSQL 里两个库；分开放就填不同的地址。
+  知识库平台（SimpleOps Knowledge，另外装）有自己的库；两边填同一个数据库服务的地址，就是同一个 PostgreSQL 里两个库。
 -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
@@ -22,7 +22,6 @@ interface Probe {
   target: string
   user: string
   server: string
-  vector_version?: string
   created: boolean
   contents: 'empty' | 'ours' | 'other' | ''
   tables: number
@@ -145,11 +144,8 @@ function waitRestart() {
 }
 onBeforeUnmount(() => window.clearInterval(timer))
 
-const productName = computed(() => (props.info.need_vector ? 'Knowledge' : 'Agent'))
 const requirement = computed(() =>
-  props.info.need_vector
-    ? t('要求：PostgreSQL 15 以上，装好 pgvector 扩展。账号要能建库（没有建库权限就请 DBA 先建好库 {db}），pgvector 要由超级用户启用一次。', { db: props.info.database })
-    : t('要求：PostgreSQL 15 以上。账号要能建库（没有建库权限就请 DBA 先建好库 {db}，账号是库的所有者）。', { db: props.info.database }),
+  t('要求：PostgreSQL 15 以上。账号要能建库（没有建库权限就请 DBA 先建好库 {db}，账号是库的所有者）。', { db: props.info.database }),
 )
 </script>
 
@@ -159,7 +155,7 @@ const requirement = computed(() =>
     <form v-if="step === 'login'" class="auth-card" @submit.prevent="login">
       <div class="brand">
         <img class="logo" :src="logoUrl" alt="" />
-        <strong>SimpleOps {{ productName }}</strong>
+        <strong>SimpleOps Agent</strong>
       </div>
       <h2>{{ t('连接数据库') }}</h2>
       <p class="muted small lead">{{ t('程序已经装好，还没有接数据库。先用默认管理员登录，再填数据库地址。') }}</p>
@@ -180,7 +176,7 @@ const requirement = computed(() =>
     <div v-else-if="step === 'form'" class="auth-card wide">
       <div class="brand">
         <img class="logo" :src="logoUrl" alt="" />
-        <strong>SimpleOps {{ productName }}</strong>
+        <strong>SimpleOps Agent</strong>
         <span class="muted small">{{ info.version }}</span>
       </div>
       <h2>{{ t('连接数据库') }}</h2>
@@ -218,8 +214,7 @@ const requirement = computed(() =>
       <section v-if="probe" class="probe card">
         <div class="probe-head" :class="probe.ok ? 'ok' : 'bad'">
           <Icon :name="probe.ok ? 'check' : 'x'" :size="15" />
-          <span v-if="probe.connected && info.need_vector">{{ t('能连上 {target}（账号 {user}）· {server} · pgvector {vector}', { target: probe.target, user: probe.user, server: probe.server, vector: probe.vector_version || t('没有') }) }}</span>
-          <span v-else-if="probe.connected">{{ t('能连上 {target}（账号 {user}）· {server}', { target: probe.target, user: probe.user, server: probe.server }) }}</span>
+          <span v-if="probe.connected">{{ t('能连上 {target}（账号 {user}）· {server}', { target: probe.target, user: probe.user, server: probe.server }) }}</span>
           <span v-else>{{ t('连不上') }}</span>
         </div>
         <ul class="problems">
@@ -237,19 +232,19 @@ const requirement = computed(() =>
         <button type="button" :disabled="testing || busy" @click="runTest">{{ testing ? t('测试中…') : t('测试连接') }}</button>
         <button type="button" class="primary" :disabled="!canSave || busy" @click="save">{{ busy ? t('保存中…') : t('保存并启动') }}</button>
       </div>
-      <p class="muted small hint">{{ t('地址加密保存在程序的数据目录里。以后要换地址：Agent 在“设定 › 数据库”里换；也可以在配置文件里写地址（自动化部署用）。') }}</p>
+      <p class="muted small hint">{{ t('地址加密保存在程序的数据目录里。以后要换地址：在“设定 › 数据库”里换；也可以在配置文件里写地址（自动化部署用）。') }}</p>
     </div>
 
     <!-- 3. 等重启 -->
     <div v-else class="auth-card">
       <div class="brand">
         <img class="logo" :src="logoUrl" alt="" />
-        <strong>SimpleOps {{ productName }}</strong>
+        <strong>SimpleOps Agent</strong>
       </div>
       <h2>{{ t('正在启动') }}</h2>
       <p class="banner"><Icon name="refresh" :size="14" /> {{ t('已保存。程序正在重启，连上数据库、建表……') }}</p>
       <p v-if="waited > 90" class="banner error">
-        {{ t('等了很久还没好。请在服务器上看日志：journalctl -u {svc} -n 50', { svc: info.need_vector ? 'simpleops-knowledge' : 'simpleops-agent' }) }}
+        {{ t('等了很久还没好。请在服务器上看日志：journalctl -u {svc} -n 50', { svc: 'simpleops-agent' }) }}
       </p>
       <p class="muted small hint">{{ t('好了之后自动回到登录页，用 SimpleOps / SimpleOps 登录。') }}</p>
     </div>

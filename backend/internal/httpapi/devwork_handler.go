@@ -11,9 +11,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/zed123-hub/simpleops-agent/internal/access"
 	"github.com/zed123-hub/simpleops-agent/internal/devwork"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // 本文件是“运维开发助手”的接口（docs/design/27-运维开发助手.md）。看：所有人；建、改、删、起草、定稿、合并进开发资料：运维及以上。
@@ -241,7 +242,7 @@ func (h *Handlers) mergeDevWork(c *gin.Context) {
 		libs[env] = true
 	}
 	for env := range libs {
-		if !h.canWriteLibrary(c, rag.Library{ProjectID: d.ProjectID, Environment: env}) {
+		if !h.canWriteLibrary(c, kbapi.Library{ProjectID: d.ProjectID, Environment: env}) {
 			return
 		}
 	}
@@ -592,4 +593,27 @@ func (h *Handlers) exportDevDocs(c *gin.Context) {
 	}
 	c.Header("Content-Disposition", contentDisposition("attachment", name))
 	c.Data(http.StatusOK, "application/zip", data)
+}
+
+// commonLibraryRole 是改项目通用库、项目通用约束、开发资料类别需要的角色：通用的东西各环境都会用到，放错了影响所有环境。
+var commonLibraryRole = access.RoleAdmin
+
+// canWriteLibrary 检查当前账号能不能把开发资料发布进这个库：环境库要“运维”（路由上已经检查过），通用库要 commonLibraryRole。
+func (h *Handlers) canWriteLibrary(c *gin.Context, lib kbapi.Library) bool {
+	if lib.Common() && !principalOf(c).Role.Allows(commonLibraryRole) {
+		errorJSON(c, http.StatusForbidden, fmt.Sprintf(
+			"项目通用库各环境都会查到，只有「%s」能改；只跟一个环境有关的资料请放进那个环境的环境库", commonLibraryRole.Label()))
+		return false
+	}
+	return true
+}
+
+// projectParam 读查询参数 project_id。
+func projectParam(c *gin.Context) (string, bool) {
+	project := c.Query("project_id")
+	if project == "" {
+		errorJSON(c, http.StatusBadRequest, "需要查询参数 project_id")
+		return "", false
+	}
+	return project, true
 }

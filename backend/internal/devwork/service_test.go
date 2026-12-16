@@ -15,7 +15,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/jobs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
 )
 
@@ -79,27 +79,27 @@ type fakeKnowledge struct {
 	nextDoc    uint
 	nextFolder uint
 	docs       map[uint]*fakeDoc
-	folders    []rag.Folder
-	created    []rag.DocumentInput
-	saved      map[uint][]rag.ContentInput
+	folders    []kbapi.Folder
+	created    []kbapi.DocumentInput
+	saved      map[uint][]kbapi.ContentInput
 }
 
 type fakeDoc struct {
-	rag.Document
-	versions []rag.Version // 旧的在前
+	kbapi.Document
+	versions []kbapi.Version // 旧的在前
 }
 
 func newFakeKnowledge() *fakeKnowledge {
-	k := &fakeKnowledge{nextDoc: 1000, nextFolder: 1, docs: map[uint]*fakeDoc{}, saved: map[uint][]rag.ContentInput{}}
-	f, _ := k.CreateFolder(context.Background(), rag.Library{ProjectID: "demo"}, nil, "范本", "admin")
-	k.put(45, rag.Library{ProjectID: "demo"}, &f.ID, "旧集群详细设计", "# 旧集群详细设计\n## 子网划分\n| 名称 | CIDR |")
-	k.put(46, rag.Library{ProjectID: "other"}, nil, "别的项目", "x")
+	k := &fakeKnowledge{nextDoc: 1000, nextFolder: 1, docs: map[uint]*fakeDoc{}, saved: map[uint][]kbapi.ContentInput{}}
+	f, _ := k.CreateFolder(context.Background(), kbapi.Library{ProjectID: "demo"}, nil, "范本", "admin")
+	k.put(45, kbapi.Library{ProjectID: "demo"}, &f.ID, "旧集群详细设计", "# 旧集群详细设计\n## 子网划分\n| 名称 | CIDR |")
+	k.put(46, kbapi.Library{ProjectID: "other"}, nil, "别的项目", "x")
 	return k
 }
 
-func (k *fakeKnowledge) put(id uint, lib rag.Library, folderID *uint, title, content string) *fakeDoc {
-	d := &fakeDoc{Document: rag.Document{ID: id, ProjectID: lib.ProjectID, Environment: lib.Environment, FolderID: folderID, Title: title}}
-	d.versions = []rag.Version{{DocumentID: id, VersionNo: 1, Content: content, Note: "上传", CreatedBy: "admin", CreatedAt: time.Now()}}
+func (k *fakeKnowledge) put(id uint, lib kbapi.Library, folderID *uint, title, content string) *fakeDoc {
+	d := &fakeDoc{Document: kbapi.Document{ID: id, ProjectID: lib.ProjectID, Environment: lib.Environment, FolderID: folderID, Title: title}}
+	d.versions = []kbapi.Version{{DocumentID: id, VersionNo: 1, Content: content, Note: "上传", CreatedBy: "admin", CreatedAt: time.Now()}}
 	k.docs[id] = d
 	return d
 }
@@ -109,7 +109,7 @@ func (k *fakeKnowledge) edit(id uint, content, by, note string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	d := k.docs[id]
-	d.versions = append(d.versions, rag.Version{DocumentID: id, VersionNo: len(d.versions) + 1, Content: content, Note: note,
+	d.versions = append(d.versions, kbapi.Version{DocumentID: id, VersionNo: len(d.versions) + 1, Content: content, Note: note,
 		CreatedBy: by, CreatedAt: time.Now()})
 }
 
@@ -128,20 +128,20 @@ func (k *fakeKnowledge) folderPath(id *uint) []string {
 	return out
 }
 
-func (k *fakeKnowledge) GetDocument(_ context.Context, id uint) (*rag.DocumentView, error) {
+func (k *fakeKnowledge) GetDocument(_ context.Context, id uint) (*kbapi.DocumentView, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	d, ok := k.docs[id]
-	if !ok || d.DeletedAt != nil {
+	if !ok {
 		return nil, errors.New("文档不存在")
 	}
 	v := d.versions[len(d.versions)-1]
 	path := k.folderPath(d.FolderID)
-	return &rag.DocumentView{DocumentSummary: rag.DocumentSummary{Document: d.Document, CurrentVersionNo: v.VersionNo},
-		FolderPath: path, Path: rag.KBPath(path, d.Title+".md"), Version: &v}, nil
+	return &kbapi.DocumentView{DocumentSummary: kbapi.DocumentSummary{Document: d.Document, CurrentVersionNo: v.VersionNo},
+		FolderPath: path, Path: kbapi.KBPath(path, d.Title+".md"), Version: &v}, nil
 }
 
-func (k *fakeKnowledge) CreateDocument(_ context.Context, in rag.DocumentInput) (*rag.SaveResult, error) {
+func (k *fakeKnowledge) CreateDocument(_ context.Context, in kbapi.DocumentInput) (*kbapi.SaveResult, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for _, d := range k.docs {
@@ -152,12 +152,12 @@ func (k *fakeKnowledge) CreateDocument(_ context.Context, in rag.DocumentInput) 
 	k.created = append(k.created, in)
 	id := k.nextDoc
 	k.nextDoc++
-	d := k.put(id, rag.Library{ProjectID: in.ProjectID, Environment: in.Environment}, in.FolderID, in.Title, in.Content)
+	d := k.put(id, kbapi.Library{ProjectID: in.ProjectID, Environment: in.Environment}, in.FolderID, in.Title, in.Content)
 	d.versions[0].Note, d.versions[0].CreatedBy = in.Note, in.By
-	return &rag.SaveResult{Document: d.Document, Version: &d.versions[0]}, nil
+	return &kbapi.SaveResult{Document: d.Document, Version: &d.versions[0]}, nil
 }
 
-func (k *fakeKnowledge) SaveContent(_ context.Context, id uint, in rag.ContentInput) (*rag.SaveResult, error) {
+func (k *fakeKnowledge) SaveContent(_ context.Context, id uint, in kbapi.ContentInput) (*kbapi.SaveResult, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	d, ok := k.docs[id]
@@ -166,45 +166,45 @@ func (k *fakeKnowledge) SaveContent(_ context.Context, id uint, in rag.ContentIn
 	}
 	k.saved[id] = append(k.saved[id], in)
 	if d.versions[len(d.versions)-1].Content == in.Content {
-		return &rag.SaveResult{Document: d.Document, Unchanged: true}, nil
+		return &kbapi.SaveResult{Document: d.Document, Unchanged: true}, nil
 	}
-	d.versions = append(d.versions, rag.Version{DocumentID: id, VersionNo: len(d.versions) + 1, Content: in.Content, Note: in.Note,
+	d.versions = append(d.versions, kbapi.Version{DocumentID: id, VersionNo: len(d.versions) + 1, Content: in.Content, Note: in.Note,
 		CreatedBy: in.By, CreatedAt: time.Now()})
-	return &rag.SaveResult{Document: d.Document, Version: &d.versions[len(d.versions)-1]}, nil
+	return &kbapi.SaveResult{Document: d.Document, Version: &d.versions[len(d.versions)-1]}, nil
 }
 
-func (k *fakeKnowledge) ListDocuments(_ context.Context, f rag.ListFilter) ([]rag.DocumentSummary, error) {
+func (k *fakeKnowledge) ListDocuments(_ context.Context, f kbapi.ListFilter) ([]kbapi.DocumentSummary, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	var out []rag.DocumentSummary
+	var out []kbapi.DocumentSummary
 	for _, d := range k.docs {
-		if d.ProjectID != f.ProjectID || d.Environment != f.Environment || d.DeletedAt != nil || f.InFolder && !sameID(d.FolderID, f.FolderID) {
+		if d.ProjectID != f.ProjectID || d.Environment != f.Environment || f.InFolder && !sameID(d.FolderID, f.FolderID) {
 			continue
 		}
-		out = append(out, rag.DocumentSummary{Document: d.Document, CurrentVersionNo: len(d.versions)})
+		out = append(out, kbapi.DocumentSummary{Document: d.Document, CurrentVersionNo: len(d.versions)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Title < out[j].Title })
 	return out, nil
 }
 
-func (k *fakeKnowledge) ListVersions(_ context.Context, id uint) ([]rag.Version, error) {
+func (k *fakeKnowledge) ListVersions(_ context.Context, id uint) ([]kbapi.Version, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	d, ok := k.docs[id]
 	if !ok {
 		return nil, errors.New("文档不存在")
 	}
-	out := make([]rag.Version, 0, len(d.versions))
+	out := make([]kbapi.Version, 0, len(d.versions))
 	for i := len(d.versions) - 1; i >= 0; i-- {
 		out = append(out, d.versions[i])
 	}
 	return out, nil
 }
 
-func (k *fakeKnowledge) ListFolders(_ context.Context, lib rag.Library) ([]rag.Folder, error) {
+func (k *fakeKnowledge) ListFolders(_ context.Context, lib kbapi.Library) ([]kbapi.Folder, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	var out []rag.Folder
+	var out []kbapi.Folder
 	for _, f := range k.folders {
 		if f.ProjectID == lib.ProjectID && f.Environment == lib.Environment {
 			out = append(out, f)
@@ -213,21 +213,21 @@ func (k *fakeKnowledge) ListFolders(_ context.Context, lib rag.Library) ([]rag.F
 	return out, nil
 }
 
-func (k *fakeKnowledge) CreateFolder(_ context.Context, lib rag.Library, parentID *uint, name, by string) (*rag.Folder, error) {
+func (k *fakeKnowledge) CreateFolder(_ context.Context, lib kbapi.Library, parentID *uint, name, by string) (*kbapi.Folder, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for _, f := range k.folders {
 		if f.ProjectID == lib.ProjectID && f.Environment == lib.Environment && sameID(f.ParentID, parentID) && f.Name == name {
-			return nil, rag.ErrNameTaken
+			return nil, kbapi.ErrNameTaken
 		}
 	}
-	f := rag.Folder{ID: k.nextFolder, ProjectID: lib.ProjectID, Environment: lib.Environment, ParentID: parentID, Name: name, CreatedBy: by}
+	f := kbapi.Folder{ID: k.nextFolder, ProjectID: lib.ProjectID, Environment: lib.Environment, ParentID: parentID, Name: name, CreatedBy: by}
 	k.nextFolder++
 	k.folders = append(k.folders, f)
 	return &f, nil
 }
 
-func (k *fakeKnowledge) RenameFolder(_ context.Context, id uint, name string) (*rag.Folder, error) {
+func (k *fakeKnowledge) RenameFolder(_ context.Context, id uint, name string) (*kbapi.Folder, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for i := range k.folders {
@@ -529,7 +529,7 @@ func TestDevWorkFlow(t *testing.T) {
 	}
 	first := env.kb.created[0]
 	if first.Origin != OriginDevWork || first.Environment != "dev" || first.Owner != "ops1" || first.Draft ||
-		first.Sensitive != rag.SensitiveMask || first.Title != "demo-shop 新集群 · 概要设计" {
+		first.Sensitive != kbapi.SensitiveMask || first.Title != "demo-shop 新集群 · 概要设计" {
 		t.Fatalf("合并的文档属性不对：%+v", first)
 	}
 	if env.kb.docIn("dev", "开发资料/demo-shop 新集群 · 概要设计") == nil || res.Documents[0].File != "开发资料/demo-shop 新集群 · 概要设计.md" {

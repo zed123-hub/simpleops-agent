@@ -20,6 +20,3 @@ export const envColorLabel: Record<EnvColor, string> = {
 export function envColorOf(color: string | undefined | null): EnvColor {
   return (ENV_COLORS as readonly string[]).includes(color ?? '') ? (color as EnvColor) : 'gray'
 }
-
-/** 是不是红色环境（知识库上传框要醒目） */
-export const isRedEnv = (env: { color?: string } | undefined | null) => envColorOf(env?.color) === 'red'

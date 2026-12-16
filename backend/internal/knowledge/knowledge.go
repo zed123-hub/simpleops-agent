@@ -23,7 +23,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/mcpclient"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/kbmcp"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // Mode 是检索方式。
@@ -57,7 +57,7 @@ type Hit struct {
 	Score      float64
 	UpdatedAt  *time.Time
 	// Own 是自家知识库的扩展信息（版本、行号、原件位置、库、可能过期……）；外部库为空。
-	Own *kbmcp.HitMeta
+	Own *kbapi.HitMeta
 }
 
 // Result 是检索结果。

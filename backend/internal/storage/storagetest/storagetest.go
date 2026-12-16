@@ -1,6 +1,6 @@
 // Package storagetest 给各模块的测试准备干净的 PostgreSQL 数据库。只在测试里引用，不会编进程序。
 //
-// 用法：先准备一个装了 pgvector 的 PostgreSQL，再设置环境变量运行测试：
+// 用法：先准备一个 PostgreSQL（15 以上），再设置环境变量运行测试：
 //
 //	SIMPLEOPS_TEST_DATABASE_URL='postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable' go test ./...
 //
@@ -19,7 +19,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/zed123-hub/simpleops-agent/internal/kbstore"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
@@ -38,15 +37,6 @@ func OpenAt(t testing.TB, version int) *storage.Database {
 	return openSet(t, storage.AgentSet, version)
 }
 
-// OpenKnowledge 返回一个建好知识库平台全部表的空数据库（知识库平台和 Agent 各用各的库）。
-func OpenKnowledge(t testing.TB) *storage.Database {
-	t.Helper()
-	return openSet(t, kbstore.Migrations, 0)
-}
-
-// GormKnowledge 是 OpenKnowledge 的简写。
-func GormKnowledge(t testing.TB) *gorm.DB { return OpenKnowledge(t).Gorm }
-
 func openSet(t testing.TB, set storage.Set, version int) *storage.Database {
 	t.Helper()
 	url := os.Getenv(EnvURL)
@@ -58,10 +48,6 @@ func openSet(t testing.TB, set storage.Set, version int) *storage.Database {
 	admin, err := storage.Open(ctx, url, storage.Options{MaxOpenConns: 2})
 	if err != nil {
 		t.Fatalf("连接测试数据库失败: %v", err)
-	}
-	// pgvector 装在 public 里，所有测试 schema 共用（扩展是整个库唯一的）。
-	if _, err := admin.SQL.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector SCHEMA public`); err != nil {
-		t.Fatalf("测试数据库没有 pgvector: %v", err)
 	}
 	schema := "t_" + randomHex(6)
 	if _, err := admin.SQL.ExecContext(ctx, `CREATE SCHEMA `+schema); err != nil {

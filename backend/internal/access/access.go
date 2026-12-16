@@ -82,20 +82,15 @@ type Principal struct {
 	Install bool `json:"install"`
 	// Dev 表示没有配置安装令牌（只适合本机开发），不用登录，所有人都当根账号。
 	Dev bool `json:"dev"`
-	// TokenID 不为 0 表示用的是接口令牌（知识库平台“设定 › 接口令牌”里建的，见 apitokens.go）。
-	TokenID uint `json:"token_id,omitempty"`
-	// Projects 是接口令牌限定的项目（空 = 不限），见 AllowsProject。
-	Projects []string `json:"projects,omitempty"`
 }
 
-// Actor 返回操作日志里的“操作人”：用户名。脚本用安装令牌、程序用接口令牌调用时，可以用请求头 X-Operator 补一个说明
-// （SimpleOps Agent 代用户发布复盘、开发资料时写的是 Agent 那边的用户名）。
+// Actor 返回操作日志里的“操作人”：用户名。脚本用安装令牌调用时，可以用请求头 X-Operator 补一个说明。
 func (p Principal) Actor(operator string) string {
 	operator = strings.TrimSpace(operator)
 	if utf8.RuneCountInString(operator) > 40 {
 		operator = string([]rune(operator)[:40])
 	}
-	if (p.Install || p.Dev || p.TokenID != 0) && operator != "" {
+	if (p.Install || p.Dev) && operator != "" {
 		return fmt.Sprintf("%s（%s）", p.Name, operator)
 	}
 	return p.Name
@@ -127,9 +122,6 @@ func (s *Service) Authenticate(ctx context.Context, raw string) (*Principal, err
 	// 用固定时间比较，防止通过响应时间猜令牌。
 	if subtle.ConstantTimeCompare([]byte(raw), []byte(s.installToken)) == 1 {
 		return &Principal{Name: "安装令牌", Role: RoleAdmin, Install: true}, nil
-	}
-	if strings.HasPrefix(raw, APITokenPrefix) {
-		return s.authenticateAPIToken(ctx, raw)
 	}
 	return s.authenticateSession(ctx, raw)
 }

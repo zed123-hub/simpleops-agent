@@ -13,14 +13,13 @@ import (
 // Probe 是测试一个候选地址的结果：能不能换、新库里有什么、换过去会怎样。只读，不改动那个库。
 type Probe struct {
 	Described
-	Connected     bool              `json:"connected"`
-	OK            bool              `json:"ok"` // 能换过去：连得上，也没有“必须处理”的问题
-	Server        string            `json:"server"`
-	VectorVersion string            `json:"vector_version"`
-	LatencyMS     int64             `json:"latency_ms"`
-	Problems      []storage.Problem `json:"problems"`
-	Schema        SchemaInfo        `json:"schema"`
-	Contents      Contents          `json:"contents"`
+	Connected bool              `json:"connected"`
+	OK        bool              `json:"ok"` // 能换过去：连得上，也没有“必须处理”的问题
+	Server    string            `json:"server"`
+	LatencyMS int64             `json:"latency_ms"`
+	Problems  []storage.Problem `json:"problems"`
+	Schema    SchemaInfo        `json:"schema"`
+	Contents  Contents          `json:"contents"`
 	// Same：""＝别的库；"database"＝就是现在这个库，只是换个连法（例如从 IP 换成集群的 VIP），数据不变；
 	// "identical"＝和现在的连接串一模一样，不用换。
 	Same string   `json:"same"`
@@ -81,7 +80,7 @@ func RunProbe(ctx context.Context, conn string, cur Current, sealer *secretbox.S
 	return RunProbeFor(ctx, AgentProgram, conn, cur, sealer)
 }
 
-// RunProbeFor 用临时连接测试 conn 能不能给 prog 用：启动自检（版本、字符集、建表权限，知识库平台还有 pgvector）、
+// RunProbeFor 用临时连接测试 conn 能不能给 prog 用：启动自检（版本、字符集、建表权限）、
 // 表结构版本、库里有什么（是不是另一个程序的库）、是不是现在这个库、Key 能不能解开。最多 20 秒。sealer 为空时不检查 Key。
 func RunProbeFor(ctx context.Context, prog Program, conn string, cur Current, sealer *secretbox.Sealer) *Probe {
 	p := &Probe{Problems: []storage.Problem{}}
@@ -102,15 +101,9 @@ func RunProbeFor(ctx context.Context, prog Program, conn string, cur Current, se
 	defer db.Close()
 	p.Connected = true
 
-	var r *storage.Report
-	if prog.NeedVector {
-		storage.EnsureVector(ctx, db)
-		r = storage.CheckCandidateVector(ctx, db)
-	} else {
-		r = storage.CheckCandidate(ctx, db)
-	}
+	r := storage.CheckCandidate(ctx, db)
 	storage.CheckSchemaSet(ctx, db, r, prog.Set)
-	p.Server, p.VectorVersion, p.LatencyMS = r.Server, r.VectorVersion, r.Latency.Milliseconds()
+	p.Server, p.LatencyMS = r.Server, r.Latency.Milliseconds()
 	p.Problems = append(p.Problems, r.Problems...)
 	if status, err := prog.Set.Status(ctx, db); err == nil {
 		p.Schema = SchemaInfo{Current: status.Current, Latest: status.Latest, Pending: len(status.Pending)}
@@ -168,15 +161,11 @@ func inspectContents(ctx context.Context, db *storage.Database, prog Program) Co
 	for _, name := range tables {
 		has[name] = true
 	}
-	agentDB := has["conversations"]
-	kbDB := has["kb_documents"] && !has["conversations"]
 	switch {
 	case len(tables) == 0:
 		c.Kind = ContentsEmpty
-	case prog.NeedVector && agentDB:
-		c.Kind, c.Sibling = ContentsOther, AgentProgram.Name
-	case !prog.NeedVector && kbDB:
-		c.Kind, c.Sibling = ContentsOther, "SimpleOps Knowledge（知识库平台）"
+	case has["kb_documents"] && !has["conversations"]:
+		c.Kind, c.Sibling = ContentsOther, knowledgeName
 	case has["schema_migrations"]:
 		c.Kind = ContentsSimpleOps
 		count := func(q string) int64 {

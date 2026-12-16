@@ -46,7 +46,7 @@ type Switcher struct {
 	Restart func()
 	// MaxWait 是最多等正在进行的工作多久（默认 1 分钟）。
 	MaxWait time.Duration
-	// Program 是哪个程序的库（不填是 Agent；知识库平台填它自己的库名、迁移脚本，要 pgvector）。
+	// Program 是哪个程序的库（库名、迁移脚本；不填是 Agent 自己）。
 	Program Program
 
 	mu   sync.Mutex

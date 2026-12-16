@@ -52,7 +52,7 @@
 
 ### 安装
 
-> **现在只有预发布版本 v1.0.0-rc.3。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.3`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.3/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.3`。
+> **现在只有预发布版本 v1.0.0-rc.4。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.4`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.4/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.4`。
 
 RHEL、Rocky、AlmaLinux、openEuler 等：
 
@@ -89,7 +89,7 @@ docker compose up -d
 
 ### 知识库平台（可选）
 
-项目文档、运维手册和复盘放在知识库平台 SimpleOps Knowledge 里，Agent 回答和调查时会去查。它是另一个安装包，在同一个 Releases 页面（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。
+项目文档、运维手册和复盘放在知识库平台 [SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里，Agent 回答和调查时会去查。它是另一个程序，在自己的仓库里发布（版本号和 Agent 一起走），有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。
 不装它 Agent 也能完整使用；已有知识库（RAGFlow、Dify 等）的，也可以经 MCP 接进来。装法和怎么接到 Agent 见[装知识库平台](docs/manual/zh/install-upgrade.md#装知识库平台可选)。
 
 [快速上手](docs/manual/zh/quickstart.md) · [使用手册](docs/manual/zh/index.md) · [怎么给它只读账号](docs/给项目管理者.md) · [安全与数据去向](docs/manual/zh/security.md)
@@ -100,7 +100,6 @@ v1.0 是第一个公开版本，在 Linux x86_64 上验证过。下面几项开�
 
 - 本地开源模型（Ollama、vLLM、Xinference、LM Studio、llama.cpp）
 - Loki 日志查询
-- 知识库从 Git 仓库同步
 
 开发助手（协助起草概要设计、详细设计、参数表）是 Beta，以后的版本里界面和用法可能会改；不用的话可以[在配置里关掉](docs/manual/zh/devworks.md#关掉开发助手)。
 

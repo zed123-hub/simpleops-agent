@@ -2,7 +2,7 @@
 //
 // 这一层只做三件事：
 //  1. 校验请求参数，转换成业务参数；
-//  2. 调用业务服务（chat、rag 知识库、inventory 等）；
+//  2. 调用业务服务（chat、incident、inventory 等）；
 //  3. 把结果转成 JSON 或 SSE 返回。
 //
 // 这里不写业务逻辑。所有接口都以 /api/v1 开头。
@@ -25,12 +25,10 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/devwork"
 	"github.com/zed123-hub/simpleops-agent/internal/incident"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/kbsync"
 	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
 	"github.com/zed123-hub/simpleops-agent/internal/llm"
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
 	"github.com/zed123-hub/simpleops-agent/internal/productdocs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 	"github.com/zed123-hub/simpleops-agent/internal/runsettings"
 	"github.com/zed123-hub/simpleops-agent/internal/skill"
 	"github.com/zed123-hub/simpleops-agent/internal/task"
@@ -44,11 +42,7 @@ type Handlers struct {
 	// Platform 是 Agent 连接自家知识库平台（为 nil 时不提供“设定 › 知识库”和来源预览转发）。
 	Platform *knowledge.Platform
 	// ChatVision 是聊天图片理解模型（设定 › 模型；为 nil 时不提供）。
-	ChatVision *chatvision.Service
-	// —— 下面三项只有知识库平台用（NewKnowledgeRouter）——
-	Knowledge   *rag.Service    // RAG 知识库
-	GitSync     *kbsync.Service // 知识库更新策略：文件夹绑定 Git 仓库目录（为 nil 时不提供）
-	KB          *KnowledgeSite  // 知识库平台自己的信息和 MCP 服务
+	ChatVision  *chatvision.Service
 	Inventory   *inventory.Inventory
 	Editor      *inventory.Editor // 资源登记的增删改
 	Credentials *credstore.Store  // 网页上交给 Agent 的凭据（只写不读）

@@ -36,8 +36,8 @@ footer() {
     echo
     echo '```bash'
     echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-agent-linux-amd64.rpm"
-    echo "# 知识库平台（可选）"
-    echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-knowledge-linux-amd64.rpm"
+    echo "# 知识库平台（可选）在自己的仓库 zed123-hub/simpleops-knowledge 发布，用同一个版本号"
+    echo "sudo dnf install -y https://github.com/zed123-hub/simpleops-knowledge/releases/download/$tag/simpleops-knowledge-linux-amd64.rpm"
     echo '```'
     echo
     echo "容器方式：在 docker-compose.yml 同一个目录的 \`.env\` 里写 \`SIMPLEOPS_VERSION=$tag\`。"

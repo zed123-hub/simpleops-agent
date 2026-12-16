@@ -7,7 +7,7 @@
 //
 //	simpleops-check -config configs/config.yaml          检查文件、凭据和数据库
 //	simpleops-check -config configs/config.yaml -probe   另外实际连接每台主机和中间件
-//	simpleops-check db -config configs/config.yaml       只检查数据库（版本、pgvector、表结构、备份）
+//	simpleops-check db -config configs/config.yaml       只检查数据库（版本、表结构、备份）
 //
 // 每项检查输出一行：[通过] / [提示] / [警告] / [失败]，最后汇总。有失败时退出码为 1。
 package main

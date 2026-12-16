@@ -56,7 +56,7 @@ type Config struct {
 	RefireCooldown time.Duration
 }
 
-// DraftWriter 把已解决的故障写成知识库里的复盘草稿（rag.Service 实现）。
+// DraftWriter 把已解决的故障写成知识库里的复盘草稿（knowledge.Platform 经知识库平台的接口实现）。
 // 草稿不会被检索到，运维审核发布后才进知识库（见 docs/design/12 4.5 节）。
 type DraftWriter interface {
 	// environment 是故障所在的环境：草稿放进这个环境的环境库。

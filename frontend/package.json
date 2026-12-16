@@ -6,13 +6,11 @@
   "description": "SimpleOps Agent 网页工作台（Vue 3 + TypeScript + Vite）",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/i18n-check.mjs && vue-tsc --noEmit && vue-tsc --noEmit -p tsconfig.node.json && vite build && vite build --config vite.knowledge.config.ts",
+    "build": "node scripts/i18n-check.mjs && vue-tsc --noEmit && vue-tsc --noEmit -p tsconfig.node.json && vite build",
     "i18n:check": "node scripts/i18n-check.mjs",
-    "preview": "vite preview",
-    "dev:knowledge": "vite --config vite.knowledge.config.ts"
+    "preview": "vite preview"
   },
   "dependencies": {
-    "chart.js": "^4.6.3",
     "docx-preview": "^0.4.1",
     "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",

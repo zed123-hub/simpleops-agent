@@ -58,7 +58,7 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleString(dateLocale) :
               </td>
             </tr>
             <tr><th>{{ t('连接') }}</th><td>{{ t('{target}（账号 {user}，schema {schema}），一次查询 {latency_ms} ms', { target: info.report.target, user: info.report.user, schema: info.report.schema, latency_ms: info.latency_ms }) }}</td></tr>
-            <tr><th>{{ t('版本') }}</th><td>{{ info.report.server }}<template v-if="info.report.vector_version"> · pgvector {{ info.report.vector_version }}</template><span v-if="info.report.vector_version && info.report.vector_on_disk && info.report.vector_on_disk !== info.report.vector_version" class="muted">{{ t('（服务器上可升级到 {vector_on_disk}）', { vector_on_disk: info.report.vector_on_disk }) }}</span></td></tr>
+            <tr><th>{{ t('版本') }}</th><td>{{ info.report.server }}</td></tr>
             <tr><th>{{ t('字符集 / 时区') }}</th><td>{{ info.report.encoding }} / {{ info.report.timezone }}</td></tr>
             <tr>
               <th>{{ t('表结构版本') }}</th>

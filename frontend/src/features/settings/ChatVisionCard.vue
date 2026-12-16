@@ -13,7 +13,7 @@ import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import { settingsHelp } from './help'
-import KnowledgeVisionEditor from './KnowledgeVisionEditor.vue'
+import VisionEditor from './VisionEditor.vue'
 
 const view = ref<ChatVisionView | null>(null)
 const error = ref('')
@@ -78,9 +78,8 @@ onMounted(load)
     </div>
   </template>
 
-  <KnowledgeVisionEditor
+  <VisionEditor
     v-if="view && editing"
-    target="chat"
     :saved="view"
     :presets="view.providers"
     @close="editing = false"

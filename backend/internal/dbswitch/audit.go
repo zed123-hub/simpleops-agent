@@ -9,7 +9,7 @@ import (
 )
 
 // RecordResult 把最近一次更换数据库地址的结果写进操作日志（成功写进新库，没换成写进原来的库）。
-// 两个程序启动时都调用：写过的不再写。
+// 程序启动时调用：写过的不再写。
 func RecordResult(ctx context.Context, svc *access.Service, start *Startup) {
 	r := start.Unlogged()
 	if r == nil {

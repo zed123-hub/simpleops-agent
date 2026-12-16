@@ -39,7 +39,7 @@ func TestMigrateIsIdempotentAndCheckPasses(t *testing.T) {
 	if report.Failed() {
 		t.Fatalf("自检不应失败: %s", report.FailureText())
 	}
-	if report.Encoding != "UTF8" || report.TimeZone != "UTC" || report.VectorVersion == "" {
+	if report.Encoding != "UTF8" || report.TimeZone != "UTC" {
 		t.Fatalf("自检信息不对: %+v", report)
 	}
 }
@@ -79,20 +79,5 @@ func TestAuditLogIsAppendOnly(t *testing.T) {
 	}
 	if _, err := db.SQL.ExecContext(ctx, `DELETE FROM audit_logs`); err == nil {
 		t.Fatal("操作日志不应能删除")
-	}
-}
-
-func TestVersionAtLeast(t *testing.T) {
-	cases := []struct {
-		v, min string
-		want   bool
-	}{
-		{"0.8.7", "0.8.2", true}, {"0.8.2", "0.8.2", true}, {"0.8.1", "0.8.2", false},
-		{"0.10.0", "0.8.2", true}, {"0.6.0", "0.6.0", true}, {"", "0.6.0", false}, {"1.0", "0.8.2", true},
-	}
-	for _, c := range cases {
-		if got := storage.VersionAtLeast(c.v, c.min); got != c.want {
-			t.Errorf("VersionAtLeast(%q, %q) = %v", c.v, c.min, got)
-		}
 	}
 }

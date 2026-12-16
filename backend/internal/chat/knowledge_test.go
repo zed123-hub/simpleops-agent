@@ -10,7 +10,8 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // offSwitches 模拟管理员在资源管理里停用了某些内置工具。
@@ -27,7 +28,7 @@ var _ tools.Switches = offSwitches{}
 func TestKnowledgeProbeListsMatchingDocuments(t *testing.T) {
 	env := newTestEnv(t, false)
 	ctx := context.Background()
-	for _, doc := range []rag.DocumentInput{
+	for _, doc := range []kbapi.DocumentInput{
 		{ProjectID: "demo", Title: "磁盘满处理", Content: "# 磁盘满处理\n\n先用 df -h 找到满的分区，再用 du 找大文件。\n"},
 		{ProjectID: "demo", Title: "Pod 反复重启排查", Content: "# Pod 反复重启排查\n\n看 kubectl describe pod 里的 Last State。\n"},
 	} {
@@ -146,7 +147,7 @@ func TestAttachmentOnlyIsNewTopic(t *testing.T) {
 	ctx := context.Background()
 	conv, _ := env.service.CreateConversation(ctx, env.actor, env.scope, "")
 	att, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{ConversationID: &conv.ID, Name: "deploy.sh",
-		File: rag.UploadedFile{Data: []byte("#!/bin/sh\necho deploy\n")}})
+		File: fileview.UploadedFile{Data: []byte("#!/bin/sh\necho deploy\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}

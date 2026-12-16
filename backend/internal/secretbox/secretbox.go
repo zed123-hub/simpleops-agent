@@ -1,4 +1,4 @@
-// Package secretbox 负责把 API Key 这类短文本加密后存进数据库（对话模型、向量模型、重排模型的 key 都用它）。
+// Package secretbox 负责把 API Key 这类短文本加密后存进数据库（模型、通知渠道、图片理解模型的 key 都用它）。
 package secretbox
 
 import (

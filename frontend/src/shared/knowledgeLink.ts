@@ -8,8 +8,6 @@ import { reactive } from 'vue'
 import { getKnowledgeLink } from '../api/endpoints'
 
 export const knowledgeLink = reactive({
-  /** 当前网页就是知识库平台自己（src/kb）：“在知识库中打开”直接切地址栏，不开新标签页 */
-  inPlatform: false,
   loaded: false,
   configured: false,
   /** 浏览器打开知识库平台的地址；平台连不上时为空 */
@@ -37,12 +35,8 @@ export function knowledgePlatformURL(path = ''): string {
   return knowledgeLink.publicURL ? `${knowledgeLink.publicURL}/${path}` : ''
 }
 
-/** 在新标签页打开知识库平台（或其中一页）；在平台自己的网页里直接切过去 */
+/** 在新标签页打开知识库平台（或其中一页） */
 export function openKnowledgePlatform(path = ''): boolean {
-  if (knowledgeLink.inPlatform) {
-    window.location.hash = path.replace(/^#/, '')
-    return true
-  }
   const url = knowledgePlatformURL(path)
   if (!url) return false
   window.open(url, '_blank', 'noopener')

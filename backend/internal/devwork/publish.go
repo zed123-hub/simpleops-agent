@@ -12,7 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // 本文件是“合并进开发资料”（以前叫“发布进知识库”，每次复制出一套新文档）。全部阶段定稿后，
@@ -121,7 +121,7 @@ func (s *Service) PlanMerge(ctx context.Context, workID uint) (*MergePlan, error
 	if err != nil {
 		return nil, err
 	}
-	lib := rag.Library{ProjectID: w.ProjectID, Environment: layout.libraryFor(w.Environment)}
+	lib := kbapi.Library{ProjectID: w.ProjectID, Environment: layout.libraryFor(w.Environment)}
 	plan := &MergePlan{Environment: lib.Environment, Root: layout.Root, Targets: []MergeTarget{}}
 	if len(stages) == 0 {
 		plan.Blocked = "开发单没有阶段"
@@ -152,12 +152,12 @@ func (s *Service) PlanMerge(ctx context.Context, workID uint) (*MergePlan, error
 }
 
 // planTarget 定一个阶段合并到哪一篇。
-func (s *Service) planTarget(ctx context.Context, w *Work, layout *Layout, lib rag.Library, folders []rag.Folder,
-	root *rag.Folder, st *Stage) (MergeTarget, error) {
+func (s *Service) planTarget(ctx context.Context, w *Work, layout *Layout, lib kbapi.Library, folders []kbapi.Folder,
+	root *kbapi.Folder, st *Stage) (MergeTarget, error) {
 	t := MergeTarget{StageID: st.ID, Seq: st.Seq, Stage: st.Name, Kind: st.Kind, Environment: lib.Environment, BaseVersion: st.TargetBaseVersion}
 	var (
-		dir    string      // 新建时的位置（开发资料/01-概要设计）
-		folder *rag.Folder // 新建时放进的文件夹（还没建时为空）
+		dir    string        // 新建时的位置（开发资料/01-概要设计）
+		folder *kbapi.Folder // 新建时放进的文件夹（还没建时为空）
 	)
 	if st.Category == "" {
 		dir, folder, t.Title = layout.Root, root, legacyTitle(w, st)
@@ -204,7 +204,7 @@ func (s *Service) planTarget(ctx context.Context, w *Work, layout *Layout, lib r
 	t.File = exportPath(dir, t.Title, st.Kind)
 	if folder != nil {
 		t.folderID = &folder.ID
-		docs, err := s.knowledge.ListDocuments(ctx, rag.ListFilter{Library: lib, InFolder: true, FolderID: &folder.ID})
+		docs, err := s.knowledge.ListDocuments(ctx, kbapi.ListFilter{Library: lib, InFolder: true, FolderID: &folder.ID})
 		if err != nil {
 			return t, err
 		}
@@ -265,7 +265,7 @@ func (s *Service) Merge(ctx context.Context, workID uint, in MergeInput, by stri
 	if err != nil {
 		return nil, err
 	}
-	lib := rag.Library{ProjectID: w.ProjectID, Environment: plan.Environment}
+	lib := kbapi.Library{ProjectID: w.ProjectID, Environment: plan.Environment}
 	var rootID *uint
 	folderOf := func(t MergeTarget) (*uint, error) { // 新建时放进的文件夹：不存在就建
 		if t.folderID != nil {
@@ -303,8 +303,8 @@ func (s *Service) Merge(ctx context.Context, workID uint, in MergeInput, by stri
 		note := fmt.Sprintf("开发单 #%d「%s」：阶段「%s」第 %d 版定稿", w.ID, w.Name, st.Name, a.Version)
 		doc := MergedDoc{MergeTarget: t}
 		if t.DocumentID != nil {
-			saved, err := s.knowledge.SaveContent(ctx, *t.DocumentID, rag.ContentInput{
-				Content: content, Note: note, Sensitive: rag.SensitiveMask, By: by,
+			saved, err := s.knowledge.SaveContent(ctx, *t.DocumentID, kbapi.ContentInput{
+				Content: content, Note: note, Sensitive: kbapi.SensitiveMask, By: by,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("合并「%s」（阶段「%s」）失败: %w", t.Path, st.Name, err)
@@ -318,10 +318,10 @@ func (s *Service) Merge(ctx context.Context, workID uint, in MergeInput, by stri
 			if err != nil {
 				return nil, err
 			}
-			saved, err := s.knowledge.CreateDocument(ctx, rag.DocumentInput{
+			saved, err := s.knowledge.CreateDocument(ctx, kbapi.DocumentInput{
 				ProjectID: w.ProjectID, Environment: lib.Environment, FolderID: folderID, Title: t.Title, Owner: w.Owner, Content: content,
 				Origin: OriginDevWork, OriginRef: fmt.Sprintf("devwork:%d/stage:%d", w.ID, st.ID), Note: note,
-				Sensitive: rag.SensitiveMask, By: by,
+				Sensitive: kbapi.SensitiveMask, By: by,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("新建「%s」（阶段「%s」）失败: %w", t.Path, st.Name, err)
@@ -358,7 +358,7 @@ func (s *Service) Merge(ctx context.Context, workID uint, in MergeInput, by stri
 }
 
 // ensureFolder 找到或新建 parentID 下名叫 name 的文件夹。
-func (s *Service) ensureFolder(ctx context.Context, lib rag.Library, parentID *uint, name, by string) (uint, error) {
+func (s *Service) ensureFolder(ctx context.Context, lib kbapi.Library, parentID *uint, name, by string) (uint, error) {
 	folders, err := s.knowledge.ListFolders(ctx, lib)
 	if err != nil {
 		return 0, err
@@ -367,13 +367,13 @@ func (s *Service) ensureFolder(ctx context.Context, lib rag.Library, parentID *u
 		return f.ID, nil
 	}
 	f, err := s.knowledge.CreateFolder(ctx, lib, parentID, name, by)
-	if errors.Is(err, rag.ErrNameTaken) { // 同时有人建了
+	if errors.Is(err, kbapi.ErrNameTaken) { // 同时有人建了
 		if folders, err = s.knowledge.ListFolders(ctx, lib); err == nil {
 			if f := findFolder(folders, parentID, name); f != nil {
 				return f.ID, nil
 			}
 		}
-		return 0, rag.ErrNameTaken
+		return 0, kbapi.ErrNameTaken
 	}
 	if err != nil {
 		return 0, err

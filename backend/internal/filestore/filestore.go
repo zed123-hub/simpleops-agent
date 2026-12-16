@@ -1,12 +1,12 @@
-// Package filestore 保存上传的原文件（知识库原件、聊天附件），存在 PostgreSQL 里。
+// Package filestore 保存聊天附件的原文件，存在 PostgreSQL 里。
 //
-// 表结构见 storage/migrations/0008_files.sql（Agent）和 kbstore/migrations/0001_init.sql（知识库平台）：
+// 表结构见 storage/migrations/0008_files.sql：
 //   - 按内容的 sha256 去重，同一个文件只存一份；
 //   - 内容按每 1MB 一块存（stored_file_parts），读的时候一块一块地写给调用方，
 //     50MB 的文件也只占约 1MB 内存（Agent 常装在内存不大的机器上）。
 //
-// 引用原件的表由创建时传入的 Owner 说明：Agent 里是 chat_attachments，知识库平台里是 kb_versions。
-// 两个程序各有各的数据库，互不引用。没有任何地方引用、且存了超过 1 小时的原件，由定期清理删掉（GC）。
+// 引用原件的表由创建时传入的 Owner 说明（现在只有聊天附件 chat_attachments）。
+// 没有任何地方引用、且存了超过 1 小时的原件，由定期清理删掉（GC）。
 package filestore
 
 import (
@@ -55,13 +55,8 @@ type Owner struct {
 	Column string
 }
 
-// 两个程序各自引用原件的表。
-var (
-	// ChatAttachments 是 Agent 的聊天附件。
-	ChatAttachments = Owner{Table: "chat_attachments", Column: "file_sha256"}
-	// KBVersions 是知识库平台的文档版本。
-	KBVersions = Owner{Table: "kb_versions", Column: "file_sha256"}
-)
+// ChatAttachments 是引用原件的聊天附件表。
+var ChatAttachments = Owner{Table: "chat_attachments", Column: "file_sha256"}
 
 // Store 读写原件。
 type Store struct {

@@ -25,15 +25,13 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/connector/sshexec"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/jobs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
-	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // testEnv 是测试用的一整套服务。
 type testEnv struct {
 	service   *Service
-	knowledge *rag.Service
+	knowledge *knowledgetest.Fake
 	scope     inventory.Scope
 	actor     Actor // 测试里提问的人（账号 1）
 }
@@ -70,17 +68,12 @@ func newTestEnv(t *testing.T, streaming bool) *testEnv {
 
 	db := storagetest.Gorm(t)
 
-	sealer, err := secretbox.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 自家知识库在另一个程序、另一个数据库里：测试里用本地的 rag.Service（知识库自己的库）代替，经 knowledgetest 接给 Agent。
-	kbDB := storagetest.GormKnowledge(t)
-	knowledgeService := rag.NewService(rag.Options{DB: kbDB, Queue: jobs.NewPGQueue(kbDB), Sealer: sealer})
+	// 自家知识库是另一个程序（simpleops-knowledge）：测试里用内存里的假知识库代替。
+	knowledgeService := &knowledgetest.Fake{}
 	deps := tools.Deps{
 		Inventory:         inv,
 		SSH:               sshexec.NewExecutor(5*time.Second, 64*1024, 2),
-		Knowledge:         knowledgetest.Searcher{KB: knowledgeService},
+		Knowledge:         knowledgeService,
 		PrometheusTimeout: 5 * time.Second,
 	}
 	runner := agent.NewRunner(agent.FixedModel(agent.NewDemoModel(), "demo"), streaming)
@@ -188,7 +181,7 @@ func TestAskWithoutToolsMarksSourcesUnknown(t *testing.T) {
 func TestAskKnowledgeQuestionLinksToDocument(t *testing.T) {
 	env := newTestEnv(t, false)
 	ctx := context.Background()
-	_, err := env.knowledge.CreateDocument(ctx, rag.DocumentInput{
+	_, err := env.knowledge.CreateDocument(ctx, kbapi.DocumentInput{
 		ProjectID: "demo", Title: "运维手册",
 		Content: "# 磁盘满\n\n先用 df -h 找到满的分区，再用 du -sh 找大文件。\n",
 	})

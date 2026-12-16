@@ -6,7 +6,7 @@
 //
 // 启动时的顺序（app 包调用）：
 //
-//	Open（连上，最多等 60 秒）→ EnsureVector（没装 pgvector 就尝试装）→ Check（版本、字符集、权限……）→ Migrate（建表）
+//	Open（连上，最多等 60 秒）→ Check（版本、字符集、权限……）→ Migrate（建表）
 package storage
 
 import (
@@ -27,11 +27,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// 两个程序默认的库名（连接串里没写库名时用，库不存在时自动建）。
-const (
-	AgentDatabase     = "simpleops"
-	KnowledgeDatabase = "simpleops_knowledge"
-)
+// AgentDatabase 是 Agent 默认的库名（连接串里没写库名时用，库不存在时自动建）。
+const AgentDatabase = "simpleops"
 
 // Options 是连接池设置。
 type Options struct {

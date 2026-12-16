@@ -13,7 +13,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
-// dbMain 是 `simpleops-check db`：只检查数据库（版本、编码、时区、pgvector、表结构版本、备份），
+// dbMain 是 `simpleops-check db`：只检查数据库（版本、编码、时区、表结构版本、备份），
 // 和网页“设定 › 数据库”看到的是同一份自检结果。只读，不执行迁移。
 func dbMain(args []string) {
 	fs := flag.NewFlagSet("db", flag.ExitOnError)
@@ -65,11 +65,7 @@ func checkDatabase(c *checker, cfg *config.Config, verbose bool) {
 	c.pass("数据库 %s 能连上（%s模式，往返 %d 毫秒）", r.Target, modeLabel(info.Mode), info.LatencyMS)
 	if verbose {
 		fmt.Printf("       版本 %s，编码 %s，会话时区 %s，账号 %s，schema %s\n", r.Server, r.Encoding, r.TimeZone, r.User, r.Schema)
-		vector := r.VectorVersion
-		if vector == "" {
-			vector = "未安装（服务器上可安装的版本：" + orDash(r.VectorOnDisk) + "）"
-		}
-		fmt.Printf("       pgvector %s，数据库大小 %.1f MB\n", vector, float64(info.SizeBytes)/(1<<20))
+		fmt.Printf("       数据库大小 %.1f MB\n", float64(info.SizeBytes)/(1<<20))
 		if m := info.Migrations; m != nil {
 			fmt.Printf("       表结构版本 %d（程序自带到 %d）\n", m.Current, m.Latest)
 		}
@@ -104,11 +100,4 @@ func modeLabel(mode string) string {
 		return "内置"
 	}
 	return "外部"
-}
-
-func orDash(s string) string {
-	if s == "" {
-		return "无"
-	}
-	return s
 }

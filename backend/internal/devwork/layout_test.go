@@ -11,11 +11,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // seed 在内存知识库里建好文件夹（按路径）和一篇文档，返回文档编号。
-func (k *fakeKnowledge) seed(t *testing.T, lib rag.Library, dir []string, title, content string) uint {
+func (k *fakeKnowledge) seed(t *testing.T, lib kbapi.Library, dir []string, title, content string) uint {
 	t.Helper()
 	ctx := context.Background()
 	var parent *uint
@@ -91,7 +91,7 @@ func TestDevDocsLayoutAndMerge(t *testing.T) {
 		"# 另一个概要\n\n内容。",
 	)
 	ctx := context.Background()
-	devLib := rag.Library{ProjectID: "demo", Environment: "dev"}
+	devLib := kbapi.Library{ProjectID: "demo", Environment: "dev"}
 	outlineID := env.kb.seed(t, devLib, []string{"开发资料", "01-概要设计"}, "网络概要设计", mergedOutline)
 	paramsID := env.kb.seed(t, devLib, []string{"开发资料", "03-参数表"}, "网络参数表", mergedParams)
 

@@ -397,10 +397,6 @@ export const saveDevConstraints = (projectId: string, environment: string, input
     body: JSON.stringify({ project_id: projectId, environment, ...input }),
   })
 
-/** 读项目的开发资料结构 */
-export const getDevLayout = (projectId: string) =>
-  request<DevLayout>(`/api/v1/dev-layout?${new URLSearchParams({ project_id: projectId })}`)
-
 /** 保存项目的开发资料结构（要管理员）：类别 id 为空表示新加的 */
 export const saveDevLayout = (projectId: string, input: { root: string; library: string; categories: DevCategory[] }) =>
   request<DevLayoutResult>('/api/v1/dev-layout', { method: 'PUT', body: JSON.stringify({ project_id: projectId, ...input }) })

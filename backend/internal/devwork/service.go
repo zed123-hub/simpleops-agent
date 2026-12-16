@@ -17,7 +17,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/jobs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // 本文件是开发单和阶段的管理：新建、修改、删除，阶段的人工编辑、定稿、重新打开。
@@ -63,16 +63,16 @@ type Asker interface {
 	DeleteDevWorkConversations(ctx context.Context, ids []uint) (int, error)
 }
 
-// Knowledge 是知识库（rag.Service 提供）：读范本和现状、按类别列出开发资料、合并定稿。
+// Knowledge 是自家知识库（knowledge.Platform 经知识库平台的接口提供）：读范本和现状、按类别列出开发资料、合并定稿。
 type Knowledge interface {
-	GetDocument(ctx context.Context, docID uint) (*rag.DocumentView, error)
-	CreateDocument(ctx context.Context, in rag.DocumentInput) (*rag.SaveResult, error)
-	SaveContent(ctx context.Context, docID uint, in rag.ContentInput) (*rag.SaveResult, error)
-	ListDocuments(ctx context.Context, f rag.ListFilter) ([]rag.DocumentSummary, error)
-	ListVersions(ctx context.Context, docID uint) ([]rag.Version, error)
-	ListFolders(ctx context.Context, lib rag.Library) ([]rag.Folder, error)
-	CreateFolder(ctx context.Context, lib rag.Library, parentID *uint, name, by string) (*rag.Folder, error)
-	RenameFolder(ctx context.Context, id uint, name string) (*rag.Folder, error)
+	GetDocument(ctx context.Context, docID uint) (*kbapi.DocumentView, error)
+	CreateDocument(ctx context.Context, in kbapi.DocumentInput) (*kbapi.SaveResult, error)
+	SaveContent(ctx context.Context, docID uint, in kbapi.ContentInput) (*kbapi.SaveResult, error)
+	ListDocuments(ctx context.Context, f kbapi.ListFilter) ([]kbapi.DocumentSummary, error)
+	ListVersions(ctx context.Context, docID uint) ([]kbapi.Version, error)
+	ListFolders(ctx context.Context, lib kbapi.Library) ([]kbapi.Folder, error)
+	CreateFolder(ctx context.Context, lib kbapi.Library, parentID *uint, name, by string) (*kbapi.Folder, error)
+	RenameFolder(ctx context.Context, id uint, name string) (*kbapi.Folder, error)
 }
 
 // Limits 是每次起草的上限（起草在后台跑，没人盯着 Agent 查环境，必须有上限）。

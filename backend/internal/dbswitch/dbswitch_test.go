@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zed123-hub/simpleops-agent/internal/kbstore"
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
@@ -324,34 +323,19 @@ func TestProbeEmptySimpleOpsOtherAndSame(t *testing.T) {
 	}
 }
 
-// 知识库平台换库：按它自己的迁移脚本看表结构；Agent 的库和知识库平台的库互相不能换过去。
-func TestProbeKnowledgePlatform(t *testing.T) {
+// 知识库平台（另一个程序）的库：有知识库文档表、没有会话表，不能给 Agent 用，提示里说清楚是谁的库。
+func TestProbeRefusesKnowledgePlatformDatabase(t *testing.T) {
 	ctx := context.Background()
-	kb := Program{Name: "SimpleOps Knowledge", Database: storage.KnowledgeDatabase, NeedVector: true, Set: kbstore.Migrations}
-	curConn := schemaConnWith(t, &kbstore.Migrations)
+	curConn := schemaConn(t, true)
 	cur := Current{DB: openConn(t, curConn), Conn: curConn}
-
-	empty := RunProbeFor(ctx, kb, schemaConn(t, false), cur, nil)
-	if !empty.OK || empty.Contents.Kind != ContentsEmpty || empty.Schema.Latest == 0 || empty.Schema.Pending != empty.Schema.Latest {
-		t.Fatalf("空库：%+v", empty)
+	kbConn := schemaConn(t, false)
+	kb := openConn(t, kbConn)
+	for _, q := range []string{`CREATE TABLE schema_migrations (version int PRIMARY KEY)`, `CREATE TABLE kb_documents (id bigint)`} {
+		if _, err := kb.SQL.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if empty.VectorVersion == "" {
-		t.Fatalf("知识库平台要报告 pgvector 版本：%+v", empty)
-	}
-
-	otherKB := schemaConnWith(t, &kbstore.Migrations)
-	openConn(t, otherKB).SQL.ExecContext(ctx, `INSERT INTO users (username, display_name, role, password_hash, is_root) VALUES ('SimpleOps', '', 'admin', 'x', true)`)
-	p := RunProbeFor(ctx, kb, otherKB, cur, nil)
-	if !p.OK || p.Contents.Kind != ContentsSimpleOps || p.Contents.Users != 1 || p.Schema.Pending != 0 {
-		t.Fatalf("已有知识库平台数据的库：%+v", p)
-	}
-
-	agentConn := schemaConn(t, true)
-	if p := RunProbeFor(ctx, kb, agentConn, cur, nil); p.OK || p.Contents.Sibling == "" {
-		t.Fatalf("Agent 的库不能给知识库平台用：%+v", p)
-	}
-	agentCur := Current{DB: openConn(t, agentConn), Conn: agentConn}
-	if p := RunProbe(ctx, otherKB, agentCur, nil); p.OK || p.Contents.Sibling == "" {
+	if p := RunProbe(ctx, kbConn, cur, nil); p.OK || p.Contents.Sibling != knowledgeName {
 		t.Fatalf("知识库平台的库不能给 Agent 用：%+v", p)
 	}
 }

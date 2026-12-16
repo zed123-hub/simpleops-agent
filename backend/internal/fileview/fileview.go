@@ -1,7 +1,7 @@
 // Package fileview 是“上传的文件”和“原件预览”的公共部分：文件大小上限、上传文件的表示、
 // 按工作表看 Excel、看 draw.io / Visio 简图。
 //
-// 聊天附件（Agent）和知识库平台导入的文档都用它，所以不放在任何一边。
+// 聊天附件的上传和预览用它。
 package fileview
 
 import (

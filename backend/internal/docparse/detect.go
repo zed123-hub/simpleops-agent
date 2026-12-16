@@ -109,33 +109,6 @@ func Detect(name string, data []byte) (string, error) {
 	return KindCode, nil
 }
 
-// KindByName 只看文件名猜类型（不读内容），用于 Git 同步时先挑出要收的文件：
-// 图片、音视频、程序和压缩包、旧版 Office 返回空；其余文本类按扩展名分成 markdown、csv、代码。
-// 真正导入时仍按内容用 Detect 判断。
-func KindByName(name string) string {
-	lower := strings.ToLower(name)
-	ext := path.Ext(lower)
-	if strings.HasSuffix(lower, ".drawio.png") || strings.HasSuffix(lower, ".drawio.svg") || drawioExts[ext] {
-		return KindDrawio
-	}
-	if kind, ok := extToDocKind(ext); ok {
-		return kind
-	}
-	switch {
-	case imageExts[ext], videoExts[ext], binaryExts[ext], legacyVisioExts[ext]:
-		return ""
-	case ext == ".doc" || ext == ".xls" || ext == ".ppt":
-		return ""
-	}
-	switch ext {
-	case ".md", ".markdown", ".txt", ".text":
-		return KindMarkdown
-	case ".csv", ".tsv":
-		return KindCSV
-	}
-	return KindCode
-}
-
 // checkExt 确认扩展名和内容判断出的类型一致。
 func checkExt(name, ext, kind, label string) (string, error) {
 	for _, e := range docExts[kind] {

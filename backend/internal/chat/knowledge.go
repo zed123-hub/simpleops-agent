@@ -7,8 +7,8 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 )
 
 // 模型什么时候查知识库（由模型按需检索，先决定查不查再答，不答完再推翻，见 docs/design/12）：
@@ -66,7 +66,7 @@ func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, que
 			continue
 		}
 		seen[h.DocumentID] = true
-		name := rag.DisplayName(h.Title, h.FileName)
+		name := kbapi.DisplayName(h.Title, h.FileName)
 		probe.titles = append(probe.titles, "- 《"+name+"》")
 		probe.docIDs = append(probe.docIDs, h.DocumentID)
 		if titleHasTerm(name, terms) {

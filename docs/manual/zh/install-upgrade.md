@@ -111,19 +111,12 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 ### 装知识库平台（可选）
 
-不装它 Agent 也能完整使用；也可以接你们已有的知识库（在“资源管理”里登记成 MCP、勾“这是知识库”）。知识库平台是另一个安装包，自己的网页、账号和数据库，可以和 Agent 装在同一台机器，也可以分开：
+不装它 Agent 也能完整使用；也可以接你们已有的知识库（在“资源管理”里登记成 MCP、勾“这是知识库”）。知识库平台是另一个程序，自己的网页、账号和数据库（库 `simpleops_knowledge`，要 pgvector），可以和 Agent 装在同一台机器，也可以分开。
 
-| 系统 | 安装包 | 怎么装 |
-| --- | --- | --- |
-| RHEL 系 | `simpleops-knowledge-linux-amd64.rpm` | `sudo dnf install ./simpleops-knowledge-linux-amd64.rpm`，再运行 `sudo simpleops-knowledge-setup` |
-| Debian、Ubuntu | `simpleops-knowledge-linux-amd64.deb` | `sudo apt install ./…deb`，再运行 `sudo simpleops-knowledge-setup` |
-| 其他 | `simpleops-knowledge-linux-amd64.tar.gz` | 解压后运行 `sudo bash deploy/install.sh` |
-
-知识库平台暂时没有容器镜像；Agent 用容器方式跑时，知识库平台照样用上面的安装包装在宿主机或别的机器上。
-
-服务名 `simpleops-knowledge`，默认端口 18900。和 Agent 一样，打开网页先“连接数据库”（库名不填就用 `simpleops_knowledge`，要 pgvector），再用 `SimpleOps` / `SimpleOps` 登录。知识库平台的账号和 Agent 的账号是分开的。自动化部署用 `SIMPLEOPS_KNOWLEDGE_DB_URL` 传地址。
-
-接到 Agent：在知识库平台“设定 › 接口令牌”发一个“运维”角色的令牌，再到 Agent“设定 › 知识库”填知识库平台的地址和这个令牌，测试通过后选对应平台上的哪个项目。（第一次安装时就接了数据库、Agent 也装在同一台机器上时，`simpleops-knowledge-setup` 会自动接好；升级时不动 Agent 的设置。）
+- **安装包**在它自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge/releases) 的 Releases 里（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），请装和 Agent 同一个版本。v1.0.0-rc.3 及以前在本仓库的 Releases 里，从 v1.0.0-rc.4 起搬了过去，包名、服务名都没变。
+- **怎么装**：和 Agent 一样，装完运行 `sudo simpleops-knowledge-setup`，打开网页（默认端口 18900）先“连接数据库”，再用 `SimpleOps` / `SimpleOps` 登录。详细步骤见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。
+- **接到 Agent**：在知识库平台“设定 › 接口令牌”发一个“运维”角色的令牌，再到 Agent“设定 › 知识库”填平台的地址和这个令牌，测试通过后选对应平台上的哪个项目（见[知识库](knowledge.md)）。第一次安装时就接了数据库、Agent 也装在同一台机器上时，`simpleops-knowledge-setup` 会自动接好；升级时不动 Agent 的设置。
+- 知识库平台没有容器镜像；Agent 用容器方式跑时，知识库平台照样用安装包装在宿主机或别的机器上。
 
 ## 网络受限时安装
 
@@ -208,7 +201,7 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 - tar 包：解压新版本，再运行一次 `sudo bash deploy/install.sh`。
 - 容器：`docker compose pull && docker compose up -d`。
 
-升级会保留 `config.yaml`、资源登记、凭据、数据库地址和库里的数据，数据库表结构的变化在服务启动时自动执行。知识库平台的升级方法一样（`simpleops-knowledge-setup`）。
+升级会保留 `config.yaml`、资源登记、凭据、数据库地址和库里的数据，数据库表结构的变化在服务启动时自动执行。接了知识库平台的，平台也升级到同一个版本（下载地址见上面“装知识库平台”，装法和 Agent 一样）。
 
 升级前建议先备份数据库（见下一节）。有的版本改了数据库表结构，旧程序会拒绝在新表结构上启动，这时回退要同时恢复旧程序和升级前的备份。
 
@@ -218,16 +211,17 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 
 ```bash
 pg_dump -Fc -d 'postgres://simpleops:密码@db01:5432/simpleops' -f simpleops-$(date +%Y%m%d).dump
-pg_dump -Fc -d 'postgres://simpleops_kb:密码@db01:5432/simpleops_knowledge' -f simpleops_knowledge-$(date +%Y%m%d).dump
 ```
+
+知识库平台的库 `simpleops_knowledge` 和它数据目录里要备份的文件，见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。
 
 恢复：先停服务（`systemctl stop simpleops-agent`），用 `pg_restore --clean --if-exists --no-owner -d '<连接串>' <备份文件>` 恢复，再启动。
 
-除了数据库，还要备份数据目录里的 `secret.key`（`/var/lib/simpleops-agent/secret.key`，知识库平台是 `/var/lib/simpleops-knowledge/secret.key`）：库里的模型 API Key、通知渠道密钥、数据库地址都是用它加密的，丢了只能在网页上重新填。
+除了数据库，还要备份数据目录里的 `secret.key`（`/var/lib/simpleops-agent/secret.key`）：库里的模型 API Key、通知渠道密钥、数据库地址都是用它加密的，丢了只能在网页上重新填。
 
 ## 更换数据库地址
 
-数据库换了机器、换成集群给的 VIP 时，不用重装，在 Agent 网页上换地址就行。账号、对话、故障、模型设置等都在同一个库里，**整库一起换**。（知识库平台用自己的库，不受影响；它在自己的网页上用同样的方法换，见[知识库](knowledge.md)的“更换知识库平台的数据库”。）
+数据库换了机器、换成集群给的 VIP 时，不用重装，在 Agent 网页上换地址就行。账号、对话、故障、模型设置等都在同一个库里，**整库一起换**。（知识库平台用自己的库，不受影响；它在自己的网页上用同样的方法换，见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。）
 
 **谁能换**：只有根账号 `SimpleOps`，而且要先改掉初始密码。管理员能看到现在用的是哪个库，但看不到更换按钮。
 
@@ -297,6 +291,6 @@ product_docs:
 
 - rpm / deb：`sudo dnf remove simpleops-agent` 或 `sudo apt remove simpleops-agent`。会停掉服务、删掉程序；配置、凭据和数据目录留着，卸载结束时会列出它们在哪、怎么手动删。
 - tar 包：`sudo bash /usr/share/simpleops-agent/deploy/uninstall.sh`。加 `--purge` 会连配置、凭据和本机的数据目录一起删。
-- 知识库平台一样：`simpleops-knowledge` 包，或 `/usr/share/simpleops-knowledge/deploy/uninstall.sh [--purge]`。
+- 知识库平台一样：`simpleops-knowledge` 包，或 `/usr/share/simpleops-knowledge/deploy/uninstall.sh [--purge]`（见它自己的手册）。
 
 卸载不会连到数据库删东西：库 `simpleops`、`simpleops_knowledge` 留着，不要了由数据库管理员删（`DROP DATABASE …;`）。卸载也不会删除项目管理者为 SimpleOps 建的账号，那些账号请在你们那边删除或禁用。

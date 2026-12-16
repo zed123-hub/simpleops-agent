@@ -75,7 +75,7 @@ type ServerConfig struct {
 	PublicURL string `yaml:"public_url"`
 }
 
-// DatabaseConfig 是数据库设置。数据库只支持 PostgreSQL（需要 pgvector 扩展），
+// DatabaseConfig 是数据库设置。数据库只支持 PostgreSQL（15 以上，不需要 pgvector），
 // 设计见 docs/design/12-RAG知识库与数据库设计.md。
 type DatabaseConfig struct {
 	// Mode 只影响页面显示和备份信息，连接方式都一样。程序和数据库是分开的，新装都是 external；

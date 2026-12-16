@@ -124,5 +124,5 @@ func (h *Handlers) rootStillDefault(c *gin.Context) string {
 	if err != nil || !isDefault {
 		return ""
 	}
-	return "根账号还是初始密码 SimpleOps，先改掉密码再换库（右上角头像 › 修改密码）"
+	return "根账号还是初始密码 SimpleOps，先改掉密码再换库（左下角头像 › 修改密码）"
 }

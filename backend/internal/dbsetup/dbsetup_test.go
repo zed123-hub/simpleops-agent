@@ -158,18 +158,20 @@ func TestTestRefusesTheOtherProgramsDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.SQL.Exec(`CREATE TABLE conversations (id int); CREATE TABLE schema_migrations (version int)`); err != nil {
+	// 知识库平台（另一个程序）的库：有知识库文档表、没有会话表。
+	if _, err := db.SQL.Exec(`CREATE TABLE kb_documents (id int); CREATE TABLE schema_migrations (version int)`); err != nil {
+		t.Fatal(err)
+	}
+	agent := &Service{Name: "SimpleOps Agent", Database: "simpleops", Set: storage.AgentSet}
+	if r := agent.Test(ctx, target.String()); r.OK || r.Contents != ContentsOther {
+		t.Fatalf("Agent 不该接知识库平台的库：%+v", r)
+	}
+
+	// Agent 自己的库（有会话表）：已有数据，接着用。
+	if _, err := db.SQL.Exec(`DROP TABLE kb_documents; CREATE TABLE conversations (id int)`); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
-
-	// 知识库平台指到 Agent 的库：必须处理。
-	kb := &Service{Name: "SimpleOps Knowledge", Database: "simpleops_knowledge", NeedVector: true, Set: storage.AgentSet}
-	if r := kb.Test(ctx, target.String()); r.OK || r.Contents != ContentsOther {
-		t.Fatalf("知识库平台不该接 Agent 的库：%+v", r)
-	}
-	// Agent 自己：已有数据，接着用。
-	agent := &Service{Name: "SimpleOps Agent", Database: "simpleops", Set: storage.AgentSet}
 	if r := agent.Test(ctx, target.String()); r.Contents != ContentsOurs {
 		t.Fatalf("Agent 应该认出自己的库：%+v", r)
 	}

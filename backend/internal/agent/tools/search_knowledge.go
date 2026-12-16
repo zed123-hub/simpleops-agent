@@ -10,8 +10,8 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 )
 
 // searchKnowledgeInput 是 search_knowledge 的参数。
@@ -142,7 +142,7 @@ func (rc *runContext) recordHits(found []knowledge.Hit, query, target string) []
 func (rc *runContext) recordOwnHit(k knowledge.Hit, query, target string) knowledgeHit {
 	h := k.Own.Hit
 	position := hitPosition(h)
-	name := rag.DisplayName(h.Title, h.FileName)
+	name := kbapi.DisplayName(h.Title, h.FileName)
 	displayTitle := "知识库：" + name
 	if heading := headingBelowTitle(h.Title, h.Heading); heading != "" {
 		displayTitle += " › " + heading
@@ -164,12 +164,12 @@ func (rc *runContext) recordOwnHit(k knowledge.Hit, query, target string) knowle
 		Knowledge: &evidence.KnowledgeRef{
 			DocumentID: h.DocumentID, VersionNo: h.VersionNo, ChunkSeq: h.Seq,
 			StartLine: h.StartLine, EndLine: h.EndLine, Locator: h.Locator, Outdated: h.Outdated,
-			FileName: h.FileName, Path: h.Path, Library: rag.LibraryLabel(h.Environment),
+			FileName: h.FileName, Path: h.Path, Library: kbapi.LibraryLabel(h.Environment),
 			Source: k.SourceName,
 		},
 	})
 	hit := knowledgeHit{
-		EvidenceID: saved.ID, Document: name, Path: h.Path, Library: rag.LibraryLabel(h.Environment),
+		EvidenceID: saved.ID, Document: name, Path: h.Path, Library: kbapi.LibraryLabel(h.Environment),
 		Version: fmt.Sprintf("第 %d 版", h.VersionNo),
 		Heading: h.Heading, Position: position, Language: h.Language, Content: truncate(h.Content, maxHitRunes),
 	}
@@ -218,7 +218,7 @@ func (rc *runContext) recordExternalHit(h knowledge.Hit, query, target string) k
 //   - Office/PDF 有原件位置时用它（“第 3 页”“第 7 张幻灯片”“容量表!A2:E51”）；
 //   - Word 没有页码概念（分页取决于排版），行号指的是解析出的文字版，写明“文字版”；
 //   - 文字和代码就是原文的行号。
-func hitPosition(h rag.Hit) string {
+func hitPosition(h kbapi.Hit) string {
 	if loc, err := docparse.ParseLocator(h.Locator); err == nil && !loc.IsZero() {
 		return loc.Label()
 	}

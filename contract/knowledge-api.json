@@ -1,0 +1,416 @@
+{
+  "_说明": "SimpleOps Agent 和知识库平台之间的接口样例。两个仓库各放一份同样的文件，各自的 contract_test.go 用它核对；改字段时两边一起改。",
+  "info": {
+    "product": "simpleops-knowledge",
+    "version": "v1.0.0-rc.4",
+    "public_url": "http://kb.example.com:18900",
+    "inventory_writable": true,
+    "principal": {
+      "name": "令牌：soa-prd",
+      "role": "operator",
+      "projects": [
+        "shop"
+      ]
+    },
+    "projects": [
+      {
+        "id": "shop",
+        "name": "示例网店",
+        "description": "网店",
+        "environments": [
+          {
+            "id": "prd",
+            "name": "生产",
+            "color": "#d14343",
+            "timezone": "Asia/Shanghai"
+          }
+        ]
+      }
+    ]
+  },
+  "mcp_search_input": {
+    "query": "主库切换",
+    "project": "shop",
+    "environment": "prd",
+    "service": "postgresql",
+    "top_k": 5,
+    "mode": "keyword"
+  },
+  "mcp_search_output": {
+    "results": [
+      {
+        "id": "42",
+        "title": "主库切换",
+        "url": "http://kb.example.com:18900/#/doc/42?seq=1",
+        "text": "1. 确认从库延迟为 0",
+        "metadata": {
+          "chunk_id": 901,
+          "document_id": 42,
+          "version_id": 108,
+          "version_no": 3,
+          "seq": 1,
+          "title": "主库切换",
+          "heading": "主库切换",
+          "content": "",
+          "start_line": 1,
+          "end_line": 3,
+          "locator": "page=3",
+          "format": "markdown",
+          "language": "sql",
+          "file_kind": "pdf",
+          "file_name": "主库切换.pdf",
+          "path": "/运维手册/数据库/主库切换.pdf",
+          "environment": "prd",
+          "score": 0.82,
+          "matched_by": [
+            "keyword",
+            "vector"
+          ],
+          "owner": "运维组",
+          "last_verified_at": "2026-12-10T02:30:00Z",
+          "outdated": false,
+          "project": "shop",
+          "library": "prd 环境库"
+        }
+      }
+    ],
+    "mode": "keyword",
+    "notes": [
+      "没有配置向量模型，只用了关键词检索"
+    ]
+  },
+  "mcp_fetch_input": {
+    "id": "42"
+  },
+  "mcp_fetch_output": {
+    "id": "42",
+    "title": "主库切换",
+    "text": "# 主库切换\n\n1. 确认从库延迟为 0\n",
+    "url": "http://kb.example.com:18900/#/doc/42",
+    "metadata": {
+      "document_id": 42,
+      "version_no": 3,
+      "project": "shop",
+      "environment": "prd",
+      "library": "prd 环境库",
+      "path": "/运维手册/数据库/主库切换.md",
+      "file_name": "主库切换.md",
+      "file_kind": "markdown",
+      "format": "markdown",
+      "language": "sql",
+      "owner": "运维组",
+      "last_verified_at": "2026-12-10T02:30:00Z",
+      "outdated": true,
+      "updated_at": "2026-12-16T09:00:00Z"
+    },
+    "warnings": [
+      "超过核实周期没有核实，内容可能过期"
+    ]
+  },
+  "document": {
+    "id": 42,
+    "project_id": "shop",
+    "folder_id": 7,
+    "title": "主库切换",
+    "environment": "prd",
+    "services": [
+      "postgresql"
+    ],
+    "owner": "运维组",
+    "review_days": 90,
+    "last_verified_at": "2026-12-10T02:30:00Z",
+    "status": "published",
+    "origin": "devwork",
+    "origin_ref": "dev-12",
+    "current_version_id": 108,
+    "pending_version_id": null,
+    "index_status": "ok",
+    "index_error": "",
+    "image_status": "",
+    "image_total": 0,
+    "image_done": 0,
+    "image_error": "",
+    "created_by": "SimpleOps Agent（tansei）",
+    "updated_by": "SimpleOps Agent（tansei）",
+    "created_at": "2026-12-10T02:30:00Z",
+    "updated_at": "2026-12-16T09:00:00Z",
+    "current_version_no": 3,
+    "chunk_count": 4,
+    "outdated": false,
+    "review_due": "2027-03-10T02:30:00Z",
+    "vectors": {
+      "provider": "openai_compatible",
+      "model": "bge-m3",
+      "embedded": 4,
+      "total": 4
+    },
+    "file_kind": "markdown",
+    "format": "markdown",
+    "file_name": "主库切换.md",
+    "display_name": "主库切换.md",
+    "folder_path": [
+      "运维手册",
+      "数据库"
+    ],
+    "path": "/运维手册/数据库/主库切换.md",
+    "version": {
+      "id": 108,
+      "document_id": 42,
+      "version_no": 3,
+      "content": "# 主库切换\n\n1. 确认从库延迟为 0\n",
+      "content_hash": "9f2c",
+      "source_name": "主库切换.md",
+      "file_sha256": "e3b0c442",
+      "file_kind": "markdown",
+      "file_size": 2048,
+      "format": "markdown",
+      "language": "",
+      "note": "补充回切步骤",
+      "parsed": false,
+      "sensitive": [
+        {
+          "kind": "密码",
+          "count": 1,
+          "masked": true
+        }
+      ],
+      "chunk_count": 4,
+      "created_by": "SimpleOps Agent（tansei）",
+      "created_at": "2026-12-16T09:00:00Z"
+    },
+    "chunks": [
+      {
+        "seq": 1,
+        "heading": "主库切换",
+        "start_line": 1,
+        "end_line": 3,
+        "locator": ""
+      }
+    ]
+  },
+  "documents": {
+    "documents": [
+      {
+        "id": 42,
+        "project_id": "shop",
+        "folder_id": 7,
+        "title": "主库切换",
+        "environment": "prd",
+        "services": [
+          "postgresql"
+        ],
+        "owner": "运维组",
+        "review_days": 90,
+        "last_verified_at": "2026-12-10T02:30:00Z",
+        "status": "published",
+        "origin": "devwork",
+        "origin_ref": "dev-12",
+        "current_version_id": 108,
+        "pending_version_id": null,
+        "index_status": "ok",
+        "index_error": "",
+        "image_status": "",
+        "image_total": 0,
+        "image_done": 0,
+        "image_error": "",
+        "created_by": "SimpleOps Agent（tansei）",
+        "updated_by": "SimpleOps Agent（tansei）",
+        "created_at": "2026-12-10T02:30:00Z",
+        "updated_at": "2026-12-16T09:00:00Z",
+        "current_version_no": 3,
+        "chunk_count": 4,
+        "outdated": false,
+        "review_due": "2027-03-10T02:30:00Z",
+        "vectors": {
+          "provider": "openai_compatible",
+          "model": "bge-m3",
+          "embedded": 4,
+          "total": 4
+        },
+        "file_kind": "markdown",
+        "format": "markdown",
+        "file_name": "主库切换.md",
+        "display_name": "主库切换.md"
+      }
+    ]
+  },
+  "versions": {
+    "versions": [
+      {
+        "id": 108,
+        "document_id": 42,
+        "version_no": 3,
+        "content": "# 主库切换\n\n1. 确认从库延迟为 0\n",
+        "content_hash": "9f2c",
+        "source_name": "主库切换.md",
+        "file_sha256": "e3b0c442",
+        "file_kind": "markdown",
+        "file_size": 2048,
+        "format": "markdown",
+        "language": "",
+        "note": "补充回切步骤",
+        "parsed": false,
+        "sensitive": [
+          {
+            "kind": "密码",
+            "count": 1,
+            "masked": true
+          }
+        ],
+        "chunk_count": 4,
+        "created_by": "SimpleOps Agent（tansei）",
+        "created_at": "2026-12-16T09:00:00Z"
+      }
+    ]
+  },
+  "folders": {
+    "folders": [
+      {
+        "id": 7,
+        "project_id": "shop",
+        "environment": "prd",
+        "parent_id": 3,
+        "name": "数据库",
+        "sync_source_id": 2,
+        "created_by": "SimpleOps Agent（tansei）",
+        "created_at": "2026-12-10T02:30:00Z",
+        "updated_at": "2026-12-16T09:00:00Z"
+      }
+    ]
+  },
+  "folder": {
+    "id": 7,
+    "project_id": "shop",
+    "environment": "prd",
+    "parent_id": 3,
+    "name": "数据库",
+    "sync_source_id": 2,
+    "created_by": "SimpleOps Agent（tansei）",
+    "created_at": "2026-12-10T02:30:00Z",
+    "updated_at": "2026-12-16T09:00:00Z"
+  },
+  "save_result": {
+    "document": {
+      "id": 42,
+      "project_id": "shop",
+      "folder_id": 7,
+      "title": "主库切换",
+      "environment": "prd",
+      "services": [
+        "postgresql"
+      ],
+      "owner": "运维组",
+      "review_days": 90,
+      "last_verified_at": "2026-12-10T02:30:00Z",
+      "status": "published",
+      "origin": "devwork",
+      "origin_ref": "dev-12",
+      "current_version_id": 108,
+      "pending_version_id": null,
+      "index_status": "ok",
+      "index_error": "",
+      "image_status": "",
+      "image_total": 0,
+      "image_done": 0,
+      "image_error": "",
+      "created_by": "SimpleOps Agent（tansei）",
+      "updated_by": "SimpleOps Agent（tansei）",
+      "created_at": "2026-12-10T02:30:00Z",
+      "updated_at": "2026-12-16T09:00:00Z"
+    },
+    "version": {
+      "id": 108,
+      "document_id": 42,
+      "version_no": 3,
+      "content": "# 主库切换\n\n1. 确认从库延迟为 0\n",
+      "content_hash": "9f2c",
+      "source_name": "主库切换.md",
+      "file_sha256": "e3b0c442",
+      "file_kind": "markdown",
+      "file_size": 2048,
+      "format": "markdown",
+      "language": "",
+      "note": "补充回切步骤",
+      "parsed": false,
+      "sensitive": [
+        {
+          "kind": "password",
+          "count": 1,
+          "masked": true
+        }
+      ],
+      "chunk_count": 4,
+      "created_by": "SimpleOps Agent（tansei）",
+      "created_at": "2026-12-16T09:00:00Z"
+    },
+    "unchanged": false,
+    "sensitive": [
+      {
+        "kind": "密码",
+        "count": 1,
+        "masked": true
+      }
+    ]
+  },
+  "create_document_request": {
+    "project_id": "shop",
+    "environment": "prd",
+    "folder_id": 7,
+    "title": "主库切换",
+    "content": "# 主库切换\n",
+    "services": [
+      "postgresql"
+    ],
+    "owner": "运维组",
+    "review_days": 90,
+    "note": "开发单 dev-12 发布",
+    "origin": "devwork",
+    "origin_ref": "dev-12",
+    "draft": true,
+    "sensitive": "mask"
+  },
+  "save_content_request": {
+    "content": "# 主库切换\n\n补充回切步骤\n",
+    "note": "补充回切步骤",
+    "sensitive": "mask"
+  },
+  "create_folder_request": {
+    "project_id": "shop",
+    "environment": "prd",
+    "parent_id": 3,
+    "name": "数据库"
+  },
+  "rename_folder_request": {
+    "name": "数据库（主从）"
+  },
+  "incident_draft_request": {
+    "project_id": "shop",
+    "environment": "prd",
+    "title": "复盘：订单库主从延迟",
+    "content": "## 经过\n",
+    "origin_ref": "INC-20261216-001"
+  },
+  "incident_draft_response": {
+    "document_id": 43
+  },
+  "error": {
+    "error": "目录不存在"
+  },
+  "sensitive_error": {
+    "error": "内容里可能有密码、密钥等敏感信息，请选择打码后保存、仍然保存或取消",
+    "sensitive": [
+      {
+        "line": 3,
+        "kind": "密码",
+        "preview": "password: ****"
+      }
+    ]
+  },
+  "error_messages": {
+    "name_taken": "同一个目录下已经有这个名字",
+    "folder_not_found": "目录不存在",
+    "document_not_found": "文档不存在",
+    "version_not_found": "版本不存在",
+    "no_file": "这一版没有原件（是在页面上编写的文字）"
+  }
+}

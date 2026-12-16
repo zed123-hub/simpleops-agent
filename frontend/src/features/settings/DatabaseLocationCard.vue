@@ -11,7 +11,6 @@ import { computed, onMounted, ref } from 'vue'
 import { getDatabaseInfo } from '../../api/endpoints'
 import type { DatabaseInfo, KBSettings } from '../../api/types'
 import { dateLocale, t } from '../../shared/i18n'
-import { knowledgeLink } from '../../shared/knowledgeLink'
 import { isAdmin, isRoot } from '../../shared/me'
 import Icon from '../../shared/ui/Icon.vue'
 import DatabaseSwitchDialog from './DatabaseSwitchDialog.vue'
@@ -69,7 +68,7 @@ const backupLine = computed(() => {
             <span class="muted small">{{ t('（账号 {user}）', { user: loc.user }) }}</span>
           </div>
           <div class="muted small">
-            <template v-if="loc.source === 'install'">{{ t('安装时写进的地址（{path}）', { path: knowledgeLink.inPlatform ? '/etc/simpleops-knowledge/credentials/db_url' : '/etc/simpleops-agent/credentials/db_url' }) }}</template>
+            <template v-if="loc.source === 'install'">{{ t('安装时写进的地址（{path}）', { path: '/etc/simpleops-agent/credentials/db_url' }) }}</template>
             <template v-else-if="loc.install_target">{{ t('换过的地址：{at} 由 {by} 更换；安装时的地址是 {install}', { at: time(loc.set_at), by: loc.by || '-', install: loc.install_target }) }}</template>
             <template v-else>{{ t('网页上接的地址：{at}，{by}', { at: time(loc.set_at), by: loc.by || '-' }) }}</template>
           </div>
@@ -84,7 +83,7 @@ const backupLine = computed(() => {
 
       <table v-if="details && data" class="kv">
         <tbody>
-          <tr><th>{{ t('版本') }}</th><td>{{ data.report.server }} · pgvector {{ data.report.vector_version || t('没装') }}</td></tr>
+          <tr><th>{{ t('版本') }}</th><td>{{ data.report.server }}</td></tr>
           <tr><th>{{ t('大小') }}</th><td>{{ size(data.size_bytes) }}<span v-if="stats" class="muted">{{ t('，知识库文档 {documents} 篇、向量 {embeddings} 条', { documents: stats.documents, embeddings: stats.embeddings }) }}</span></td></tr>
           <tr><th>{{ t('备份') }}</th><td>{{ backupLine }}</td></tr>
         </tbody>

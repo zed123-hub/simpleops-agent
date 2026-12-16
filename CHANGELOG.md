@@ -6,6 +6,30 @@
 
 ## [未发布]
 
+## [1.0.0-rc.4] - 2026-12-17
+
+第一个公开版本 v1.0.0 的第四个预发布版。知识库平台 SimpleOps Knowledge 搬到了自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge)，本仓库只放 Agent。Agent 的用法没有变化，从 rc.3 原地升级即可。
+
+### 知识库平台搬到自己的仓库
+
+- 本仓库的 Releases 里不再有 `simpleops-knowledge-*` 安装包，请到 [simpleops-knowledge 的 Releases](https://github.com/zed123-hub/simpleops-knowledge/releases) 下载，文件名、包名、服务名都没变。两个程序继续用同一个版本号，接在一起用时请装同一个版本。
+- Agent 和知识库平台之间用到的接口和字段写在 `contract/` 里，两个仓库各放一份、内容一样，各自的测试核对代码和它一致。
+- 使用手册的“知识库”一页只写 Agent 这边：怎么接上、每个环境查哪个库、接了以后多了什么、怎么接别人的知识库。平台自己怎么装、怎么上传和管理资料，见[知识库平台的使用手册](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/index.md)。
+
+### 变化
+
+- Agent 不用 pgvector，“设定 › 数据库”和 `simpleops-check db` 不再显示 pgvector 的版本，“连接数据库”页也不再提 pgvector。
+- “设定 › 模型”里图片理解模型的说明只讲聊天里的图片（知识库里的图片在知识库平台自己的“设定 › 模型”里配）。
+
+### 修复
+
+- 根账号还是初始密码时更换数据库地址，提示里修改密码的位置写错了（应为左下角头像）。
+
+### 升级须知
+
+- Agent 照常升级：用和安装时一样的命令装新的包（容器方式 `docker compose pull && docker compose up -d`），数据和设置原样保留。
+- 装了知识库平台的，到它自己仓库的 Releases 下载 v1.0.0-rc.4 的包，同样按升级装。升级后第一次打开知识库平台的网页要重新登录一次。
+
 ## [1.0.0-rc.3] - 2026-12-16
 
 第一个公开版本 v1.0.0 的第三个预发布版。这一版有两处大的变化：知识库拆成单独安装的知识库平台 SimpleOps Knowledge，Agent 不装它也能完整使用；程序和数据库分开，安装时不再装数据库，装好后在网页上接你们的 PostgreSQL。和 rc.2 的数据库不兼容，请新装（见最后的“升级须知”）。

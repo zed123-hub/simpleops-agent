@@ -2,8 +2,8 @@
 // 程序装好就能启动；管理员用默认管理员账号登录网页后，第一页填数据库地址、专属账号和密码，
 // 测试连接，保存。保存后程序原地重启，用这个地址建自己的库（没有时）和表，进入正常使用。
 //
-// Agent 和知识库平台都用它，各自建各自的库（simpleops / simpleops_knowledge）：
-// 两个程序填同一个数据库服务的地址，就是同一个 PostgreSQL 里两个库；填不同地址就是分开放。
+// Agent 建自己的库 simpleops。知识库平台（另一个程序）有同样的一步，建它自己的库 simpleops_knowledge：
+// 两边填同一个数据库服务的地址，就是同一个 PostgreSQL 里两个库；填不同地址就是分开放。
 //
 // 地址加密存在 data_dir/database.json（和网页上“更换数据库地址”是同一个文件，见 dbswitch），
 // 所以服务账号自己就能写，不用 root。自动部署（Docker、K8s、Ansible）可以照旧在配置里写 url_ref，
@@ -31,13 +31,12 @@ import (
 
 // Service 是接数据库这一步的全部逻辑（HTTP 接口在 httpapi/setup_router.go）。
 type Service struct {
-	Product    string      // simpleops-agent / simpleops-knowledge（/healthz 里返回，安装脚本认它）
-	Name       string      // 页面上显示的名字：SimpleOps Agent / SimpleOps Knowledge
-	Version    string      // 程序版本
-	Database   string      // 程序自己的库名（地址里没写库名时用它，没有就建）
-	NeedVector bool        // 知识库平台要 pgvector
-	Set        storage.Set // 程序自己的迁移脚本（看库里已经执行到第几个）
-	Store      *dbswitch.Store
+	Product  string      // simpleops-agent（/healthz 里返回，安装脚本认它）
+	Name     string      // 页面上显示的名字：SimpleOps Agent / SimpleOps Knowledge
+	Version  string      // 程序版本
+	Database string      // 程序自己的库名（地址里没写库名时用它，没有就建）
+	Set      storage.Set // 程序自己的迁移脚本（看库里已经执行到第几个）
+	Store    *dbswitch.Store
 	// InstallToken 是安装令牌：服务器上的脚本也可以用它代替登录（自动化用）。
 	InstallToken string
 	// Restart 在地址保存好之后调用：程序停好服务、原地重启，用新地址正常启动。
@@ -146,7 +145,6 @@ type Result struct {
 	Target        string            `json:"target"` // 主机:端口/库名
 	User          string            `json:"user"`
 	Server        string            `json:"server"`
-	VectorVersion string            `json:"vector_version,omitempty"`
 	Created       bool              `json:"created"` // 库是这次测试时新建的
 	Contents      string            `json:"contents"`
 	Tables        int               `json:"tables"`
@@ -188,7 +186,7 @@ func withDatabase(conn, database string) string {
 	return conn + " dbname=" + database
 }
 
-// Test 用临时连接试这个地址：连上（库不存在就用这个账号建）→ 自检（版本、字符集、建表权限，知识库还要 pgvector）
+// Test 用临时连接试这个地址：连上（库不存在就用这个账号建）→ 自检（版本、字符集、建表权限）
 // → 看库里已经有什么。最多 30 秒，不保存任何东西。
 func (s *Service) Test(ctx context.Context, conn string) *Result {
 	r := &Result{Problems: []storage.Problem{}}
@@ -205,14 +203,8 @@ func (s *Service) Test(ctx context.Context, conn string) *Result {
 	r.Connected, r.Target, r.User = true, db.Target, db.User
 	r.Created = existed == "no"
 
-	var report *storage.Report
-	if s.NeedVector {
-		storage.EnsureVector(ctx, db)
-		report = storage.CheckCandidateVector(ctx, db)
-	} else {
-		report = storage.CheckCandidate(ctx, db)
-	}
-	r.Server, r.VectorVersion = report.Server, report.VectorVersion
+	report := storage.CheckCandidate(ctx, db)
+	r.Server = report.Server
 	r.Problems = append(r.Problems, report.Problems...)
 	if status, err := s.Set.Status(ctx, db); err == nil {
 		r.SchemaCurrent, r.SchemaLatest = status.Current, status.Latest
@@ -255,16 +247,11 @@ func (s *Service) inspect(ctx context.Context, db *storage.Database, r *Result) 
 		rows.Close()
 	}
 	r.Tables = len(has)
-	// 两个程序的标志表：Agent 有会话表，知识库平台有知识库文档表、没有会话表。
-	agentDB := has["conversations"]
-	kbDB := has["kb_documents"] && !has["conversations"]
+	// 知识库平台的库有知识库文档表、没有会话表：不能给 Agent 用。
 	switch {
 	case len(has) == 0:
 		r.Contents = ContentsEmpty
-	case s.NeedVector && agentDB:
-		r.Contents = ContentsOther
-		r.fail("这个库是 SimpleOps Agent 的库。知识库平台要用自己的库：库名不填（自动用 %s），或者填另一个库名。", s.Database)
-	case !s.NeedVector && kbDB:
+	case has["kb_documents"] && !has["conversations"]:
 		r.Contents = ContentsOther
 		r.fail("这个库是 SimpleOps Knowledge（知识库平台）的库。Agent 要用自己的库：库名不填（自动用 %s），或者填另一个库名。", s.Database)
 	case has["schema_migrations"]:

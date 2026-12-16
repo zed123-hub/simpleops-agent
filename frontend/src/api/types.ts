@@ -348,7 +348,6 @@ export interface KBDocument {
 
 export type KBImageStatus = 'none' | 'pending' | 'running' | 'done' | 'failed' | ''
 
-
 /** 文档当前版本的片段在使用中的向量模型里算了多少向量 */
 export interface KBVectorCoverage {
   provider: string
@@ -362,13 +361,6 @@ export interface SensitiveCount {
   kind: string
   count: number
   masked: boolean
-}
-
-/** 检测到的一处敏感信息（preview 是打码后的那一行） */
-export interface SensitiveFinding {
-  line: number
-  kind: string
-  preview: string
 }
 
 /** 文档的一个版本 */
@@ -502,194 +494,6 @@ export interface KBGitDocInfo {
   synced_at: string
 }
 
-/** 同步时间：每天 / 每周几的 HH:MM（环境时区），或只手动 */
-export interface KBGitSchedule {
-  every: 'day' | 'week' | 'manual'
-  time?: string
-  weekdays?: number[]
-}
-
-/** Git 来源：知识库的一个文件夹绑定仓库的一个目录 */
-export interface KBGitSource {
-  id: number
-  project_id: string
-  environment: string
-  folder_id: number
-  folder_name?: string
-  name: string
-  repo_url: string
-  branch: string
-  path: string
-  /** 生成“在 Git 中打开”链接用：空是按地址猜、github、gitlab、gitea、none（不生成） */
-  platform: string
-  include_code: boolean
-  username: string
-  credential_ref: string
-  schedule: KBGitSchedule
-  /** failure 只在失败时（默认）/ always 每次 / none 不通知 */
-  notify_mode: string
-  notify_environment: string
-  enabled: boolean
-  next_run_at: string | null
-  last_commit: string
-  last_synced_at: string | null
-  /** done / partial / failed，空是还没同步过 */
-  last_status: string
-  last_error: string
-  documents: number
-  /** 正在排队或同步的那一次 */
-  running?: KBGitRun | null
-  created_by: string
-  updated_at: string
-}
-
-/** 绑定、修改来源时填的内容 */
-export interface KBGitInput {
-  name: string
-  folder_id?: number | null
-  new_folder?: string
-  repo_url: string
-  branch: string
-  path: string
-  platform: string
-  include_code: boolean
-  username: string
-  credential_ref: string
-  schedule: KBGitSchedule
-  notify_mode: string
-  notify_environment: string
-  enabled?: boolean
-}
-
-export interface KBGitItem {
-  path: string
-  /** created / updated / deleted / skipped / failed */
-  action: string
-  document_id?: number
-  reason?: string
-}
-
-/** 一次同步 */
-export interface KBGitRun {
-  id: number
-  source_id: number
-  /** schedule 定时 / catchup 补跑 / manual 手动 */
-  trigger: string
-  triggered_by: string
-  /** queued / running / done / partial / failed */
-  status: string
-  commit_sha: string
-  created_count: number
-  updated_count: number
-  deleted_count: number
-  unchanged_count: number
-  skipped_count: number
-  failed_count: number
-  ignored_count: number
-  items?: KBGitItem[] | null
-  error: string
-  notify_result: string
-  created_at: string
-  started_at: string | null
-  finished_at: string | null
-}
-
-/** “测试连接”的结果 */
-export interface KBGitTestResult {
-  commit: string
-  files: number
-  ignored: number
-  too_large: number
-  samples: string[]
-  link?: string
-}
-
-/** 保存的结果：内容没变时 unchanged 为 true、version 为空 */
-export interface KBSaveResult {
-  document: KBDocument
-  version?: KBVersion
-  unchanged: boolean
-  sensitive: SensitiveCount[] | null
-}
-
-/** 发现敏感信息时怎么处理：''（先问）/ mask 打码 / keep 原样保存 */
-export type SensitiveMode = '' | 'mask' | 'keep'
-
-/** 上传的一个文件的结果 */
-export interface KBUploadItem {
-  name: string
-  action: 'created' | 'updated' | 'unchanged' | 'skipped' | 'failed'
-  document_id?: number
-  version_no?: number
-  /** 认出的文件类型（docx、pdf、code……） */
-  kind?: string
-  sensitive?: SensitiveCount[]
-  /** 解析时的提示（例如只导入了前 N 行） */
-  warnings?: string[]
-  /** 要在后台交给图片理解模型识别的图片张数（识别完自动保存成新版本） */
-  images_pending?: number
-  reason?: string
-}
-
-/** 按原件重新解析的结果 */
-export interface KBReparseResult {
-  /** 要在后台识别的图片张数（识别完自动保存成新版本） */
-  images_pending: number
-  /** 已经直接保存了新版本（没有要识别的图片时） */
-  saved: boolean
-  /** 解析出来和现在的正文一样 */
-  unchanged: boolean
-}
-
-export interface KBUploadResult {
-  items: KBUploadItem[]
-  counts: Record<string, number>
-}
-
-/** 回收站里的一篇文档 */
-export interface KBTrashItem extends KBDocument {
-  folder_path: string[]
-  purge_at: string
-}
-
-/** 检索方式：'' 自动、keyword 只用关键词、vector 只用向量、hybrid 混合、hybrid_rerank 混合 + 重排 */
-export type KBSearchMode = '' | 'keyword' | 'vector' | 'hybrid' | 'hybrid_rerank'
-
-/** 检索到的一段 */
-export interface KBHit {
-  chunk_id: number
-  document_id: number
-  version_id: number
-  version_no: number
-  seq: number
-  title: string
-  heading: string
-  content: string
-  start_line: number
-  end_line: number
-  score: number
-  matched_by: string[] | null
-  owner: string
-  last_verified_at: string | null
-  outdated: boolean
-  /** 原件里的位置、正文格式、代码语言、原件类型 */
-  locator?: string
-  format?: string
-  language?: string
-  file_kind?: string
-  /** 原件的文件名（带扩展名）和文档在知识库里的路径 */
-  file_name?: string
-  path?: string
-  /** 所在的库：环境 ID，空表示通用库 */
-  environment?: string
-}
-
-export interface KBSearchResult {
-  hits: KBHit[] | null
-  mode: KBSearchMode
-  notes: string[] | null
-}
-
 /** 被答复引用过的文档现在的状态 */
 export interface KBCitationState {
   document_id: number
@@ -809,54 +613,6 @@ export interface KBVisionTestResult {
   tokens: number
 }
 
-/** 向量模型的配置（api_key 留空表示沿用已保存的） */
-export interface KBEmbeddingInput {
-  provider: string
-  base_url: string
-  model: string
-  dims: number
-  batch_size: number
-  api_key: string
-}
-
-/** 评估题：一个问题，以及应该检索到的文档 */
-export interface KBEvalCase {
-  id: number
-  project_id: string
-  environment: string
-  question: string
-  expected_doc_ids: number[]
-  note: string
-  created_by: string
-  created_at: string
-  updated_at: string
-}
-
-export interface KBEvalModeSummary {
-  mode: KBSearchMode
-  label: string
-  available: boolean
-  note: string
-  hit_rate: number
-  mrr: number
-}
-
-export interface KBEvalCaseResult {
-  case_id: number
-  question: string
-  expected_doc_ids: number[]
-  /** 每种方式下第一个正确文档的名次，0 表示前几名里没有 */
-  ranks: Record<string, number>
-  found: Record<string, string[]>
-}
-
-export interface KBEvalReport {
-  ran_at: string
-  top_k: number
-  modes: KBEvalModeSummary[]
-  cases: KBEvalCaseResult[]
-}
-
 // —— 登录、账号、操作日志、数据库 ——
 
 /** 角色：viewer 只读、operator 运维、admin 管理员 */
@@ -937,8 +693,6 @@ export interface DatabaseInfo {
     user: string
     schema: string
     can_create: boolean
-    vector_version: string
-    vector_on_disk: string
     problems: DatabaseProblem[] | null
   }
   latency_ms: number
@@ -1026,7 +780,6 @@ export interface DatabaseProbe {
   connected: boolean
   ok: boolean
   server: string
-  vector_version: string
   latency_ms: number
   problems: DatabaseProblem[]
   schema: { current: number; latest: number; pending: number }
@@ -1135,11 +888,6 @@ export interface NotifyPlan {
 export interface NotifyRulesResponse {
   rules: NotifyRule[]
   plan: NotifyPlan
-}
-
-export interface Info {
-  model: string
-  inventory_writable: boolean
 }
 
 // —— 模型设置 ——
@@ -2075,34 +1823,4 @@ export interface ChatVisionView {
   has_key: boolean
   updated_by?: string
   providers: KBVisionPreset[]
-}
-
-// ---- 知识库平台 ----
-
-export interface KBPlatformInfo {
-  product: string
-  version: string
-  public_url: string
-  principal: { name: string; role: string }
-  inventory_writable?: boolean
-}
-
-export interface KBProject {
-  id: string
-  name: string
-  description?: string
-  environments: { id: string; name: string; color?: string; timezone: string }[]
-}
-
-export interface APIToken {
-  id: number
-  name: string
-  role: 'viewer' | 'operator'
-  /** 只允许这些项目；空 = 所有项目 */
-  projects?: string[]
-  token_hint: string
-  created_by: string
-  created_at: string
-  last_used_at: string | null
-  revoked_at: string | null
 }

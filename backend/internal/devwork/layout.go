@@ -16,7 +16,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 )
 
 // 本文件是“开发资料按类别管理”（docs/design/27 第 2 节）。开发资料分两层：
@@ -190,7 +190,7 @@ func (s *Service) SaveLayout(ctx context.Context, projectID string, in LayoutInp
 			libs = append(libs, e.ID)
 		}
 		for _, env := range libs {
-			s.renameFolders(ctx, rag.Library{ProjectID: projectID, Environment: env}, old, next, res)
+			s.renameFolders(ctx, kbapi.Library{ProjectID: projectID, Environment: env}, old, next, res)
 		}
 	}
 	return res, nil
@@ -274,19 +274,19 @@ func checkFolderName(name, label string) error {
 }
 
 // renameFolders 让一个库里已有的开发资料文件夹跟上新的名字。
-func (s *Service) renameFolders(ctx context.Context, lib rag.Library, old, next *Layout, res *LayoutResult) {
+func (s *Service) renameFolders(ctx context.Context, lib kbapi.Library, old, next *Layout, res *LayoutResult) {
 	folders, err := s.knowledge.ListFolders(ctx, lib)
 	if err != nil {
-		res.Warnings = append(res.Warnings, fmt.Sprintf("%s：读文件夹失败：%v", rag.LibraryLabel(lib.Environment), err))
+		res.Warnings = append(res.Warnings, fmt.Sprintf("%s：读文件夹失败：%v", kbapi.LibraryLabel(lib.Environment), err))
 		return
 	}
 	root := findFolder(folders, nil, old.Root)
 	if root == nil {
 		return // 这个库里还没有开发资料
 	}
-	label := rag.LibraryLabel(lib.Environment)
+	label := kbapi.LibraryLabel(lib.Environment)
 	// name 是新名字；from、to 是显示用的路径
-	rename := func(f *rag.Folder, name, from, to string) {
+	rename := func(f *kbapi.Folder, name, from, to string) {
 		if _, err := s.knowledge.RenameFolder(ctx, f.ID, name); err != nil {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("%s：文件夹「%s」没能改名成「%s」：%v", label, from, to, err))
 			return
@@ -308,7 +308,7 @@ func (s *Service) renameFolders(ctx context.Context, lib rag.Library, old, next 
 }
 
 // findFolder 在 parentID 下（为空是库的根目录）按名字找文件夹。
-func findFolder(folders []rag.Folder, parentID *uint, name string) *rag.Folder {
+func findFolder(folders []kbapi.Folder, parentID *uint, name string) *kbapi.Folder {
 	for i := range folders {
 		f := &folders[i]
 		if f.Name != name {
@@ -367,7 +367,7 @@ func (s *Service) ListDevDocs(ctx context.Context, scope inventory.Scope) (*DevD
 	if s.knowledge == nil {
 		return out, nil
 	}
-	lib := rag.Library{ProjectID: scope.ProjectID, Environment: out.Environment}
+	lib := kbapi.Library{ProjectID: scope.ProjectID, Environment: out.Environment}
 	folders, err := s.knowledge.ListFolders(ctx, lib)
 	if err != nil {
 		return nil, err
@@ -378,7 +378,7 @@ func (s *Service) ListDevDocs(ctx context.Context, scope inventory.Scope) (*DevD
 	}
 	out.RootFolderID = &root.ID
 	list := func(folderID uint, dir string, kind string) ([]DevDoc, error) {
-		docs, err := s.knowledge.ListDocuments(ctx, rag.ListFilter{Library: lib, InFolder: true, FolderID: &folderID})
+		docs, err := s.knowledge.ListDocuments(ctx, kbapi.ListFilter{Library: lib, InFolder: true, FolderID: &folderID})
 		if err != nil {
 			return nil, err
 		}
@@ -559,7 +559,7 @@ func (s *Service) checkTargets(ctx context.Context, w *Work, layout *Layout, inp
 			}
 			if doc.Environment != lib {
 				return nil, fmt.Errorf("%w：文档「%s」在%s里，这个项目的开发资料放在%s里", ErrInvalid, doc.Title,
-					rag.LibraryLabel(doc.Environment), rag.LibraryLabel(lib))
+					kbapi.LibraryLabel(doc.Environment), kbapi.LibraryLabel(lib))
 			}
 			si.TargetName = doc.Title
 			key = fmt.Sprintf("doc:%d", *si.TargetDocID)

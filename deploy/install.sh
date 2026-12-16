@@ -210,7 +210,8 @@ cat <<TIP
   - 服务器：Agent 生成钥匙、只显示公钥，管理员在那台机器上用 root 运行页面给出的命令建只读账号
     （就是 $SHARE_DIR/deploy/add-readonly-account.sh），然后点“测试连接”；
   - Prometheus、日志、Grafana / CloudWatch 等的 MCP 接入：在“资源管理”里登记，账号由项目管理者建好只读的交给 Agent。
-  - 知识库（可选）：装自家的知识库平台 SimpleOps Knowledge（另一个安装包，自己的网页和数据库），
+  - 知识库（可选）：装自家的知识库平台 SimpleOps Knowledge（另一个安装包，自己的网页和数据库，
+    在 https://github.com/zed123-hub/simpleops-knowledge/releases 下载），
     在它的网页上发一个“运维”角色的接口令牌，再在 Agent“设定 › 知识库”填它的地址和令牌；
     或在“资源管理”里把已有的知识库（RAGFlow、Dify 等）登记成 MCP、勾“这是知识库”。
   网页上修改登记立即生效。配置在 $CONFIG，改完重启：systemctl restart simpleops-agent

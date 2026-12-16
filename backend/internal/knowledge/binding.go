@@ -43,15 +43,6 @@ func findProject(list []KBProject, id string) *KBProject {
 	return nil
 }
 
-func (p *KBProject) hasEnvironment(id string) bool {
-	for _, e := range p.Environments {
-		if e.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // Target 换算 Agent 的项目环境 → 知识库平台的项目和环境库。连不上知识库平台时按同 ID 算（检索时平台会报具体原因）。
 func (p *Platform) Target(ctx context.Context, scope inventory.Scope) Target {
 	v, _, _, err := p.read(ctx)
@@ -93,11 +84,11 @@ func resolveTarget(v saved, projects []KBProject, known bool, scope inventory.Sc
 		t.Chosen = true
 	case ok && chosen != "":
 		t.Library, t.Chosen = chosen, true
-		if known && project != nil && !project.hasEnvironment(chosen) {
+		if known && project != nil && !project.HasEnvironment(chosen) {
 			t.Problem = fmt.Sprintf("选的环境库 %q 在知识库平台上已经没有了，现在只查通用库", chosen)
 			t.Library = ""
 		}
-	case !known || (project != nil && project.hasEnvironment(scope.Environment)):
+	case !known || (project != nil && project.HasEnvironment(scope.Environment)):
 		t.Library = scope.Environment
 	}
 	return t
@@ -123,7 +114,7 @@ func (p *Platform) SetLibrary(ctx context.Context, environment, library, by stri
 		}
 		target := resolveTarget(v, info.Projects, true, inventory.Scope{})
 		project := findProject(info.Projects, target.Project)
-		if project == nil || !project.hasEnvironment(library) {
+		if project == nil || !project.HasEnvironment(library) {
 			return fmt.Errorf("%w：知识库项目 %q 里没有环境库 %q", ErrInvalid, target.Project, library)
 		}
 	}
