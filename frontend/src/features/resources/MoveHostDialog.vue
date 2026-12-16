@@ -112,7 +112,7 @@ async function save() {
       <label class="field">
         <span>{{ t('搬到') }}</span>
         <select v-model="target">
-          <option value="" disabled>{{ targets.length ? t('选择环境…') : t('还没有别的环境：先在“环境与项目”里新增一个') }}</option>
+          <option value="" disabled>{{ targets.length ? t('选择环境…') : t('还没有别的环境：先在“项目和环境”里新增一个') }}</option>
           <option v-for="s in targets" :key="`${s.project_id}/${s.environment}`" :value="`${s.project_id}/${s.environment}`">{{ s.project_name }} / {{ s.environment_name }}</option>
         </select>
       </label>

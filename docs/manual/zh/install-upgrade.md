@@ -1,6 +1,71 @@
 # 安装、升级与备份
 
-SimpleOps 只安装它自己：一个后端服务（网页编在程序里）和它的数据库，不安装任何中间件。
+**先说清楚一件事：SimpleOps 的程序和数据库是分开的，和一般的应用程序一样。**
+
+- SimpleOps Agent 和知识库平台 SimpleOps Knowledge 各是一个程序，各用一个 PostgreSQL 库（Agent 用 `simpleops`，知识库平台用 `simpleops_knowledge`）。
+- 安装时只装程序，**不装数据库，也不问数据库**。程序装好就能启动；第一次打开网页，用默认管理员登录，第一页就是“连接数据库”：填数据库服务的地址、专属账号和密码，测试，保存，程序自己建库、建表。
+- 数据库放在哪是你们定的：生产环境推荐数据库单独一台（或用你们已有的 PostgreSQL 集群）；Agent 和知识库平台也可以各放一台。两个程序填同一个数据库服务的地址，就是同一个 PostgreSQL 里两个库，互不影响。
+- 单机试用也一样：先在这台机器上装一个 PostgreSQL（下面“准备数据库”有可以直接复制的命令），再装程序。
+- 数据库的备份、高可用由数据库那边负责，SimpleOps 不替你们管。
+
+SimpleOps 不安装任何中间件（Grafana、Prometheus……），它们属于被管理的项目，按地址和只读账号接入。
+
+## 准备数据库
+
+要求：PostgreSQL 15 以上，字符集 UTF8。知识库平台还要 pgvector 扩展（0.6.0 以上，建议 0.8.2 以上）；Agent 不需要 pgvector。
+
+### 已经有 PostgreSQL
+
+请数据库管理员给每个程序建一个专属账号。最省事的做法是连库一起建好，程序就不需要建库权限：
+
+```sql
+-- Agent
+CREATE ROLE simpleops LOGIN PASSWORD '换成你们自己的密码';
+CREATE DATABASE simpleops OWNER simpleops ENCODING 'UTF8' TEMPLATE template0;
+
+-- 知识库平台（不装知识库平台就不用建）
+CREATE ROLE simpleops_kb LOGIN PASSWORD '换成另一个密码';
+CREATE DATABASE simpleops_knowledge OWNER simpleops_kb ENCODING 'UTF8' TEMPLATE template0;
+\c simpleops_knowledge
+CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector 要超级用户启用一次
+```
+
+也可以只建账号、给它建库权限（`CREATE ROLE simpleops LOGIN CREATEDB PASSWORD '…';`），库由程序在“测试连接”时自己建。知识库平台用这种方式时，库建好后还是要超级用户在库里执行一次 `CREATE EXTENSION vector;`，测试结果里会提示。
+
+数据库在别的机器上时，记得在数据库那边放行程序所在机器：`postgresql.conf` 的 `listen_addresses`、`pg_hba.conf` 加一行 `host  <库名>  <账号>  <程序机器的 IP>/32  scram-sha-256`，改完 `reload`。
+
+### 单机试用：自己装一个
+
+任选一种。装好后照上面建账号（在本机用 `sudo -u postgres psql` 进去执行），程序里填主机 `127.0.0.1`、端口 `5432`。
+
+- RHEL、Rocky、AlmaLinux 9（PostgreSQL 官方仓库）：
+
+  ```bash
+  sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
+  sudo dnf -qy module disable postgresql
+  sudo dnf install -y postgresql17-server pgvector_17
+  sudo /usr/pgsql-17/bin/postgresql-17-setup initdb
+  sudo systemctl enable --now postgresql-17
+  ```
+
+- Debian、Ubuntu（PostgreSQL 官方仓库）：
+
+  ```bash
+  sudo apt install -y postgresql-common
+  sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+  sudo apt install -y postgresql-17 postgresql-17-pgvector
+  ```
+
+- 有 Docker 或 Podman：
+
+  ```bash
+  sudo docker run -d --name postgres --restart unless-stopped \
+    -e POSTGRES_PASSWORD='换成超级用户的密码' -p 127.0.0.1:5432:5432 \
+    -v /var/lib/postgres-data:/var/lib/postgresql pgvector/pgvector:0.8.7-pg18
+  sudo docker exec -it postgres psql -U postgres     # 进去建账号
+  ```
+
+不装知识库平台时，前两种去掉 `pgvector` 那个包也行。测试连接时如果报 `ident` 或 `peer` 认证失败，把 `pg_hba.conf` 里 `127.0.0.1/32` 那一行的认证方式改成 `scram-sha-256`，再 `sudo systemctl reload postgresql-17`（Debian/Ubuntu 是 `postgresql`）。
 
 ## 安装
 
@@ -11,50 +76,62 @@ SimpleOps 只安装它自己：一个后端服务（网页编在程序里）和�
 | RHEL、Rocky、AlmaLinux、openEuler 等 | `simpleops-agent-linux-amd64.rpm` | `sudo dnf install ./simpleops-agent-linux-amd64.rpm`，再运行 `sudo simpleops-agent-setup` |
 | Debian、Ubuntu | `simpleops-agent-linux-amd64.deb` | `sudo apt install ./simpleops-agent-linux-amd64.deb`，再运行 `sudo simpleops-agent-setup` |
 | 其他带 systemd 的 Linux | `simpleops-agent-linux-amd64.tar.gz` | 解压后在解压出的目录里运行 `sudo bash deploy/install.sh` |
-| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` | `docker compose up -d`，文件开头写了可以改的几项 |
+| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` | `docker compose up -d`（它把 Agent 和一个 PostgreSQL 容器一起起好），文件开头写了可以改的几项 |
 
-rpm 和 deb 只负责放文件，装包时不能提问，所以装完要再运行一次 `simpleops-agent-setup` 完成设置；tar 包的 `install.sh` 做的是同一件事。设置过程：
+rpm 和 deb 只负责放文件，所以装完要再运行一次 `simpleops-agent-setup` 完成设置；tar 包的 `install.sh` 做的是同一件事。设置过程不提任何问题：
 
 1. 建运行服务的系统账号 `simpleops-agent`（已有就跳过）。
-2. 按提示选择数据库：
-   - **内置**：在本机用容器跑一个 PostgreSQL（只听 127.0.0.1:15432），每天 03:30 自动备份、保留 7 份。适合单机和演示。
-   - **外部**：填你们已有的 PostgreSQL 连接串，高可用和备份由你们负责。要求 PostgreSQL 15 以上并装好 pgvector 扩展。安装脚本会先连一次这个库做体检（和 `simpleops-check db` 一样）：连不上、版本太低、字符集不是 UTF8、pgvector 既没装也启用不了等必须改的问题，脚本会列出原因并停下，不会显示“完成”；改好后再运行一次 `install.sh` 就行。只是建议改的问题（例如 pgvector 版本偏旧）会列出来，安装照常继续。
-3. 写好配置、启动服务。服务名是 `simpleops-agent`，默认端口 18800。最后打印网页地址（按本机的 IP 和端口），用浏览器打开，用根账号 `SimpleOps` 登录，第一次登录会自动打开上手引导（见[快速上手](quickstart.md)）。
-4. **正式使用前先改根账号密码**：登录后点左下角头像 › 修改密码。设置结束时也会提醒这一句。根账号还在用初始密码时，网页上不能更换数据库地址。
+2. 写好配置、生成安装令牌（只给服务器上的脚本用）。
+3. 装好 systemd 服务并启动。服务名是 `simpleops-agent`，默认端口 18800。没接数据库、没有大模型的 API Key 都照常启动。最后打印网页地址。
 
-安装时不需要准备大模型的 API Key：没有 Key 服务也照常启动，Key 在上手引导第 1 步里填。新装的资源登记只有一个空的“默认项目 / 默认环境”（时区取这台机器的时区），Agent 所在的这台机器在引导第 2 步登记。
+然后用浏览器打开这个地址：
 
-开着 firewalld 或 ufw 时，安装脚本会打印放行端口的命令，但不会自己改防火墙，需要的话自己运行。
+1. **连接数据库**：用默认管理员登录（用户名 `SimpleOps`，密码 `SimpleOps`），填数据库的主机、端口、账号、密码（库名不填就用 `simpleops`），点“测试连接”。测试会说清楚连不连得上、版本够不够、库在不在（不在就用这个账号建）、库里有什么；有必须处理的问题时保存按钮是灰的。通过后点“保存并启动”，程序原地重启、建表，几秒后回到登录页。
+2. **首次使用引导**：再用 `SimpleOps` / `SimpleOps` 登录，自动打开上手引导（接模型、登记这台机器、问第一个问题，见[快速上手](quickstart.md)）。
+3. **正式使用前先改默认管理员的密码**：登录后点左下角头像 › 修改密码。注意：还没接数据库时，知道默认密码的人都能打开“连接数据库”这一页，所以装好后尽快接好数据库、改密码。
+
+数据库地址用数据目录里的 `secret.key` 加密后存在 `/var/lib/simpleops-agent/database.json`。以后要换地址，在“设定 › 数据库”里换（见下面“更换数据库地址”）。
+
+**自动化部署**（Ansible 等）想跳过网页上接数据库那一步：把连接串交给安装命令，它会写进 `/etc/simpleops-agent/credentials/db_url`（只有 root 能改），服务启动时直接用它：
+
+```bash
+sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleops?sslmode=require' simpleops-agent-setup
+```
+
+新装的资源登记只有一个空的“默认项目 / 默认环境”（时区取这台机器的时区），Agent 所在的这台机器在引导第 2 步登记。开着 firewalld 或 ufw 时，安装脚本会打印放行端口的命令，但不会自己改防火墙。
 
 | 内容 | 位置 |
 | --- | --- |
 | 程序 | `/usr/bin/simpleops-server`、`/usr/bin/simpleops-check`、`/usr/bin/simpleops-agent-setup` |
 | 脚本、配置模板、这份手册的副本 | `/usr/share/simpleops-agent/` |
 | 服务配置、安装令牌、脚本交来的凭据 | `/etc/simpleops-agent/`（`config.yaml`、`simpleops.env`、`credentials/`） |
-| 数据（资源登记、网页交来的凭据、加密密钥） | `/var/lib/simpleops-agent/` |
-| 内置数据库的备份 | `/var/lib/simpleops-agent/backups/` |
+| 数据（资源登记、网页交来的凭据、加密密钥、数据库地址） | `/var/lib/simpleops-agent/` |
 
 服务用专门的系统账号 `simpleops-agent` 运行，不用 root。
 
+### 装知识库平台（可选）
+
+不装它 Agent 也能完整使用；也可以接你们已有的知识库（在“资源管理”里登记成 MCP、勾“这是知识库”）。知识库平台是另一个安装包，自己的网页、账号和数据库，可以和 Agent 装在同一台机器，也可以分开：
+
+| 系统 | 安装包 | 怎么装 |
+| --- | --- | --- |
+| RHEL 系 | `simpleops-knowledge-linux-amd64.rpm` | `sudo dnf install ./simpleops-knowledge-linux-amd64.rpm`，再运行 `sudo simpleops-knowledge-setup` |
+| Debian、Ubuntu | `simpleops-knowledge-linux-amd64.deb` | `sudo apt install ./…deb`，再运行 `sudo simpleops-knowledge-setup` |
+| 其他 | `simpleops-knowledge-linux-amd64.tar.gz` | 解压后运行 `sudo bash deploy/install.sh` |
+
+知识库平台暂时没有容器镜像；Agent 用容器方式跑时，知识库平台照样用上面的安装包装在宿主机或别的机器上。
+
+服务名 `simpleops-knowledge`，默认端口 18900。和 Agent 一样，打开网页先“连接数据库”（库名不填就用 `simpleops_knowledge`，要 pgvector），再用 `SimpleOps` / `SimpleOps` 登录。知识库平台的账号和 Agent 的账号是分开的。自动化部署用 `SIMPLEOPS_KNOWLEDGE_DB_URL` 传地址。
+
+接到 Agent：在知识库平台“设定 › 接口令牌”发一个“运维”角色的令牌，再到 Agent“设定 › 知识库”填知识库平台的地址和这个令牌，测试通过后选对应平台上的哪个项目。（第一次安装时就接了数据库、Agent 也装在同一台机器上时，`simpleops-knowledge-setup` 会自动接好；升级时不动 Agent 的设置。）
+
 ## 网络受限时安装
 
-国内网络、或者装在不能上外网的内网时，安装过程里要联网的只有两处：下载安装包（GitHub），和内置数据库第一次启动时拉 PostgreSQL 镜像（Docker Hub）。程序本身启动、升级都不联网。
+国内网络、或者装在不能上外网的内网时，安装过程里要联网的只有下载安装包（GitHub）。程序本身启动、升级都不联网，数据库也是你们自己准备的。
 
 **安装包下载慢或下不了**：在能访问 GitHub 的电脑上从 Releases 页面下载，拷到服务器上再装，例如 `sudo dnf install ./simpleops-agent-linux-amd64.rpm`。每个版本都附了 `checksums.txt`，拷过去后可以用 `sha256sum -c checksums.txt --ignore-missing` 核对。
 
-**拉不到数据库镜像**（安装时报“下载镜像失败”）：任选一种，然后重新运行 `sudo simpleops-agent-setup`。
-
-- 用 Releases 里的离线镜像包：下载和机器架构对应的 `simpleops-postgres-image-linux-amd64.tar.gz`（ARM 是 `arm64`；它就是 `pgvector/pgvector:0.8.7-pg18` 镜像的原样导出），拷到服务器上导入：
-
-  ```bash
-  sudo docker load -i simpleops-postgres-image-linux-amd64.tar.gz    # 用 Podman 就是 sudo podman load -i …
-  ```
-
-  导入后安装脚本发现本机已有镜像，就不再下载。离线包的校验值在同一个 Release 的 `offline-images.sha256` 里。
-- 给 Docker 配镜像加速：在 `/etc/docker/daemon.json` 的 `registry-mirrors` 里写你们公司或云厂商提供的加速地址，重启 Docker。
-- 用公司自己的镜像仓库：把 `pgvector/pgvector:0.8.7-pg18` 推到你们的仓库（例如 Harbor），安装时指定地址：`sudo SIMPLEOPS_PG_IMAGE=registry.example.com/library/pgvector:0.8.7-pg18 simpleops-agent-setup`。只在第一次安装时生效。
-
-**容器方式**：同一个 Release 里还有 `simpleops-agent-image-linux-amd64.tar.gz`（Agent 自己的镜像），和数据库离线包一起 `docker load` 之后，再 `docker compose up -d`。
+**容器方式拉不到镜像**：Releases 里有 `simpleops-agent-image-linux-amd64.tar.gz`（Agent 的镜像）和 `simpleops-postgres-image-linux-amd64.tar.gz`（`docker-compose.yml` 用的 `pgvector/pgvector:0.8.7-pg18` 镜像的原样导出），拷到服务器上 `sudo docker load -i …`（Podman 是 `podman load -i`）导入后再 `docker compose up -d`。校验值在同一个 Release 的 `offline-images.sha256` 里。也可以在 `/etc/docker/daemon.json` 的 `registry-mirrors` 里配镜像加速。
 
 **装好以后**：
 
@@ -131,25 +208,32 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 - tar 包：解压新版本，再运行一次 `sudo bash deploy/install.sh`。
 - 容器：`docker compose pull && docker compose up -d`。
 
-升级会保留 `config.yaml`、资源登记、凭据和数据库，数据库表结构的变化在服务启动时自动执行。
+升级会保留 `config.yaml`、资源登记、凭据、数据库地址和库里的数据，数据库表结构的变化在服务启动时自动执行。知识库平台的升级方法一样（`simpleops-knowledge-setup`）。
 
-升级前建议先备份数据库（内置数据库：`bash /usr/share/simpleops-agent/deploy/backup-db.sh pre-upgrade`）。有的版本改了数据库表结构，旧程序会拒绝在新表结构上启动，这时回退要同时恢复旧程序和升级前的备份。
+升级前建议先备份数据库（见下一节）。有的版本改了数据库表结构，旧程序会拒绝在新表结构上启动，这时回退要同时恢复旧程序和升级前的备份。
 
 ## 备份和恢复
 
-- 内置数据库每天自动备份；“设定 › 数据库”能看到最近的备份。
-- 恢复用 `bash /usr/share/simpleops-agent/deploy/restore-db.sh <备份文件>`，会停服务、恢复、再启动。页面上不提供恢复按钮。
-- 外部数据库由你们自己的备份方案负责。
+数据库是你们的，备份按你们数据库的方案做；SimpleOps 不在本机另做备份。没有现成方案时，最简单的是每天 `pg_dump` 一次：
+
+```bash
+pg_dump -Fc -d 'postgres://simpleops:密码@db01:5432/simpleops' -f simpleops-$(date +%Y%m%d).dump
+pg_dump -Fc -d 'postgres://simpleops_kb:密码@db01:5432/simpleops_knowledge' -f simpleops_knowledge-$(date +%Y%m%d).dump
+```
+
+恢复：先停服务（`systemctl stop simpleops-agent`），用 `pg_restore --clean --if-exists --no-owner -d '<连接串>' <备份文件>` 恢复，再启动。
+
+除了数据库，还要备份数据目录里的 `secret.key`（`/var/lib/simpleops-agent/secret.key`，知识库平台是 `/var/lib/simpleops-knowledge/secret.key`）：库里的模型 API Key、通知渠道密钥、数据库地址都是用它加密的，丢了只能在网页上重新填。
 
 ## 更换数据库地址
 
-数据库换了机器、换成集群给的 VIP，或者从内置数据库换到你们自己的 PostgreSQL 时，不用重装，在网页上换地址就行。知识库和其他数据（账号、对话、故障、模型设置等）在同一个库里，所以是**整库一起换**，知识库跟着换。
+数据库换了机器、换成集群给的 VIP 时，不用重装，在 Agent 网页上换地址就行。账号、对话、故障、模型设置等都在同一个库里，**整库一起换**。（知识库平台用自己的库，不受影响；它在自己的网页上用同样的方法换，见[知识库](knowledge.md)的“更换知识库平台的数据库”。）
 
 **谁能换**：只有根账号 `SimpleOps`，而且要先改掉初始密码。管理员能看到现在用的是哪个库，但看不到更换按钮。
 
-**在哪换**：“知识库 › 设置 › 存储位置”或“设定 › 数据库”，点“更换数据库地址”：
+**在哪换**：“设定 › 数据库”，点“更换数据库地址”：
 
-1. **填新地址**：主机（IP、域名或集群的 VIP）、端口、库名、账号、密码，也可以切到“连接串”整条粘贴。点“测试”：按启动时的标准体检一遍（能不能连上、版本、字符集、pgvector），并报告这个库里有什么——空库、SimpleOps 的数据（账号、知识库文档、对话、模型、故障各多少）、还是别的系统的表（和 SimpleOps 的表重名会列出来，不能换）。**测试只读，不会改新库。**
+1. **填新地址**：主机（IP、域名或集群的 VIP）、端口、库名、账号、密码，也可以切到“连接串”整条粘贴。库名不填就用 `simpleops`，库不存在时用这个账号建。点“测试”：按启动时的标准体检一遍（能不能连上、版本、字符集），并报告这个库里有什么——空库、SimpleOps 的数据（账号、对话、模型、故障各多少）、还是别的系统的表（和 SimpleOps 的表重名会列出来，不能换）。**测试不会改新库里的数据。**
 2. **确认**：页面列出换过去会怎样（例如空库会建一个新的根账号、所有人要重新登录），再输一次根账号密码，并手动输入新库的库名（不能粘贴），防止手滑。
 3. **重启**：服务先等正在回答的问题和正在跑的后台任务做完（最多 1 分钟，这期间新提问会提示稍后再试），然后自己重启，启动时先试新地址：
    - 成功：用新库里的账号重新登录。
@@ -160,10 +244,9 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 几件要知道的事：
 
 - **网页不复制数据**。要把现在的数据带过去，先按下面“把数据带到新库”导出、导入，再来换地址。
-- 新地址用数据目录里的 `secret.key` 加密后存在 `/var/lib/simpleops-agent/database.json`，优先于安装时写的地址；安装时的地址不改，随时能回去。
+- 新地址用数据目录里的 `secret.key` 加密后存在 `/var/lib/simpleops-agent/database.json`。安装时用 `SIMPLEOPS_DB_URL` 写过地址的，那个地址不改，随时能回去。
 - 换到另一套 SimpleOps 用过的库时，那个库里的模型 API Key、通知渠道密钥是用那一套的 `secret.key` 加密的，这边解不开，要重新填；测试时会提示有几个解不开。
 - 换到空库会新建根账号 `SimpleOps`（初始密码）。要在网页上“换回上一个”，得先把新库里根账号的初始密码改掉；或者在服务器上用下面的命令换回。
-- 内置数据库的每日备份只备份内置数据库：换到外部库之后，备份由你们的数据库管理员负责。
 
 **网页进不去时用命令行**（root 执行，和网页走同一套：测试 → 手输库名确认 → 重启 → 不成功自动换回；连接串在提示时输入，不显示）：
 
@@ -179,14 +262,8 @@ bash /usr/share/simpleops-agent/deploy/switch-db.sh install   # 回到安装时�
 
 最好在没人用的时候做：导出之后、换地址之前新写进去的数据不会带过去。
 
-1. **导出现在的库**：
-   - 内置数据库：`bash /usr/share/simpleops-agent/deploy/backup-db.sh before-switch`，文件在 `/var/lib/simpleops-agent/backups/simpleops-<时间>-before-switch.dump`。
-   - 外部数据库：`pg_dump -Fc -d '<现在的连接串>' -f simpleops.dump`。
-2. **准备新库**：由数据库管理员建好库（UTF8）和账号，并在新库里启用 pgvector（要有权限的账号执行一次）：
-
-   ```bash
-   psql '<新库连接串（管理员账号）>' -c 'CREATE EXTENSION IF NOT EXISTS vector'
-   ```
+1. **导出现在的库**：`pg_dump -Fc -d '<现在的连接串>' -f simpleops.dump`。
+2. **准备新库**：由数据库管理员建好库（UTF8）和账号（见上面“准备数据库”）。
 
 3. **导入**（`pg_restore` 用 16 及以上版本的客户端）：
 
@@ -194,8 +271,8 @@ bash /usr/share/simpleops-agent/deploy/switch-db.sh install   # 回到安装时�
    pg_restore --no-owner --no-privileges --no-comments --exit-on-error -d '<新库连接串>' <导出的文件>
    ```
 
-   `--no-owner --no-privileges` 让表归新库的账号所有；`--no-comments` 跳过扩展上的注释（普通账号改不了，不跳过会报 `must be owner of extension vector`，不影响数据）。
-4. 在网页上更换数据库地址：测试结果应显示“SimpleOps 的数据”，账号、知识库文档、对话的数量和原来对得上；同一台服务器上的数据目录没变，API Key 都能解开。
+   `--no-owner --no-privileges` 让表归新库的账号所有；`--no-comments` 跳过扩展上的注释（从旧版本带过来的库里可能有 vector 扩展，普通账号改不了它的注释，不跳过会报 `must be owner of extension vector`，不影响数据）。
+4. 在网页上更换数据库地址：测试结果应显示“SimpleOps 的数据”，账号、对话的数量和原来对得上；同一台服务器上的数据目录没变，API Key 都能解开。
 
 ## 部署后自检
 
@@ -204,7 +281,7 @@ sudo runuser -u simpleops-agent -- bash -c 'set -a; source /etc/simpleops-agent/
   exec /usr/bin/simpleops-check -config /etc/simpleops-agent/config.yaml -probe'
 ```
 
-`simpleops-check` 检查配置、凭据和每个登记资源的连通性；`simpleops-check db` 体检数据库。
+`simpleops-check` 检查配置、凭据和每个登记资源的连通性；`simpleops-check db` 体检数据库（还没接数据库时只提示，不算失败）。
 
 ## 官方文档的来源
 
@@ -218,7 +295,8 @@ product_docs:
 
 ## 卸载
 
-- rpm / deb：`sudo dnf remove simpleops-agent` 或 `sudo apt remove simpleops-agent`。会停掉服务、删掉程序；配置、凭据和数据留着，卸载结束时会列出它们在哪、怎么手动删。
-- tar 包：`sudo bash /usr/share/simpleops-agent/deploy/uninstall.sh`。加 `--purge` 会连数据和凭据一起删。
+- rpm / deb：`sudo dnf remove simpleops-agent` 或 `sudo apt remove simpleops-agent`。会停掉服务、删掉程序；配置、凭据和数据目录留着，卸载结束时会列出它们在哪、怎么手动删。
+- tar 包：`sudo bash /usr/share/simpleops-agent/deploy/uninstall.sh`。加 `--purge` 会连配置、凭据和本机的数据目录一起删。
+- 知识库平台一样：`simpleops-knowledge` 包，或 `/usr/share/simpleops-knowledge/deploy/uninstall.sh [--purge]`。
 
-卸载不会删除项目管理者为 SimpleOps 建的账号，那些账号请在你们那边删除或禁用。用的是外部数据库时，库里的数据由数据库管理员处理。
+卸载不会连到数据库删东西：库 `simpleops`、`simpleops_knowledge` 留着，不要了由数据库管理员删（`DROP DATABASE …;`）。卸载也不会删除项目管理者为 SimpleOps 建的账号，那些账号请在你们那边删除或禁用。

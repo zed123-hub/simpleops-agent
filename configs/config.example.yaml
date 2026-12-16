@@ -26,16 +26,16 @@ server:
   # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]
 
 database:
-  # 只支持 PostgreSQL 15 以上，并且要装 pgvector 扩展（0.6.0 以上，推荐 0.8.2 以上）。设计见 docs/design/12。
-  #   builtin：安装脚本在本机用容器跑的内置数据库（单机、演示）；
-  #   external：你们已有的 PostgreSQL（高可用和备份由你们负责）。
+  # PostgreSQL 15 以上（Agent 的库不需要 pgvector）。程序和数据库是分开的：备份和高可用由数据库管理员负责。
+  # 这里不写地址也能启动：程序以“接数据库”模式启动，默认管理员登录网页后填地址、测试、保存。
+  # 网页上接的地址加密存在 data_dir/database.json，优先于这里。
   mode: "external"
-  # 连接串的引用：env:变量名 或 file:文件路径。服务器上由 install.sh 写好，例如
+  # 连接串的引用：env:变量名 或 file:文件路径（自动化部署时用）。变量或文件不存在时同样进入“接数据库”模式。
   #   url_ref: "file:/etc/simpleops-agent/credentials/db_url"
   url_ref: "env:SIMPLEOPS_DATABASE_URL"    # 例如 postgres://simpleops:密码@127.0.0.1:5432/simpleops?sslmode=disable
-  # url: "postgres://postgres@127.0.0.1:15432/postgres?sslmode=disable"   # 本机开发也可以直接写（没有密码时）
+  # url: "postgres://postgres@127.0.0.1:15432/simpleops?sslmode=disable"   # 本机开发也可以直接写（没有密码时）
+  # 库不存在而账号有 CREATEDB 权限时，程序会自己建库。
   # max_open_conns: 10                 # 最多同时打开几个连接
-  # backup_dir: "/var/lib/simpleops-agent/backups"   # 内置数据库的备份目录（“设定 › 数据库”显示备份情况）
 
 inventory:
   # 资源登记文件路径（相对于启动时的工作目录）。

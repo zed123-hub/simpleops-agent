@@ -27,7 +27,7 @@ footer() {
   local repo="${GITHUB_REPOSITORY:-zed123-hub/simpleops-agent}"
   # 离线数据库镜像就是 setup-db.sh 默认镜像的原样导出（release.yml 的 offline 一步也从这里取）
   local pg_image
-  pg_image="$(sed -n 's/^DEFAULT_IMAGE="\(.*\)"$/\1/p' "$(dirname "$changelog")/deploy/setup-db.sh")"
+  pg_image="$(sed -n 's/^ *image: *\(pgvector\/[^ ]*\)$/\1/p' "$(dirname "$changelog")/deploy/docker/docker-compose.yml" | head -n1)"
   echo
   echo "---"
   echo
@@ -36,12 +36,14 @@ footer() {
     echo
     echo '```bash'
     echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-agent-linux-amd64.rpm"
+    echo "# 知识库平台（可选）"
+    echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-knowledge-linux-amd64.rpm"
     echo '```'
     echo
     echo "容器方式：在 docker-compose.yml 同一个目录的 \`.env\` 里写 \`SIMPLEOPS_VERSION=$tag\`。"
     echo
   fi
-  echo "**拉不到 Docker Hub 时**：下载 \`simpleops-postgres-image-linux-<架构>.tar.gz\`，\`docker load -i\`（或 \`podman load -i\`）导入后再运行 \`simpleops-agent-setup\`；容器方式再加上 \`simpleops-agent-image-linux-<架构>.tar.gz\`。见使用手册“安装、升级与备份 › 网络受限时安装”。"
+  echo "**用容器方式（docker-compose）又拉不到镜像时**：下载 \`simpleops-postgres-image-linux-<架构>.tar.gz\` 和 \`simpleops-agent-image-linux-<架构>.tar.gz\`，\`docker load -i\`（或 \`podman load -i\`）导入。见使用手册“安装、升级与备份 › 网络受限时安装”。rpm/deb/tar 安装不需要它们：程序装好后在网页上接你们自己的 PostgreSQL。"
   echo
   echo "数据库离线包是 Docker Hub 上 \`${pg_image}\` 镜像的原样导出，里面的 PostgreSQL、pgvector 和基础系统按各自的许可证分发。"
 }

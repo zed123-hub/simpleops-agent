@@ -215,6 +215,7 @@ export function inputFromTask(task: Task): TaskInput {
     max_iterations: task.max_iterations,
     max_tokens: task.max_tokens,
     timeout_minutes: task.timeout_minutes,
+    cross_env: !!task.cross_env,
     notify_mode: task.notify_mode,
     daily_limit: task.daily_limit,
   }

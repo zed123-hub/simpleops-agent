@@ -11,7 +11,7 @@ import type { Me } from '../../api/types'
 import logoUrl from '../../assets/brand/logo.png'
 import { t } from '../../shared/i18n'
 
-defineProps<{ notice?: string }>()
+defineProps<{ notice?: string; /** 产品名（知识库平台写 Knowledge），显示在 SimpleOps 后面 */ product?: string }>()
 const emit = defineEmits<{ loggedIn: [me: Me] }>()
 
 const username = ref(localStorage.getItem('simpleops-agent-last-user') ?? '')
@@ -52,7 +52,7 @@ onMounted(() => (username.value ? passwordInput.value : userInput.value)?.focus(
     <form class="auth-card" @submit.prevent="submit">
       <div class="brand">
         <img class="logo" :src="logoUrl" alt="" />
-        <strong>SimpleOps</strong>
+        <strong>SimpleOps<template v-if="product"> {{ product }}</template></strong>
       </div>
       <h2>{{ t('登录') }}</h2>
       <p v-if="notice" class="banner">{{ notice }}</p>

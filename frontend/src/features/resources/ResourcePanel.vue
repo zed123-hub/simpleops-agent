@@ -1,6 +1,7 @@
 <!--
   资源管理页面：只对左侧栏当前选中的环境生效的东西都在这里（按“作用范围”归位）。
-  顺序：环境与项目 · 服务器 · 中间件 · 内置工具 · MCP 接入 · 告警来源，顶部一排跳转。
+  顺序：项目和环境 · 服务器 · 中间件 · 内置工具 · MCP 接入 · 告警来源，顶部一排跳转。
+    - 一套 SimpleOps Agent 只管一个项目：项目卡片只能改名字和说明，没有“新增项目”；环境用表单新增、编辑（JSON 留作高级）；
     - 没有统一的“新增资源”按钮了：每一栏标题右边有自己的“新增…”，打开对应种类的编辑框
       （点示例 → 改成实际的值 → 保存，后端完整校验后立即生效）；MCP 服务用表单，也能切到“JSON（高级）”；
     - 每个资源一张卡片（原来是表格）；MCP 卡片可以折叠，开关和检查连接都在卡片上；
@@ -58,6 +59,10 @@ const alertSources = ref<AlertSourceInfo[]>([])
 const writable = ref(true)
 const readonlyReason = ref('')
 const inventoryPath = ref('')
+/** 登记里的项目（一套 Agent 只管一个；以前的版本可能留下几个）和当前项目的环境 */
+const projectCount = ref(1)
+const projectDesc = ref('')
+const envList = ref<{ id: string; name: string; color?: string; isolated?: boolean }[]>([])
 const error = ref('')
 const showCredentials = ref(false)
 /** 正在搬的服务器：搬到别的环境，中间件、MCP、告警来源可以勾选一起搬 */
@@ -84,6 +89,11 @@ async function refresh() {
     writable.value = inventory.writable
     readonlyReason.value = inventory.readonly_reason ?? ''
     inventoryPath.value = inventory.path
+    const doc = JSON.parse(inventory.document) as { projects: { id: string; description?: string; environments: { id: string; name: string; color?: string; isolated?: boolean }[] }[] }
+    const project = doc.projects.find((p) => p.id === props.scope.project_id)
+    projectCount.value = doc.projects.length
+    projectDesc.value = project?.description ?? ''
+    envList.value = (project?.environments ?? []).map((e) => ({ id: e.id, name: e.name, color: e.color, isolated: e.isolated }))
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -284,7 +294,7 @@ const count = (id: ResourceSection) =>
         </span>
         <span class="spacer"></span>
         <div class="row tools">
-          <button :title="resourceHelp.credentials" @click="showCredentials = true"><Icon name="key" /> {{ t('凭据') }}</button>
+          <button :title="resourceHelp.credentials" @click="showCredentials = true"><Icon name="key" /> {{ t('凭据和令牌') }}</button>
           <button :disabled="!writable" :title="resourceHelp.document" @click="openDocument"><Icon name="code" /> {{ t('编辑完整 JSON') }}</button>
         </div>
       </div>
@@ -298,11 +308,11 @@ const count = (id: ResourceSection) =>
 
       <section :ref="(el) => setSectionEl('scopes', el)" class="block" :class="{ highlight: highlight === 'scopes' }">
         <h3>
-          {{ t('环境与项目') }} <HelpTip :text="resourceHelp.scopes" />
+          {{ t('项目和环境') }} <HelpTip :text="resourceHelp.scopes" />
           <span class="spacer"></span>
           <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'environment' }"><Icon name="plus" :size="13" /> {{ t('新增环境') }}</button>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'project' }"><Icon name="plus" :size="13" /> {{ t('新增项目') }}</button>
         </h3>
+        <p v-if="projectCount > 1" class="banner">{{ t('资源登记里有 {n} 个项目。一套 SimpleOps Agent 只管一个项目：别的项目请另装一套 Agent 再登记过去，这里删掉（不能再新增项目）。', { n: projectCount }) }}</p>
         <div class="res-grid scopes">
           <div class="card res-card">
             <div class="res-head">
@@ -315,7 +325,10 @@ const count = (id: ResourceSection) =>
               <button class="icon danger" :title="t('删除环境')" :disabled="!writable" @click="remove('environment', scope.environment, t('环境'))"><Icon name="trash" /></button>
             </div>
             <dl class="res-fields">
+              <dt v-if="scope.description">{{ t('说明') }}</dt><dd v-if="scope.description" class="pre-line">{{ scope.description }}</dd>
               <dt>{{ t('时区') }}</dt><dd>{{ scope.timezone }}</dd>
+              <dt>{{ t('别的环境来查') }} <HelpTip :text="resourceHelp.isolated" /></dt>
+              <dd>{{ scope.isolated ? t('不允许（只能切到这个环境再问）') : t('允许（只看不改）') }}</dd>
               <dt>{{ t('色点') }} <HelpTip :text="resourceHelp.envColor" /></dt>
               <dd class="env-colors">
                 <button
@@ -351,9 +364,16 @@ const count = (id: ResourceSection) =>
                 <code class="muted">{{ scope.project_id }}</code>
               </div>
               <button class="icon" :title="t('编辑项目')" :disabled="!writable" @click="edit('project', scope.project_id)"><Icon name="edit" /></button>
-              <button class="icon danger" :title="t('删除项目')" :disabled="!writable" @click="remove('project', scope.project_id, t('项目'))"><Icon name="trash" /></button>
+              <button v-if="projectCount > 1" class="icon danger" :title="t('删除项目')" :disabled="!writable" @click="remove('project', scope.project_id, t('项目'))"><Icon name="trash" /></button>
             </div>
-            <p class="muted small res-desc">{{ t('一个项目下可以有多个环境（例如开发、生产），切换用左侧栏的下拉框。') }}</p>
+            <p v-if="projectDesc" class="small res-desc pre-line">{{ projectDesc }}</p>
+            <div class="env-chips">
+              <span class="muted small">{{ t('环境：') }}</span>
+              <span v-for="e in envList" :key="e.id" class="env-chip" :class="{ current: e.id === scope.environment }" :title="e.id">
+                <span class="env-dot" :class="envColorOf(e.color)"></span>{{ e.name }}<Icon v-if="e.isolated" name="lock" :size="11" />
+              </span>
+            </div>
+            <p class="muted small res-desc">{{ t('一套 SimpleOps Agent 只管一个项目，项目下可以有多个环境（例如开发、测试、生产）。切换环境用左侧栏。') }}</p>
           </div>
         </div>
       </section>
@@ -505,6 +525,8 @@ const count = (id: ResourceSection) =>
       :project-id="scope.project_id"
       :environment="scope.environment"
       :middlewares="middlewares.map((m) => ({ id: m.id, name: m.name }))"
+      :timezone="scope.timezone"
+      :env-ids="envList.map((e) => e.id)"
       @close="editor = null"
       @saved="afterChange"
     />
@@ -514,6 +536,10 @@ const count = (id: ResourceSection) =>
 </template>
 
 <style scoped>
+.env-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.env-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; padding: 2px 9px; border-radius: 999px; background: var(--color-surface-2); }
+.env-chip.current { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
+.pre-line { white-space: pre-line; }
 .head { gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .head h2 { white-space: nowrap; margin: 0; }
 .scope-chip { margin-left: 6px; font-size: 12.5px; padding: 2px 10px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent); white-space: nowrap; }

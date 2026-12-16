@@ -29,6 +29,8 @@ import { locatorLabel, parseLocator } from '../../shared/locator'
 import { formatTime } from '../../shared/markdown'
 import { copyText } from '../../shared/clipboard'
 import { citedQuote } from '../../shared/quote'
+import { envColorOf } from '../../shared/envColor'
+import { scopeOfEnv } from '../../shared/scopes'
 import { printable } from '../../shared/text'
 import { toast } from '../../shared/toast'
 import Icon from '../../shared/ui/Icon.vue'
@@ -224,6 +226,11 @@ async function reveal(id: string) {
 defineExpose({ reveal })
 
 const time = (iso?: string) => formatTime(iso, props.timezone)
+// 跨环境查询的来源标着来自哪个环境；颜色用环境自己选的（生产一般选红色）
+const envOf = (item: Evidence) => {
+  const s = item.environment ? scopeOfEnv(item.environment) : undefined
+  return { name: s?.environment_name || item.environment_name || item.environment || '', color: envColorOf(s?.color) }
+}
 /** “沿用”标签里的时间：只到分钟 */
 const shortTime = (iso?: string) =>
   iso ? new Date(iso).toLocaleTimeString(dateLocale, { timeZone: props.timezone, hour: '2-digit', minute: '2-digit', hour12: false }) : ''
@@ -287,6 +294,7 @@ async function copyPath(path: string) {
             <Icon class="chevron" :name="detailOpen[item.id] ? 'chevron-down' : 'chevron-right'" :size="13" />
             <span class="cite-tag">{{ item.id }}</span>
             <span class="kind">{{ kindText[item.kind] ?? item.kind }}</span>
+            <span v-if="item.environment" class="env-tag" :class="envOf(item).color" :title="t('这条是在别的环境查的：{env}', { env: envOf(item).name })"><span class="env-dot" :class="envOf(item).color"></span>{{ envOf(item).name }}</span>
             <span class="title" :title="item.knowledge?.path ? t('{title}\n知识库路径：{path}', { title: tb(item.title), path: item.knowledge.path }) : tb(item.title)">{{ tb(item.title) }}</span>
             <span class="badge" :class="item.status">{{ statusText[item.status] }}</span>
             <span v-if="item.reused" class="kb-note reused" :title="t('前几轮查到、答复引用过的资料，带到了这一轮；查询时间 {time}', { time: time(item.queried_at) })">
@@ -387,6 +395,8 @@ li.unused .title, li.unused .cite-tag { opacity: 0.6; }
 .kind { font-size: 11px; color: var(--color-text-muted); }
 /* 收起时标题只占一行，放不下用省略号；展开后完整换行显示 */
 /* 标题至少留 8 个字宽，地方不够时状态和链接按钮换到下一行，标题不会被挤成一列 */
+.env-tag { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid var(--color-border); color: var(--color-text-muted); white-space: nowrap; }
+.env-tag.red { border-color: #d9453d; color: #d9453d; font-weight: 600; }
 .title { flex: 1 1 6em; min-width: 5em; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 li.expanded .title { white-space: normal; }
 .open-link { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--color-accent-soft); }

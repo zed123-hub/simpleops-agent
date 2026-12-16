@@ -25,6 +25,16 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// Set 是一套迁移脚本。Agent 和知识库平台各有一套，各自管自己的数据库，互不相干。
+type Set struct {
+	Name string // 程序名，用在咨询锁的名字里
+	FS   fs.FS  // 脚本所在的文件系统（一般是 embed.FS）
+	Dir  string // 脚本所在的目录
+}
+
+// AgentSet 是 Agent 自己的迁移脚本（本目录的 migrations/）。
+var AgentSet = Set{Name: "simpleops-agent", FS: migrationFiles, Dir: "migrations"}
+
 // Migration 是一个迁移脚本。
 type Migration struct {
 	Version  int    `json:"version"`
@@ -35,9 +45,12 @@ type Migration struct {
 
 var migrationName = regexp.MustCompile(`^(\d{4})_([a-z0-9_]+)\.sql$`)
 
-// Migrations 返回程序里自带的全部迁移脚本，按版本号排好序。
-func Migrations() ([]Migration, error) {
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+// Migrations 返回 Agent 自带的全部迁移脚本，按版本号排好序。
+func Migrations() ([]Migration, error) { return AgentSet.Migrations() }
+
+// Migrations 返回这套脚本，按版本号排好序。
+func (set Set) Migrations() ([]Migration, error) {
+	entries, err := fs.ReadDir(set.FS, set.Dir)
 	if err != nil {
 		return nil, err
 	}
@@ -47,7 +60,7 @@ func Migrations() ([]Migration, error) {
 		if m == nil {
 			return nil, fmt.Errorf("迁移脚本文件名不对：%s（应该形如 0003_knowledge.sql）", e.Name())
 		}
-		body, err := migrationFiles.ReadFile("migrations/" + e.Name())
+		body, err := fs.ReadFile(set.FS, set.Dir+"/"+e.Name())
 		if err != nil {
 			return nil, err
 		}
@@ -66,9 +79,12 @@ func Migrations() ([]Migration, error) {
 
 var createTable = regexp.MustCompile(`(?i)CREATE TABLE (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`)
 
-// TableNames 返回迁移脚本会建的全部表名（更换数据库地址前检查新库里有没有同名的别的表）。
-func TableNames() ([]string, error) {
-	all, err := Migrations()
+// TableNames 返回 Agent 的迁移脚本会建的全部表名（更换数据库地址前检查新库里有没有同名的别的表）。
+func TableNames() ([]string, error) { return AgentSet.TableNames() }
+
+// TableNames 返回这套迁移脚本会建的全部表名。
+func (set Set) TableNames() ([]string, error) {
+	all, err := set.Migrations()
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +105,14 @@ type Status struct {
 	Changed []Migration `json:"changed"` // 执行过、但内容被改过的（校验和对不上）
 }
 
-// MigrationStatus 读取表结构版本情况，不做任何修改。
+// MigrationStatus 读取 Agent 的表结构版本情况，不做任何修改。
 func MigrationStatus(ctx context.Context, d *Database) (*Status, error) {
-	all, err := Migrations()
+	return AgentSet.Status(ctx, d)
+}
+
+// Status 读取这套脚本在数据库里的版本情况，不做任何修改。
+func (set Set) Status(ctx context.Context, d *Database) (*Status, error) {
+	all, err := set.Migrations()
 	if err != nil {
 		return nil, err
 	}
@@ -141,14 +162,24 @@ func appliedMigrations(ctx context.Context, db *sql.DB) (map[int]string, error) 
 	return applied, rows.Err()
 }
 
-// Migrate 执行没跑过的迁移脚本，返回这次执行了哪些。
+// Migrate 执行 Agent 没跑过的迁移脚本，返回这次执行了哪些。
 func Migrate(ctx context.Context, d *Database) ([]Migration, error) {
-	return MigrateTo(ctx, d, 0)
+	return AgentSet.MigrateTo(ctx, d, 0)
 }
 
-// MigrateTo 只执行到第 upTo 个脚本（0 表示全部）。测试迁移脚本时用：先迁到旧版本、写入旧格式的数据，再执行新脚本。
+// MigrateTo 只执行 Agent 的前 upTo 个脚本（0 表示全部）。测试迁移脚本时用：先迁到旧版本、写入旧格式的数据，再执行新脚本。
 func MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migration, error) {
-	all, err := Migrations()
+	return AgentSet.MigrateTo(ctx, d, upTo)
+}
+
+// Migrate 执行这套脚本里没跑过的，返回这次执行了哪些。
+func (set Set) Migrate(ctx context.Context, d *Database) ([]Migration, error) {
+	return set.MigrateTo(ctx, d, 0)
+}
+
+// MigrateTo 只执行这套脚本的前 upTo 个（0 表示全部）。
+func (set Set) MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migration, error) {
+	all, err := set.Migrations()
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +194,8 @@ func MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migration, error) 
 	}
 	defer conn.Close()
 	// 锁的编号按 schema 区分：测试时每个测试用自己的 schema，互不等待。
-	const lockSQL = `SELECT pg_advisory_lock(hashtext('simpleops-agent:migrate:' || current_schema()))`
-	const unlockSQL = `SELECT pg_advisory_unlock(hashtext('simpleops-agent:migrate:' || current_schema()))`
+	lockSQL := `SELECT pg_advisory_lock(hashtext('` + set.Name + `:migrate:' || current_schema()))`
+	unlockSQL := `SELECT pg_advisory_unlock(hashtext('` + set.Name + `:migrate:' || current_schema()))`
 	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if _, err := conn.ExecContext(lockCtx, lockSQL); err != nil {

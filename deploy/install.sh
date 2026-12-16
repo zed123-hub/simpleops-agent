@@ -8,21 +8,21 @@
 #   /usr/bin/simpleops-server、simpleops-check    程序（网页已经编在 simpleops-server 里）
 #   /usr/share/simpleops-agent                脚本（deploy/）、使用手册（docs/manual/）、配置模板（configs/）
 #   /etc/simpleops-agent                      配置 config.yaml、环境变量 simpleops.env、交给 Agent 的凭据 credentials/
-#   /var/lib/simpleops-agent                  数据：资源登记 inventory.json、加密的 Key、数据库备份
+#   /var/lib/simpleops-agent                  数据：资源登记 inventory.json、加密的 Key、网页上接的数据库地址（加密）
 #
 # 它做的事：
 #   1. 创建运行服务的系统账号 simpleops-agent；
 #   2. 放好程序和配置（已有的 config.yaml 不动），建好只有“默认项目 / 默认环境”的资源登记；
 #   3. 生成安装令牌（只给服务器上的脚本调用接口用；网页用账号登录，根账号 SimpleOps / SimpleOps）；
-#   4. 数据库（PostgreSQL + pgvector）：新装时问一次用内置还是外部（见 setup-db.sh）；
-#   5. 安装 systemd 服务并启动（没有模型 API Key 也启动：第一次打开网页时的上手引导里接模型）。
+#   4. 数据库：不碰。Agent 和数据库是分开的，和一般的应用程序一样（见 setup-db.sh）；
+#   5. 安装 systemd 服务并启动（没接数据库、没有模型 API Key 也启动）。
 #
-# 装好以后用浏览器打开脚本最后打印的网址（默认端口 18800），根账号登录后会有首次使用引导：
-# 接模型 → 登记这台机器（引导会给一条建只读账号的命令，由管理员自己运行）→ 问第一个问题。
+# 装好以后用浏览器打开脚本最后打印的网址（默认端口 18800），用默认管理员 SimpleOps / SimpleOps 登录：
+# 第一页“连接数据库”（填 PostgreSQL 的地址、专属账号、密码，测试，保存；库 simpleops 由 Agent 自己建）→
+# 首次使用引导：接模型 → 登记这台机器（引导会给一条建只读账号的命令，由管理员自己运行）→ 问第一个问题。
 #
 # 它不会做的事（这些属于被管理的项目，由项目管理者决定）：
-#   - 不安装任何中间件（Grafana、Prometheus……）；选“内置数据库”时装的 PostgreSQL 是 Agent 自己的存储，
-#     只给 Agent 用、只监听 127.0.0.1，不是被管项目的中间件；
+#   - 不安装任何中间件（Grafana、Prometheus……），也不安装数据库：PostgreSQL 由你们自己装（单机试用也一样，见使用手册）；
 #   - 不在任何主机上创建账号（包括这台机器）：只读账号由管理员看过说明后自己建，
 #     引导里给出的命令就是运行 add-readonly-account.sh；钥匙由 Agent 在网页上生成，只显示公钥；
 #   - 不改防火墙：开着防火墙时只打印放行端口的命令。
@@ -132,7 +132,7 @@ if ! grep -q '^SIMPLEOPS_ACCESS_TOKEN=' "$ENV_FILE"; then
 fi
 
 step "4. 数据库"
-# 内置 / 外部二选一、内置数据库的容器和每日备份，都在 setup-db.sh 里。
+# 不问也不装：一般在网页上接；自动化部署可以用 SIMPLEOPS_DB_URL 传地址，见 setup-db.sh。
 FRESH_CONFIG="$FRESH_CONFIG" bash "$SHARE_DIR/deploy/setup-db.sh"
 
 # as_service 以服务账号的身份读取 simpleops.env 再运行命令，和服务实际运行时看到的环境一致。
@@ -141,20 +141,17 @@ as_service() {
   runuser -u "$SERVICE_USER" -- bash -c 'set -a; source "$1"; set +a; shift; exec "$@"' _ "$ENV_FILE" "$@"
 }
 
-# 外部数据库在启动服务之前先连一次：版本、字符集、pgvector、建表权限不达标就停在这里，说明原因，
-# 不启动服务、不打印“完成”。内置数据库由 setup-db.sh 建好并等到就绪。
-DB_MODE="$(awk '/^database:/ { d = 1; next } d && /^[^ \t#]/ { d = 0 } d && /^[ \t]+mode:/ { gsub(/["\047]/, ""); print $2; exit }' "$CONFIG")"
-if [[ "$DB_MODE" == "external" ]]; then
-  step "检查外部数据库"
-  if ! as_service "$BIN_DIR/simpleops-check" db -config "$CONFIG"; then
-    cat >&2 <<MSG
+# 已经接了数据库（升级，或者自动化部署传了地址）时，启动服务之前先连一次（库还没有时这一步会建好）：
+# 版本、字符集、建表权限不达标就停在这里，说明原因，不启动服务、不打印“完成”。还没接时只提示，不算失败。
+step "检查数据库"
+if ! as_service "$BIN_DIR/simpleops-check" db -config "$CONFIG"; then
+  cat >&2 <<MSG
 
-外部数据库不满足要求，安装停在这里：程序和配置已经放好，服务没有启动（升级时旧版本服务照常运行）。
-按上面 [失败] 那几行处理好后，重新执行 simpleops-agent-setup 即可（沿用已填的连接串）。
-要换连接串：SIMPLEOPS_DB_URL='postgres://…' simpleops-agent-setup，或删掉 $CONF_DIR/credentials/db_url 后重新执行按提示输入。
+数据库不满足要求，安装停在这里：程序和配置已经放好，服务没有启动（升级时旧版本服务照常运行）。
+按上面 [失败] 那几行处理好后，重新执行 simpleops-agent-setup 即可（沿用已填的地址）。
+要换地址：SIMPLEOPS_DB_URL='postgres://…' simpleops-agent-setup；或删掉 $CONF_DIR/credentials/db_url 后重新执行，装好后在网页上接。
 MSG
-    exit 1
-  fi
+  exit 1
 fi
 
 step "5. systemd 服务"
@@ -199,26 +196,23 @@ if [[ -n "$FIREWALL_TIP" ]]; then
   echo "  $FIREWALL_TIP"
 fi
 
-if [[ "$DB_MODE" == "external" ]]; then
-  DB_TIP="数据库：用的是你们已有的 PostgreSQL，备份和高可用由你们的数据库方案负责。体检：simpleops-check db -config $CONFIG"
-else
-  DB_TIP="数据库：内置数据库每天 03:30 自动备份到 $DATA_DIR/backups/，手动备份：bash $SHARE_DIR/deploy/backup-db.sh
-  恢复（会覆盖现有数据，需要确认）：bash $SHARE_DIR/deploy/restore-db.sh <备份文件>"
-fi
-
 cat <<TIP
 
-  用根账号登录：用户名 SimpleOps，密码 SimpleOps（只有根账号能新建和管理其他账号；新账号第一次登录要改密码）。
-  正式使用前先改根账号密码：登录后点左下角头像 › 修改密码（还是初始密码时，网页上也不能更换数据库地址）。
-  忘了根账号密码：bash $SHARE_DIR/deploy/reset-root-password.sh（恢复成 SimpleOps）
-
-$DB_TIP
+  用默认管理员登录：用户名 SimpleOps，密码 SimpleOps（只有它能新建和管理其他账号；新账号第一次登录要改密码）。
+  第一次打开先“连接数据库”：填 PostgreSQL（15 以上）的地址、给 SimpleOps 的专属账号和密码，库 simpleops 由 Agent 自己建
+  （账号没有建库权限时请 DBA 先建好）。还没有 PostgreSQL：先自己装一个，步骤见使用手册“安装、升级与备份”。
+  数据库的备份和高可用由数据库那边负责（和一般的应用程序一样）。体检：simpleops-check db -config $CONFIG
+  正式使用前先改默认管理员的密码：登录后点左下角头像 › 修改密码。还没接数据库时，知道默认密码的人都能打开“连接数据库”这一页，
+  所以装好后尽快接好数据库、改密码。忘了密码：bash $SHARE_DIR/deploy/reset-root-password.sh（恢复成 SimpleOps）
 
 把资源交给 Agent：网页上的上手引导（或“资源管理”）一步一步来——
   - 模型：在引导第 1 步或“设定 › 模型”里填 API Key；
   - 服务器：Agent 生成钥匙、只显示公钥，管理员在那台机器上用 root 运行页面给出的命令建只读账号
     （就是 $SHARE_DIR/deploy/add-readonly-account.sh），然后点“测试连接”；
   - Prometheus、日志、Grafana / CloudWatch 等的 MCP 接入：在“资源管理”里登记，账号由项目管理者建好只读的交给 Agent。
+  - 知识库（可选）：装自家的知识库平台 SimpleOps Knowledge（另一个安装包，自己的网页和数据库），
+    在它的网页上发一个“运维”角色的接口令牌，再在 Agent“设定 › 知识库”填它的地址和令牌；
+    或在“资源管理”里把已有的知识库（RAGFlow、Dify 等）登记成 MCP、勾“这是知识库”。
   网页上修改登记立即生效。配置在 $CONFIG，改完重启：systemctl restart simpleops-agent
   使用手册：$SHARE_DIR/docs/manual/zh/index.md（网页左下角头像菜单里也能打开）
 TIP

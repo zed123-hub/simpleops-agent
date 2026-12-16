@@ -69,14 +69,40 @@ func (h *Handlers) respondInventoryChange(c *gin.Context, err error) {
 	}
 }
 
-// listCredentials 列出网页上交给 Agent 的凭据（只有名字、大小、时间）。GET /api/v1/credentials
+// credentialView 是凭据列表里的一行：名字、引用、大小、时间，加上哪些地方在用它（删之前心里有数）。
+type credentialView struct {
+	credstore.Info
+	UsedBy []inventory.CredentialUse `json:"used_by"`
+}
+
+// listCredentials 列出网页上交给 Agent 的凭据（只有名字、大小、时间和谁在用，没有内容）。GET /api/v1/credentials
 func (h *Handlers) listCredentials(c *gin.Context) {
 	list, err := h.Credentials.List()
 	if err != nil {
 		errorJSON(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"credentials": list})
+	refs := make([]string, len(list))
+	for i, info := range list {
+		refs[i] = info.Ref
+	}
+	var uses map[string][]inventory.CredentialUse
+	if h.Inventory != nil {
+		uses = h.Inventory.CredentialUses(refs)
+	}
+	vendorRef := ""
+	if h.VendorDocs != nil {
+		vendorRef = h.VendorDocs.Current().GitHubTokenRef
+	}
+	out := make([]credentialView, len(list))
+	for i, info := range list {
+		used := append([]inventory.CredentialUse{}, uses[info.Ref]...)
+		if vendorRef != "" && vendorRef == info.Ref {
+			used = append(used, inventory.CredentialUse{Kind: "setting", ID: "vendor_docs"})
+		}
+		out[i] = credentialView{Info: info, UsedBy: used}
+	}
+	c.JSON(http.StatusOK, gin.H{"credentials": out})
 }
 
 // putCredentialRequest 是写入凭据的请求体。

@@ -2,9 +2,12 @@
   MCP 接入的表单（资源编辑弹窗里“MCP 服务”默认用它，JSON 留作高级模式）：
     1. 新增时先选模板（GitHub、GitLab、Grafana……），常用的值自动填好；
     2. 填地址或程序路径，认证从下拉框选凭据（没有就在这里新增，令牌只存在服务端，页面看不到）；
+       在“手动填写引用”的框里直接粘贴了令牌（不是 env:… / file:…）时，自动存成凭据并选中，不让明文留在登记里；
     3. 点“连接并列出工具”：后端用这份还没保存的登记试连一次，列出服务提供的全部工具，
        服务标注只读的默认勾上，会改东西的默认不勾；服务没有标注时按工具名猜，并提示请确认；
-    4. 父组件保存时调用 build() 拿到登记 JSON，后端再完整校验一遍。
+    4. 别人的知识库（RAGFlow、WeKnora、Onyx 等自带 MCP 检索的）勾“这是知识库”，选哪个工具是检索：
+       Agent 回答问题时把它和自家知识库一起查、结果融合，检索工具不再单独给模型；
+    5. 父组件保存时调用 build() 拿到登记 JSON，后端再完整校验一遍。
   表单不认识的字段原样保留（用 JSON 模式加的也不会丢）。
 -->
 <script setup lang="ts">
@@ -15,6 +18,7 @@ import type { Credential, MCPProbe, MCPProbedTool, MCPServerItem } from '../../a
 import { t } from '../../shared/i18n'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
+import CredentialManager from './CredentialManager.vue'
 import { mcpFormHelp } from './help'
 import { hintInfo, mcpTemplates, type MCPTemplate } from './mcpTemplates'
 
@@ -26,7 +30,7 @@ const props = defineProps<{
 
 /** 表单直接管理的字段；其余字段放在 extra 里原样带回去 */
 const KNOWN = ['id', 'name', 'description', 'middleware_id', 'transport', 'command', 'args', 'env', 'secret_env',
-  'url', 'headers', 'secret_headers', 'allowed_tools', 'access', 'timeout_seconds']
+  'url', 'headers', 'secret_headers', 'allowed_tools', 'access', 'timeout_seconds', 'knowledge']
 const MANUAL = '__manual__'
 
 interface Row { name: string; value: string }
@@ -41,6 +45,8 @@ const form = reactive({
   allowed: [] as string[], timeout: 30, access: '',
   extra: {} as Record<string, unknown>,
 })
+/** 这是知识库：检索工具、问题参数、条数参数、固定参数（JSON） */
+const kb = reactive({ on: false, searchTool: '', queryArg: '', topKArg: '', extra: '' })
 const template = ref<MCPTemplate | null>(null)
 const credentials = ref<Credential[]>([])
 
@@ -69,7 +75,26 @@ function load(item: MCPServerItem) {
   form.timeout = item.timeout_seconds ?? 30
   form.access = item.access ?? ''
   form.extra = Object.fromEntries(Object.entries(item).filter(([k]) => !KNOWN.includes(k)))
+  const k = item.knowledge
+  Object.assign(kb, {
+    on: !!k,
+    searchTool: k?.search_tool ?? '',
+    queryArg: k?.query_arg ?? '',
+    topKArg: k?.top_k_arg ?? '',
+    extra: k?.extra_args && Object.keys(k.extra_args).length ? JSON.stringify(k.extra_args, null, 2) : '',
+  })
 }
+
+/** 固定参数的 JSON 写错了：提示一行，保存时先不带（后端也会再查） */
+const kbExtraError = computed(() => {
+  if (!kb.extra.trim()) return ''
+  try {
+    const v = JSON.parse(kb.extra)
+    return v && typeof v === 'object' && !Array.isArray(v) ? '' : t('要写成一个 JSON 对象，例如 {"dataset_ids": ["…"]}')
+  } catch (e) {
+    return (e as Error).message
+  }
+})
 
 function useTemplate(tpl: MCPTemplate) {
   if (dirty.value && !window.confirm(t('用“{label}”模板替换现在填的内容？', { label: tpl.label }))) return
@@ -113,6 +138,13 @@ function pickCredential(row: SecretRow, value: string) {
   dirty.value = true
 }
 
+// —— 管理凭据和令牌（看谁在用、删掉不要的），关掉后刷新下拉框 ——
+const managing = ref(false)
+async function closeManager() {
+  managing.value = false
+  await refreshCredentials()
+}
+
 // —— 在表单里直接新增凭据（交给服务端保存，页面之后看不到内容） ——
 const newCred = reactive({ open: false, name: '', value: '', saving: false, error: '', target: null as SecretRow | null })
 function openNewCredential(row: SecretRow) {
@@ -142,6 +174,64 @@ async function saveNewCredential() {
   }
 }
 
+// —— 手动填写引用的框里直接粘贴了令牌：自动存成凭据 ——
+const storedNote = ref('')
+const storeError = ref('')
+let storing: Promise<void> | null = null
+
+/** 不是 env:… / file:… 引用，那就是直接粘贴的令牌或密码 */
+function looksPlain(ref: string) {
+  const value = ref.trim()
+  return value !== '' && !/^(env|file):/.test(value)
+}
+
+/** 凭据名不和已有的重名（同名会覆盖别处在用的凭据） */
+function freeCredentialName() {
+  const base = suggestCredentialName()
+  const taken = new Set(credentials.value.map((c) => c.name))
+  let name = base
+  for (let i = 2; taken.has(name); i++) name = `${base}-${i}`
+  return name
+}
+
+/**
+ * 把手动框里直接粘贴的令牌存成凭据（只存在服务端）并选中，页面和登记里不再留着明文。
+ * 认证请求头里粘贴的“Bearer xxx”会去掉 Bearer、勾上“前面加 Bearer”。框失去焦点和试连前都会调用，同一时间只跑一份。
+ */
+function storePlainSecrets(): Promise<void> {
+  if (!storing) {
+    storing = (async () => {
+      storeError.value = ''
+      const rows = [
+        ...form.secretHeaders.map((row) => ({ row, header: true })),
+        ...form.secretEnv.map((row) => ({ row, header: false })),
+      ]
+      for (const { row, header } of rows) {
+        if (!row.manual || !looksPlain(row.ref)) continue
+        let value = row.ref.trim()
+        if (header && /^bearer\s+/i.test(value)) {
+          value = value.replace(/^bearer\s+/i, '')
+          row.bearer = true
+        }
+        const name = freeCredentialName()
+        try {
+          const info = await putCredential(name, value)
+          await refreshCredentials()
+          row.ref = info.ref
+          row.manual = false
+          storedNote.value = t('粘贴的令牌已存成凭据“{name}”并选中：只存在服务器上，页面之后看不到内容。', { name })
+          dirty.value = true
+        } catch (e) {
+          storeError.value = t('粘贴的令牌没能存成凭据：{error}', { error: (e as Error).message })
+        }
+      }
+    })().finally(() => {
+      storing = null
+    })
+  }
+  return storing
+}
+
 /** 组装登记 JSON（只带当前连接方式需要的字段，空的不带） */
 function build(withTools = true): MCPServerItem {
   const pairs = (list: Row[]) => Object.fromEntries(list.filter((r) => r.name.trim()).map((r) => [r.name.trim(), r.value]))
@@ -167,7 +257,19 @@ function build(withTools = true): MCPServerItem {
   }
   if (form.access) item.access = form.access
   if (form.timeout > 0) item.timeout_seconds = Number(form.timeout)
+  if (kb.on) {
+    item.knowledge = { search_tool: kb.searchTool.trim() }
+    if (kb.queryArg.trim()) item.knowledge.query_arg = kb.queryArg.trim()
+    if (kb.topKArg.trim()) item.knowledge.top_k_arg = kb.topKArg.trim()
+    if (kb.extra.trim() && !kbExtraError.value) item.knowledge.extra_args = JSON.parse(kb.extra)
+  }
   return item
+}
+
+/** 勾上“这是知识库”时，检索工具默认选允许的工具里名字像检索的那个 */
+function toggleKnowledge(on: boolean) {
+  kb.on = on
+  if (on && !kb.searchTool) kb.searchTool = form.allowed.find((n) => /search|retriev|query/i.test(n)) ?? form.allowed[0] ?? ''
 }
 defineExpose({ build })
 
@@ -179,6 +281,7 @@ const probeProblems = ref<string[]>([])
 const filter = ref('')
 
 async function runProbe() {
+  await storePlainSecrets()
   probing.value = true
   probeError.value = ''
   probeProblems.value = []
@@ -273,15 +376,18 @@ const manualText = computed({
           <select v-if="!row.manual" :value="row.ref" class="cred" @change="pickCredential(row, ($event.target as HTMLSelectElement).value)">
             <option value="" disabled>{{ t('选择凭据…') }}</option>
             <option v-for="o in credentialOptions(row)" :key="o.value" :value="o.value">{{ o.label }}</option>
-            <option :value="MANUAL">{{ t('手动填写引用（env:… / file:…）') }}</option>
+            <option :value="MANUAL">{{ t('手动填写（env:… / file:…，或粘贴令牌）') }}</option>
           </select>
-          <input v-else v-model="row.ref" class="mono cred" :placeholder="t('env:变量名 或 file:/路径')" />
+          <input v-else v-model="row.ref" class="mono cred" :placeholder="t('env:变量名、file:/路径，或直接粘贴令牌')" @change="storePlainSecrets" />
           <button type="button" class="plain small" @click="openNewCredential(row)"><Icon name="plus" :size="13" /> {{ t('新增凭据') }}</button>
           <button type="button" class="icon" :title="t('去掉')" @click="form.secretHeaders.splice(i, 1)"><Icon name="x" :size="13" /></button>
         </div>
-        <button type="button" class="plain small add" @click="form.secretHeaders.push({ name: 'Authorization', bearer: true, ref: '', manual: false })">
-          <Icon name="plus" :size="13" /> {{ t('加一个认证请求头') }}
-        </button>
+        <div class="row-actions">
+          <button type="button" class="plain small add" @click="form.secretHeaders.push({ name: 'Authorization', bearer: true, ref: '', manual: false })">
+            <Icon name="plus" :size="13" /> {{ t('加一个认证请求头') }}
+          </button>
+          <button type="button" class="plain small add" @click="managing = true"><Icon name="key" :size="13" /> {{ t('管理凭据和令牌') }}</button>
+        </div>
       </div>
       <div class="field">
         <span>{{ t('其他请求头') }} <HelpTip :text="mcpFormHelp.headers" /></span>
@@ -313,15 +419,18 @@ const manualText = computed({
           <select v-if="!row.manual" :value="row.ref" class="cred" @change="pickCredential(row, ($event.target as HTMLSelectElement).value)">
             <option value="" disabled>{{ t('选择凭据…') }}</option>
             <option v-for="o in credentialOptions(row)" :key="o.value" :value="o.value">{{ o.label }}</option>
-            <option :value="MANUAL">{{ t('手动填写引用（env:… / file:…）') }}</option>
+            <option :value="MANUAL">{{ t('手动填写（env:… / file:…，或粘贴令牌）') }}</option>
           </select>
-          <input v-else v-model="row.ref" class="mono cred" :placeholder="t('env:变量名 或 file:/路径')" />
+          <input v-else v-model="row.ref" class="mono cred" :placeholder="t('env:变量名、file:/路径，或直接粘贴令牌')" @change="storePlainSecrets" />
           <button type="button" class="plain small" @click="openNewCredential(row)"><Icon name="plus" :size="13" /> {{ t('新增凭据') }}</button>
           <button type="button" class="icon" :title="t('去掉')" @click="form.secretEnv.splice(i, 1)"><Icon name="x" :size="13" /></button>
         </div>
-        <button type="button" class="plain small add" @click="form.secretEnv.push({ name: '', bearer: false, ref: '', manual: false })">
-          <Icon name="plus" :size="13" /> {{ t('加一个敏感变量') }}
-        </button>
+        <div class="row-actions">
+          <button type="button" class="plain small add" @click="form.secretEnv.push({ name: '', bearer: false, ref: '', manual: false })">
+            <Icon name="plus" :size="13" /> {{ t('加一个敏感变量') }}
+          </button>
+          <button type="button" class="plain small add" @click="managing = true"><Icon name="key" :size="13" /> {{ t('管理凭据和令牌') }}</button>
+        </div>
       </div>
     </template>
 
@@ -337,6 +446,9 @@ const manualText = computed({
       </div>
       <p v-if="newCred.error" class="error-text small">{{ newCred.error }}</p>
     </div>
+    <CredentialManager v-if="managing" @close="closeManager" />
+    <p v-if="storedNote" class="muted small">{{ storedNote }}</p>
+    <p v-if="storeError" class="error-text small">{{ storeError }}</p>
 
     <div class="grid">
       <label class="field"><span>{{ t('单次调用超时（秒）') }}<HelpTip :text="mcpFormHelp.timeout" /></span><input v-model.number="form.timeout" type="number" min="1" max="300" /></label>
@@ -365,6 +477,10 @@ const manualText = computed({
           <template v-else>{{ t('服务没有给工具标注，下面是按工具名猜的，请看说明确认。') }}</template>
           <a href="#" @click.prevent="selectSuggested">{{ t('按建议勾选') }}</a> · <a href="#" @click.prevent="form.allowed = []">{{ t('全不选') }}</a>
         </p>
+        <p v-if="probe.notice === 'own_knowledge'" class="banner small">
+          {{ t('这是 SimpleOps 自家的知识库平台。推荐在“设定 › 知识库”里接：每个环境查哪个库可以选，来源能看原件和版本，复盘草稿也能发布进去。') }}
+          {{ t('在这里按通用 MCP 接只能检索：勾“这是知识库”，检索工具选 search，在“每次都带上的参数”里写上 project 和 environment（知识库平台上的项目和环境库 ID），不然只查项目通用库。两种方式都接，会查到重复的结果。') }}
+        </p>
         <input v-if="probe.tools.length > 12" v-model="filter" class="filter" :placeholder="t('筛选工具（名字或说明）')" />
         <div class="tool-list">
           <label v-for="tool in toolRows" :key="tool.name" class="tool" :class="{ off: !form.allowed.includes(tool.name) }">
@@ -388,6 +504,39 @@ const manualText = computed({
       </button>
       <textarea v-if="manualOpen" v-model="manualText" class="mono manual" rows="4" :placeholder="t('每行一个工具名，例如 get_file_contents')"></textarea>
     </section>
+
+    <section class="kb">
+      <label class="check">
+        <input type="checkbox" :checked="kb.on" @change="toggleKnowledge(($event.target as HTMLInputElement).checked)" />
+        <strong>{{ t('这是知识库') }}</strong>
+        <HelpTip :text="mcpFormHelp.knowledge" />
+      </label>
+      <template v-if="kb.on">
+        <div class="grid">
+          <label class="field">
+            <span>{{ t('检索工具') }} <HelpTip :text="mcpFormHelp.knowledgeTool" /></span>
+            <select v-model="kb.searchTool">
+              <option value="" disabled>{{ t('从允许的工具里选…') }}</option>
+              <option v-for="name in form.allowed" :key="name" :value="name">{{ name }}</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>{{ t('问题放在哪个参数') }} <HelpTip :text="mcpFormHelp.knowledgeQuery" /></span>
+            <input v-model="kb.queryArg" class="mono" placeholder="query" />
+          </label>
+          <label class="field">
+            <span>{{ t('条数参数（可选）') }} <HelpTip :text="mcpFormHelp.knowledgeTopK" /></span>
+            <input v-model="kb.topKArg" class="mono" placeholder="top_k" />
+          </label>
+        </div>
+        <label class="field">
+          <span>{{ t('每次都带上的参数（JSON，可选）') }} <HelpTip :text="mcpFormHelp.knowledgeExtra" /></span>
+          <textarea v-model="kb.extra" class="mono args" rows="3" placeholder='{"dataset_ids": ["…"]}'></textarea>
+        </label>
+        <p v-if="kbExtraError" class="error-text small">{{ kbExtraError }}</p>
+        <p v-if="!form.allowed.length" class="muted small">{{ t('先连接并勾选允许的工具，再选哪个是检索。') }}</p>
+      </template>
+    </section>
   </div>
 </template>
 
@@ -410,6 +559,7 @@ const manualText = computed({
 .pair-row input { flex: 1; }
 .check.inline { margin: 0; white-space: nowrap; color: var(--color-text-muted); }
 .add { align-self: flex-start; }
+.row-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .args { resize: vertical; }
 .new-cred { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--color-border-strong); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 6px; }
 .readonly-note { padding: 7px 0; color: var(--color-text-muted); }
@@ -425,5 +575,9 @@ const manualText = computed({
 .tool-main .desc { flex-basis: 100%; line-height: 1.5; }
 .banner.warn { color: var(--color-empty); }
 .manual { width: 100%; resize: vertical; }
+.kb { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-border); display: flex; flex-direction: column; gap: 6px; }
+.kb .check { display: flex; align-items: center; gap: 6px; margin: 0; }
+.kb .check input { width: auto; }
+.kb .grid { grid-template-columns: 1fr 1fr 1fr; }
 .banner ul { margin: 6px 0 0; padding-left: 20px; }
 </style>

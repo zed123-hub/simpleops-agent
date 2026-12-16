@@ -16,7 +16,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 	"github.com/zed123-hub/simpleops-agent/internal/textclean"
 )
 
@@ -61,6 +61,10 @@ func buildMCPTools(ctx context.Context, rc *runContext) (built []tool.BaseTool, 
 		}
 		linkTarget := linkMiddleware(rc, server)
 		for _, mt := range mcpTools {
+			// 勾成知识库的接入：检索工具由“查知识库”统一调用（结果和自家知识库合在一起），不再单独给模型。
+			if server.Knowledge != nil && mt.Name == server.Knowledge.SearchTool {
+				continue
+			}
 			if rc.switches.MCPToolDisabled(server.ID, mt.Name) {
 				disabled = append(disabled, fmt.Sprintf("%s：%s（%s）", server.Name, mt.Name, modelToolName(server.ID, mt.Name)))
 				continue
@@ -134,8 +138,8 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 		return finish(evidence.StatusError, "调用失败", err.Error(), nil)
 	}
 
-	text := textclean.Printable(resultText(result)) // 去掉二进制等不可打印内容
-	text, maskedCount := rag.MaskSecrets(text)      // 项目方的服务可能把配置、令牌原样返回，交给模型和页面之前先打码
+	text := textclean.Printable(resultText(result))  // 去掉二进制等不可打印内容
+	text, maskedCount := sensitive.MaskSecrets(text) // 项目方的服务可能把配置、令牌原样返回，交给模型和页面之前先打码
 	if maskedCount > 0 {
 		text += fmt.Sprintf("\n[SimpleOps 已把结果里 %d 处密码、令牌等打码]", maskedCount)
 	}

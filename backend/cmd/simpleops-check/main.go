@@ -192,7 +192,9 @@ func checkMCPServer(c *checker, ref string, server inventory.MCPServer, probe bo
 			return
 		}
 	}
-	for name, credRef := range server.SecretHeaders {
+	for name, value := range server.SecretHeaders {
+		// 值可以写成“Bearer <引用>”，只解析引用部分（和 mcpclient 发请求时一样）。
+		_, credRef := inventory.SplitSecretHeader(value)
 		if _, err := secretref.Resolve(credRef); err != nil {
 			c.fail("%s secret_headers.%s：%v", ref, name, err)
 			return

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zed123-hub/simpleops-agent/internal/kbstore"
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
@@ -34,7 +35,6 @@ func TestInputConnString(t *testing.T) {
 	for _, in := range []Input{
 		{Database: "a", User: "u"},
 		{Host: "db/evil", Database: "a", User: "u"},
-		{Host: "h", User: "u"},
 		{Host: "h", Database: "a"},
 		{Host: "h", Database: "a", User: "u", Port: 70000},
 		{Host: "h", Database: "a", User: "u", SSLMode: "bogus"},
@@ -46,6 +46,16 @@ func TestInputConnString(t *testing.T) {
 	}
 	if _, err := (Input{URL: "postgres://u:secret@h:6543/db?sslmode=disable"}).ConnString(); err != nil {
 		t.Fatal(err)
+	}
+	// 库名不填：用 Agent 自己的库名（没有时连接会自动建）。
+	for _, in := range []Input{{Host: "h", User: "u"}, {URL: "postgres://u:secret@h:6543?sslmode=disable"}} {
+		conn, err := in.ConnString()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := Describe(conn); err != nil || d.Database != storage.AgentDatabase {
+			t.Fatalf("不填库名应该用 %s：%v %+v", storage.AgentDatabase, err, d)
+		}
 	}
 	// 解析失败的提示里不能带出连接串原文（里面有密码）。
 	_, err = Describe("postgres://u:topsecret@[bad")
@@ -191,8 +201,17 @@ func TestStartupTrialCommitFailAndCrash(t *testing.T) {
 // ---- 下面的测试要真的 PostgreSQL（SIMPLEOPS_TEST_DATABASE_URL）----
 
 // schemaConn 在测试库里新建一个 schema，返回只看这个 schema 的连接串（search_path 写在连接串里，
-// 和客户给一个单独的库效果一样）。populate 为 true 时建好 SimpleOps 的全部表。
+// 和客户给一个单独的库效果一样）。populate 为 true 时建好 SimpleOps Agent 的全部表。
 func schemaConn(t *testing.T, populate bool) string {
+	t.Helper()
+	if populate {
+		return schemaConnWith(t, &storage.AgentSet)
+	}
+	return schemaConnWith(t, nil)
+}
+
+// schemaConnWith 同 schemaConn，set 不为空时建好这套迁移脚本的表。
+func schemaConnWith(t *testing.T, set *storage.Set) string {
 	t.Helper()
 	base := os.Getenv(storagetest.EnvURL)
 	if base == "" {
@@ -222,13 +241,13 @@ func schemaConn(t *testing.T, populate bool) string {
 		sep = "&"
 	}
 	conn := base + sep + "search_path=" + url.QueryEscape(schema+",public")
-	if populate {
+	if set != nil {
 		db, err := storage.Open(ctx, conn, storage.Options{MaxOpenConns: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer db.Close()
-		if _, err := storage.Migrate(ctx, db); err != nil {
+		if _, err := set.Migrate(ctx, db); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -302,6 +321,38 @@ func TestProbeEmptySimpleOpsOtherAndSame(t *testing.T) {
 	bad := RunProbe(ctx, "postgres://nobody:Very-Secret-9@127.0.0.1:1/x?sslmode=disable&connect_timeout=2", cur, sealer)
 	if bad.OK || bad.Connected || len(bad.Problems) != 1 || strings.Contains(bad.Problems[0].Message, "Very-Secret-9") {
 		t.Fatalf("连不上：%+v", bad)
+	}
+}
+
+// 知识库平台换库：按它自己的迁移脚本看表结构；Agent 的库和知识库平台的库互相不能换过去。
+func TestProbeKnowledgePlatform(t *testing.T) {
+	ctx := context.Background()
+	kb := Program{Name: "SimpleOps Knowledge", Database: storage.KnowledgeDatabase, NeedVector: true, Set: kbstore.Migrations}
+	curConn := schemaConnWith(t, &kbstore.Migrations)
+	cur := Current{DB: openConn(t, curConn), Conn: curConn}
+
+	empty := RunProbeFor(ctx, kb, schemaConn(t, false), cur, nil)
+	if !empty.OK || empty.Contents.Kind != ContentsEmpty || empty.Schema.Latest == 0 || empty.Schema.Pending != empty.Schema.Latest {
+		t.Fatalf("空库：%+v", empty)
+	}
+	if empty.VectorVersion == "" {
+		t.Fatalf("知识库平台要报告 pgvector 版本：%+v", empty)
+	}
+
+	otherKB := schemaConnWith(t, &kbstore.Migrations)
+	openConn(t, otherKB).SQL.ExecContext(ctx, `INSERT INTO users (username, display_name, role, password_hash, is_root) VALUES ('SimpleOps', '', 'admin', 'x', true)`)
+	p := RunProbeFor(ctx, kb, otherKB, cur, nil)
+	if !p.OK || p.Contents.Kind != ContentsSimpleOps || p.Contents.Users != 1 || p.Schema.Pending != 0 {
+		t.Fatalf("已有知识库平台数据的库：%+v", p)
+	}
+
+	agentConn := schemaConn(t, true)
+	if p := RunProbeFor(ctx, kb, agentConn, cur, nil); p.OK || p.Contents.Sibling == "" {
+		t.Fatalf("Agent 的库不能给知识库平台用：%+v", p)
+	}
+	agentCur := Current{DB: openConn(t, agentConn), Conn: agentConn}
+	if p := RunProbe(ctx, otherKB, agentCur, nil); p.OK || p.Contents.Sibling == "" {
+		t.Fatalf("知识库平台的库不能给 Agent 用：%+v", p)
 	}
 }
 

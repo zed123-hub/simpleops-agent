@@ -1,14 +1,13 @@
 <!--
   页面总布局：
   ┌──────────┬──────────────────────────────────────┬──────────────────┐
-  │ 左侧栏    │ 当前页面：对话 / 故障 / 知识库 / 资源管理 │ 右侧内置浏览器     │
+  │ 左侧栏    │ 当前页面：对话 / 故障 / 任务 / 资源管理   │ 右侧内置浏览器     │
   │ 会话树    │ （设定从左下角头像菜单进入）             │（点来源链接时出现）│
   │ 头像菜单  │                                      │                  │
   └──────────┴──────────────────────────────────────┴──────────────────┘
   全局：右键菜单、轻提示。
   地址栏：#/incidents/12 直接打开“故障”页面的 12 号故障（通知邮件里的链接）；
           #/tasks/3/runs/8 直接打开 3 号任务的第 8 次运行（任务结果通知里的链接）；
-          #/knowledge/5 直接打开知识库的 5 号文档；
           #/devworks/2/stages/4 直接打开 2 号开发单的 4 号阶段（运维开发助手）。
 
   登录（设计见 docs/design/12 4.2 节）：启动时读 /me——
@@ -17,6 +16,8 @@
     正常                       → 进入主界面；页面按角色隐藏没有权限的按钮（后端也会检查）
   用着用着收到 401（登录过期、被根账号停用或重置密码）时自动回到登录页。
   服务器没配安装令牌（本机开发）时 /me 直接返回“本机开发”，不用登录。
+
+  知识库是单独的平台（SimpleOps Knowledge）：Agent 里没有知识库页面，侧栏“知识库”在新标签页打开平台网页。
 
   首次使用引导（docs/design/16）：进主界面后读 /me/onboarding——
     管理员 + 新装 + 必需项没配齐 + 没走完也没点“以后再说” → 自动打开引导（整页，OnboardingWizard）；
@@ -30,21 +31,25 @@ import type { Me, Scope } from './api/types'
 import ChangePasswordDialog from './features/auth/ChangePasswordDialog.vue'
 import ForcePasswordView from './features/auth/ForcePasswordView.vue'
 import LoginView from './features/auth/LoginView.vue'
+import SetupDatabaseView from './features/setup/SetupDatabaseView.vue'
+import { loadSetupInfo, type SetupInfo } from './features/setup/setup'
 import BrowserPanel from './features/browser/BrowserPanel.vue'
 import ChatView from './features/chat/ChatView.vue'
 import DevWorksView from './features/devworks/DevWorksView.vue'
 import { displayTitle, isBlankConversation, useConversations } from './features/conversations/useConversations'
 import IncidentsView from './features/incidents/IncidentsView.vue'
-import KnowledgeView from './features/knowledge/KnowledgeView.vue'
 import FirstVisitCard from './features/onboarding/FirstVisitCard.vue'
 import GuideBar from './features/onboarding/GuideBar.vue'
 import OnboardingWizard from './features/onboarding/OnboardingWizard.vue'
 import TasksView from './features/tasks/TasksView.vue'
+import KnowledgePage from './features/kbconnect/KnowledgePage.vue'
 import ResourcePanel from './features/resources/ResourcePanel.vue'
 import type { ResourceFocus, ResourceSection } from './features/resources/sections'
 import SettingsView, { type SettingsSection } from './features/settings/SettingsView.vue'
 import Sidebar, { type Tab } from './features/sidebar/Sidebar.vue'
 import { rememberBeforeReload, t } from './shared/i18n'
+import { knownScopes } from './shared/scopes'
+import { reloadKnowledgeLink } from './shared/knowledgeLink'
 import { devAssistantOn, isAdmin, meState, reloadMe } from './shared/me'
 import { modelState, reloadModels } from './shared/models'
 import {
@@ -67,20 +72,21 @@ const SCOPE_KEY = 'simpleops-agent-scope'
 const COLLAPSED_KEY = 'simpleops-agent-sidebar-collapsed'
 
 /** 现在显示哪一层：连接中 / 登录页 / 先改密码 / 连不上服务器 / 主界面 */
-type Phase = 'checking' | 'login' | 'password' | 'offline' | 'ready'
+type Phase = 'checking' | 'setup' | 'login' | 'password' | 'offline' | 'ready'
 const phase = ref<Phase>('checking')
 const loginNotice = ref('')
+/** 还没接数据库时：程序名、要建的库名等（见 SetupDatabaseView） */
+const setupInfo = ref<SetupInfo | null>(null)
 const showChangePassword = ref(false)
 
-/** 地址栏对应的页面：#/incidents… 是故障，#/tasks… 是任务，#/devworks… 是开发，#/knowledge… 是知识库 */
+/** 地址栏对应的页面：#/incidents… 是故障，#/tasks… 是任务，#/devworks… 是开发 */
 function tabFromHash(): Tab | null {
   if (window.location.hash.startsWith('#/incidents')) return 'incidents'
   if (window.location.hash.startsWith('#/tasks')) return 'tasks'
   if (window.location.hash.startsWith('#/devworks')) return 'devworks'
-  if (window.location.hash.startsWith('#/knowledge')) return 'knowledge'
   return null
 }
-const hashTabs: Tab[] = ['incidents', 'tasks', 'devworks', 'knowledge']
+const hashTabs: Tab[] = ['incidents', 'tasks', 'devworks']
 
 const tab = ref<Tab>(tabFromHash() ?? 'chat')
 /** 打开设定前所在的页面（设定里点“返回”回到这里） */
@@ -133,18 +139,25 @@ if (restore?.conversationId) {
 }
 const activeConversation = computed(() => store.conversations.value.find((c) => c.id === store.activeId.value) ?? null)
 const activeTitle = computed(() => (activeConversation.value ? displayTitle(activeConversation.value) : ''))
-/** 当前项目登记的环境（知识库按环境分库，库名、换库时的目标从这里取） */
-const projectEnvironments = computed(() =>
-  scopes.value
-    .filter((s) => s.project_id === scope.value?.project_id)
-    .map((s) => ({ id: s.environment, name: s.environment_name || s.environment, color: s.color })),
-)
 
 /** 启动：先确认登录状态，再进主界面 */
+/** 数据库接好、程序重启完：回到登录页 */
+function onSetupDone() {
+  clearToken()
+  loginNotice.value = t('数据库已经接好。用默认管理员 SimpleOps / SimpleOps 登录，然后尽快改密码。')
+  void start()
+}
+
 async function start() {
   phase.value = 'checking'
   loadError.value = ''
   try {
+    // 还没接数据库（刚装好）：先到“连接数据库”页面
+    setupInfo.value = await loadSetupInfo()
+    if (setupInfo.value) {
+      phase.value = 'setup'
+      return
+    }
     const me = await reloadMe()
     if (me.install) {
       // 安装令牌只给服务器上的脚本用，网页必须用账号登录
@@ -170,6 +183,7 @@ async function enterApp() {
   phase.value = 'ready'
   loadError.value = ''
   const models = reloadModels(false) // 对话输入框的模型选择要用；失败也不影响别的
+  void reloadKnowledgeLink() // 侧栏“知识库”、来源里“在知识库中打开”要用
   try {
     await loadScopes()
   } catch (e) {
@@ -257,7 +271,7 @@ function onAuthExpired() {
   clearToken()
   meState.me = null
   showChangePassword.value = false
-  loginNotice.value = wasIn ? t('登录已过期，或账号被停用、密码被重置，请重新登录。') : ''
+  if (wasIn) loginNotice.value = t('登录已过期，或账号被停用、密码被重置，请重新登录。') // 别的情况保留已有的提示（例如刚接好数据库）
   phase.value = 'login'
 }
 // 根账号重置了你的密码（还在登录中）：先改密码
@@ -284,10 +298,9 @@ function manageScopes() {
   openResources('scopes')
 }
 
-/** 上手检查里的链接：去资源管理某一栏或知识库（设定里的分区由设定页自己切换） */
+/** 上手检查里的链接：去资源管理某一栏（设定里的分区由设定页自己切换） */
 function goTo(target: CheckTarget) {
   if (target.page === 'resources') openResources(target.section)
-  else if (target.page === 'knowledge') tab.value = 'knowledge'
   else openSettings(target.section)
 }
 
@@ -301,6 +314,7 @@ async function onResourcesChanged() {
 /** 载入项目环境列表（资源管理里改了登记后也会调用） */
 async function loadScopes() {
   scopes.value = (await listScopes()).scopes
+  knownScopes.value = scopes.value
   if (!scope.value && scopes.value.length > 0) changeScope(`${scopes.value[0].project_id}/${scopes.value[0].environment}`)
 }
 
@@ -324,7 +338,7 @@ async function newChat() {
   }
 }
 
-// 地址栏和页面保持一致：打开 #/incidents…、#/tasks…、#/knowledge… 时切到对应页面；离开时清掉地址栏里的这一段。
+// 地址栏和页面保持一致：打开 #/incidents…、#/tasks…、#/devworks… 时切到对应页面；离开时清掉地址栏里的这一段。
 function onHashChange() {
   const next = tabFromHash()
   if (next) tab.value = next
@@ -355,6 +369,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="phase === 'checking'" class="boot muted">{{ t('正在连接服务器…') }}</div>
+  <SetupDatabaseView v-else-if="phase === 'setup' && setupInfo" :info="setupInfo" @done="onSetupDone" />
   <LoginView v-else-if="phase === 'login'" :notice="loginNotice" @logged-in="onLoggedIn" />
   <ForcePasswordView v-else-if="phase === 'password' && meState.me" :me="meState.me" @changed="onPasswordChanged" @logout="signOut" />
   <div v-else-if="phase === 'offline'" class="boot">
@@ -418,12 +433,7 @@ onBeforeUnmount(() => {
         <IncidentsView v-else-if="tab === 'incidents'" :scope="scope" :timezone="timezone" @open-alerts="openResources('alerts')" />
         <TasksView v-else-if="tab === 'tasks'" :scope="scope" :timezone="timezone" />
         <DevWorksView v-else-if="tab === 'devworks'" :scope="scope" :timezone="timezone" />
-        <KnowledgeView
-          v-else-if="tab === 'knowledge'"
-          :scope="scope"
-          :environments="projectEnvironments"
-          @open-models="openSettings('model')"
-        />
+        <KnowledgePage v-else-if="tab === 'knowledge'" :scope="scope" :scopes="scopes" @open-settings="openSettings('knowledge')" @open-resources="openResources('mcp')" />
         <ResourcePanel v-else :scope="scope" :focus="resourceFocus" @changed="onResourcesChanged" @open-settings="openSettings('notify')" />
       </template>
     </main>

@@ -125,3 +125,45 @@ func TestEditorReplaceAll(t *testing.T) {
 		t.Fatalf("替换后应立即生效，项目名是 %q", project.Name)
 	}
 }
+
+// 一套 Agent 只管一个项目：不能新增项目、不能改项目 ID、不能删掉最后一个；改名字和描述可以。
+func TestEditorSingleProject(t *testing.T) {
+	editor, inv, _, _ := newTestEditor(t)
+	editor.SingleProject = true
+	if len(inv.Projects()) != 1 {
+		t.Fatalf("测试数据应该只有一个项目，现在 %d 个", len(inv.Projects()))
+	}
+
+	err := editor.Apply(Change{Op: OpAdd, Kind: KindProject, Item: []byte(`{"id": "other", "name": "别的项目", "environments": []}`)})
+	if err == nil || !strings.Contains(err.Error(), "只管一个项目") {
+		t.Fatalf("新增第二个项目应被拒绝：%v", err)
+	}
+	if err := editor.Apply(Change{Op: OpDelete, Kind: KindProject, ID: "demo"}); err == nil {
+		t.Fatalf("删掉唯一的项目应被拒绝：%v", err)
+	}
+	doc, _ := editor.Document()
+	if err := editor.ReplaceAll([]byte(strings.Replace(string(doc), `"id": "demo"`, `"id": "demo2"`, 1))); err == nil || !strings.Contains(err.Error(), "ID 建好后不能改") {
+		t.Fatalf("改项目 ID 应被拒绝：%v", err)
+	}
+	renamed := strings.Replace(string(doc), "演示项目", "支付系统", 1)
+	if err := editor.ReplaceAll([]byte(renamed)); err != nil {
+		t.Fatalf("改项目名字应该可以：%v", err)
+	}
+	if project, _ := inv.Project("demo"); project.Name != "支付系统" {
+		t.Fatalf("改名没生效：%q", project.Name)
+	}
+}
+
+// 以前的版本留下的多项目登记：可以删到一个，不能再加。
+func TestCheckSingleProjectLegacy(t *testing.T) {
+	two := File{Projects: []Project{{ID: "a"}, {ID: "b"}}}
+	if msg := checkSingleProject(two, File{Projects: []Project{{ID: "a"}}}); msg != "" {
+		t.Fatalf("删到一个应该可以：%s", msg)
+	}
+	if msg := checkSingleProject(two, two); msg != "" {
+		t.Fatalf("不动项目、只改别的应该可以：%s", msg)
+	}
+	if msg := checkSingleProject(two, File{Projects: []Project{{ID: "a"}, {ID: "b"}, {ID: "c"}}}); msg == "" {
+		t.Fatal("再加一个应该被拒绝")
+	}
+}

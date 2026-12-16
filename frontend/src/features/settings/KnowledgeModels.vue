@@ -231,7 +231,7 @@ const dateText = (iso?: string | null) => (iso ? new Date(iso).toLocaleString(da
 
   <KnowledgeEmbeddingEditor v-if="settings && editing === 'embedding'" :settings="settings" @close="editing = ''" @saved="onSaved" />
   <KnowledgeRerankEditor v-if="settings && editing === 'rerank'" :settings="settings" @close="editing = ''" @saved="onSaved" />
-  <KnowledgeVisionEditor v-if="settings && editing === 'vision'" :settings="settings" @close="editing = ''" @saved="onSaved" />
+  <KnowledgeVisionEditor v-if="settings && editing === 'vision'" :saved="settings.vision" :presets="settings.vision_providers" @close="editing = ''" @saved="onSaved" />
 </template>
 
 <style scoped>

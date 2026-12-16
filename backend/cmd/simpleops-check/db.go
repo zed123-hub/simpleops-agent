@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -38,15 +39,19 @@ func checkDatabase(c *checker, cfg *config.Config, verbose bool) {
 	defer cancel()
 	// 网页上换过数据库地址时（data_dir/database.json），检查换过的那个库，和服务连的一致。
 	connString, addr, err := dbswitch.ActiveConn(cfg.DataDir, cfg.Database.ConnString)
+	if errors.Is(err, config.ErrNoDatabase) {
+		// 程序和数据库是分开的：安装时不接数据库，装好后在网页上接。这不算失败。
+		c.note("还没有接数据库：用浏览器打开网页，用默认管理员 SimpleOps / SimpleOps 登录，第一页填数据库地址")
+		return
+	}
 	if err != nil {
 		c.fail("数据库连接串（%s）：%v", cfg.Database.URLRef, err)
 		return
 	}
 	if !addr.Install {
-		c.pass("用的是网页上换过的数据库地址 %s（不是安装时的 %s 里那个；内置数据库的自动备份备的是安装时的库，新库的备份由它的管理员负责）",
-			addr.Target, cfg.Database.URLRef)
+		c.pass("用的是网页上接的数据库地址 %s（加密存在 %s/database.json）", addr.Target, cfg.DataDir)
 	}
-	db, err := storage.Open(ctx, connString, storage.Options{MaxOpenConns: 2})
+	db, err := storage.Open(ctx, connString, storage.Options{MaxOpenConns: 2, Database: storage.AgentDatabase})
 	if err != nil {
 		c.fail("数据库：%v", err)
 		return

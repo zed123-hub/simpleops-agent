@@ -105,3 +105,22 @@ func TestLogsGuideOnlyWithTool(t *testing.T) {
 		}
 	}
 }
+
+// “其他环境”一节：只有一个环境时不写；能跨环境查时列出环境和规则；没人看着时只写只查当前环境；隔离的环境写明查不了。
+func TestOtherEnvironmentsSection(t *testing.T) {
+	if got := otherEnvironments(&tools.Toolset{}); got != "" {
+		t.Fatalf("只有一个环境时不该写：%q", got)
+	}
+	stg := inventory.ScopeSummary{Scope: inventory.Scope{ProjectID: "demo", Environment: "stg"}, EnvironmentName: "预发环境", Description: "上线前验证"}
+	prod := inventory.ScopeSummary{Scope: inventory.Scope{ProjectID: "demo", Environment: "prod"}, EnvironmentName: "生产环境"}
+	got := otherEnvironments(&tools.Toolset{OtherEnvs: []inventory.ScopeSummary{stg}, Isolated: []inventory.ScopeSummary{prod}, Compare: true})
+	for _, want := range []string{"stg「预发环境」：上线前验证", "prod「生产环境」：设置了不允许别的环境来查", "environment 参数", "compare_environments", "预期差异"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("缺少 %q：\n%s", want, got)
+		}
+	}
+	got = otherEnvironments(&tools.Toolset{Isolated: []inventory.ScopeSummary{prod}, CrossEnvOff: true})
+	if !strings.Contains(got, "只查当前环境") || strings.Contains(got, "environment 参数") {
+		t.Fatalf("没人看着时只写只查当前环境：\n%s", got)
+	}
+}

@@ -153,6 +153,7 @@ type Input struct {
 	MaxIterations  int        `json:"max_iterations"`
 	MaxTokens      int        `json:"max_tokens"`
 	TimeoutMinutes int        `json:"timeout_minutes"`
+	CrossEnv       bool       `json:"cross_env"` // 允许查别的环境（环境比对用）
 	NotifyMode     string     `json:"notify_mode"`
 	DailyLimit     int        `json:"daily_limit"`
 }
@@ -210,6 +211,7 @@ func (s *Service) fill(ctx context.Context, t *Task, in Input) error {
 		return fmt.Errorf("%w：最多 token 只能是 1000～%d", ErrInvalid, maxTokensLimit)
 	}
 	t.MaxTokens = tokens
+	t.CrossEnv = in.CrossEnv
 
 	switch in.NotifyMode {
 	case "":
@@ -312,7 +314,7 @@ func (s *Service) Update(ctx context.Context, id uint, in Input, by string) (*Ta
 	t.UpdatedBy = by
 	contentChanged := old.Instructions != t.Instructions || old.ResultFormat != t.ResultFormat ||
 		!sameIDs(old.SkillIDs, t.SkillIDs) || old.MaxIterations != t.MaxIterations ||
-		old.MaxTokens != t.MaxTokens || old.TimeoutMinutes != t.TimeoutMinutes
+		old.MaxTokens != t.MaxTokens || old.TimeoutMinutes != t.TimeoutMinutes || old.CrossEnv != t.CrossEnv
 	loc := s.location(t.ProjectID, t.Environment)
 	switch t.TriggerKind {
 	case TriggerSchedule:

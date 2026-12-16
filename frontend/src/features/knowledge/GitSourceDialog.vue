@@ -45,7 +45,8 @@ const form = reactive({
   every: s?.schedule.every ?? 'day',
   time: s?.schedule.time || '03:00',
   weekdays: s?.schedule.weekdays?.length ? [...s.schedule.weekdays] : [1],
-  notify_mode: s?.notify_mode ?? 'failure',
+  // 知识库平台还没有通知渠道（通知在 Agent 里），同步结果只在“同步记录”里看，所以新绑定的默认不通知。
+  notify_mode: s?.notify_mode ?? 'none',
   notify_environment: s?.notify_environment ?? '',
   enabled: s?.enabled ?? true,
 })
@@ -160,7 +161,7 @@ async function save() {
 
 const tzHint = computed(() =>
   common.value
-    ? t('按“按哪个环境的通知规则发”选的那个环境的时区算；没选时按服务器时区')
+    ? t('按上面选的环境的时区算；没选时按服务器时区')
     : t('按{v}的时区算', { v: props.environments.find((e) => e.id === props.library.environment)?.name || props.library.environment }),
 )
 const canSave = computed(() => form.repo_url.trim() !== '' && (editing.value || !!props.folder || form.new_folder.trim() !== '') && (form.every !== 'week' || form.weekdays.length > 0))
@@ -227,22 +228,14 @@ const canSave = computed(() => form.repo_url.trim() !== '' && (editing.value || 
         <label v-if="editing && form.every !== 'manual'" class="check"><input v-model="form.enabled" type="checkbox" /> {{ t('开启定时同步（关掉后只能手动同步）') }}</label>
       </div>
 
-      <div class="field">
-        <span>{{ t('通知') }}</span>
-        <select v-model="form.notify_mode">
-          <option value="failure">{{ t('只在失败时通知') }}</option>
-          <option value="always">{{ t('每次同步都通知') }}</option>
-          <option value="none">{{ t('不通知') }}</option>
-        </select>
-      </div>
-      <label v-if="common && form.notify_mode !== 'none'" class="field">
-        <span>{{ t('按哪个环境的通知规则发') }}</span>
+      <label v-if="common" class="field">
+        <span>{{ t('定时按哪个环境的时区') }}</span>
         <select v-model="form.notify_environment">
-          <option value="">{{ t('不发（没选环境）') }}</option>
+          <option value="">{{ t('服务器时区') }}</option>
           <option v-for="e in environments" :key="e.id" :value="e.id">{{ e.name }}</option>
         </select>
       </label>
-      <p v-if="form.notify_mode !== 'none'" class="small muted wide">{{ t('发到环境里“任务结果”通知规则对应的渠道；通知里不写仓库地址。') }}</p>
+      <p class="small muted wide">{{ t('同步成功或失败都不发通知，结果在文件夹菜单的“同步记录”里看。') }}</p>
 
       <label v-if="!editing && !folder" class="field">
         <span>{{ t('放进新文件夹') }}</span>

@@ -18,9 +18,12 @@ func (inv *Inventory) Scopes() []ScopeSummary {
 				Scope:           Scope{ProjectID: project.ID, Environment: env.ID},
 				ProjectName:     project.Name,
 				EnvironmentName: env.Name,
+				ProjectDesc:     project.Description,
+				Description:     env.Description,
 				Timezone:        env.Timezone,
 				Color:           env.Color,
 				AnswerLanguage:  env.AnswerLanguage,
+				Isolated:        env.Isolated,
 			})
 		}
 	}
@@ -32,9 +35,12 @@ type ScopeSummary struct {
 	Scope
 	ProjectName     string `json:"project_name"`
 	EnvironmentName string `json:"environment_name"`
+	ProjectDesc     string `json:"project_description,omitempty"`
+	Description     string `json:"description,omitempty"` // 环境的说明
 	Timezone        string `json:"timezone"`
 	Color           string `json:"color,omitempty"`           // 色点颜色，空表示没选（灰色）
 	AnswerLanguage  string `json:"answer_language,omitempty"` // 无人提问时的答复语言，空表示中文
+	Isolated        bool   `json:"isolated,omitempty"`        // 不允许从别的环境来查
 }
 
 // Environment 找到一个环境。找不到时返回错误。
@@ -252,4 +258,12 @@ func (inv *Inventory) Project(projectID string) (*Project, error) {
 		}
 	}
 	return nil, fmt.Errorf("资源登记里没有项目 %q", projectID)
+}
+
+// Projects 列出所有项目（知识库平台用：没有环境的项目也有通用库）。返回的是副本。
+func (inv *Inventory) Projects() []Project {
+	file := inv.current()
+	out := make([]Project, len(file.Projects))
+	copy(out, file.Projects)
+	return out
 }

@@ -36,7 +36,7 @@ func TestKnowledgeProbeListsMatchingDocuments(t *testing.T) {
 		}
 	}
 
-	probe := env.service.probeKnowledge(ctx, env.scope, "主机磁盘满处理", nil)
+	probe := env.service.probeKnowledge(ctx, env.scope, "主机磁盘满处理", true)
 	hint := probe.hint()
 	if !strings.Contains(hint, "《磁盘满处理.md》") || !strings.Contains(hint, "search_knowledge") {
 		t.Fatalf("应该列出磁盘满处理并提醒先检索：%q", hint)
@@ -47,17 +47,16 @@ func TestKnowledgeProbeListsMatchingDocuments(t *testing.T) {
 	if !probe.titleMatch || len(probe.docIDs) != 1 {
 		t.Fatalf("“磁盘”出现在标题里，应该算对得上：%+v", probe)
 	}
-	if p := env.service.probeKnowledge(ctx, env.scope, "df -h 是做什么的", nil); p == nil || p.titleMatch {
+	if p := env.service.probeKnowledge(ctx, env.scope, "df -h 是做什么的", true); p == nil || p.titleMatch {
 		t.Fatalf("只碰上正文、标题对不上时只列标题，不算对得上：%+v", p)
 	}
-	if p := env.service.probeKnowledge(ctx, env.scope, "今天天气怎么样", nil); p.hint() != "" {
+	if p := env.service.probeKnowledge(ctx, env.scope, "今天天气怎么样", true); p.hint() != "" {
 		t.Fatalf("没有匹配的文档时不应该加提示：%+v", p)
 	}
-	off := offSwitches{tools.NameSearchKnowledge: true}
-	if p := env.service.probeKnowledge(ctx, env.scope, "主机磁盘满处理", off); p != nil {
-		t.Fatalf("检索工具被停用时不应该粗查：%+v", p)
+	if p := env.service.probeKnowledge(ctx, env.scope, "主机磁盘满处理", false); p != nil {
+		t.Fatalf("本轮没有检索工具（停用或没接知识库）时不应该粗查：%+v", p)
 	}
-	if p := env.service.probeKnowledge(ctx, env.scope, attachmentOnlyQuestion, nil); p != nil {
+	if p := env.service.probeKnowledge(ctx, env.scope, attachmentOnlyQuestion, true); p != nil {
 		t.Fatalf("只发附件时不应该粗查：%+v", p)
 	}
 }
@@ -86,12 +85,12 @@ func TestAnsweredWithoutKnowledge(t *testing.T) {
 		{"P1 must be answered within 5 minutes [E1]. The knowledge base runbook says so.", []evidence.Evidence{reused}, false},
 	}
 	for _, c := range cases {
-		if got := env.service.answeredWithoutKnowledge(c.answer, c.items, nil); got != c.want {
+		if got := env.service.answeredWithoutKnowledge(c.answer, c.items, true); got != c.want {
 			t.Errorf("%q：得到 %v，应为 %v", c.answer, got, c.want)
 		}
 	}
-	if env.service.answeredWithoutKnowledge("知识库里没有。", nil, offSwitches{tools.NameSearchKnowledge: true}) {
-		t.Error("检索工具停用时不算")
+	if env.service.answeredWithoutKnowledge("知识库里没有。", nil, false) {
+		t.Error("本轮没有检索工具（停用或没接知识库）时不算")
 	}
 }
 

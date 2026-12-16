@@ -1,10 +1,11 @@
 <!--
   “设定”页面：从左下角头像菜单进入。左边一列分区，右边内容。设定里只放“全局和个人”的东西，
   和左侧栏选的环境无关（只对当前环境生效的 MCP、内置工具开关挪到了资源管理）：
-    常用    上手检查（Agent 能不能用、还缺什么）、模型（对话 / 知识库向量 / 重排，所有要填 key 的模型）、用量
-    Agent   技能、并发与重试（管理员：同时回答几个、模型限流时自动重试几次）、联网资料（管理员：按版本查官方发布说明和漏洞）
+    常用    上手检查（Agent 能不能用、还缺什么）、模型（对话模型、聊天图片理解模型）、用量
+    Agent   技能、知识库（管理员：接自家的知识库平台）、并发与重试（管理员：同时回答几个、模型限流时自动重试几次）、
+            联网资料（管理员：按版本查官方发布说明和漏洞）
     系统    通知（管理员：邮件、飞书、企业微信、钉钉等渠道）、用户管理（只有根账号）、数据库、操作日志（管理员）
-  外观（浅色 / 深色 / 黑色）只在头像菜单里改；知识库的检索参数在知识库页的“设置”标签。
+  外观（浅色 / 深色 / 黑色）只在头像菜单里改；知识库自己的模型、检索参数在知识库平台里改。
   看不到的分区：没有权限的直接不显示（后端每个接口也会再查一次）。
   分区说明放在鼠标悬停提示里，左栏只占一行，内容区靠左、不居中；内容最大宽度随屏幕变宽（theme.css 的 --page-width）。
 -->
@@ -17,6 +18,7 @@ import type { CheckTarget } from '../../shared/readiness'
 import Icon from '../../shared/ui/Icon.vue'
 import AuditSection from './AuditSection.vue'
 import DatabaseSection from './DatabaseSection.vue'
+import KnowledgePlatformSection from './KnowledgePlatformSection.vue'
 import ModelSection from './ModelSection.vue'
 import NotifySection from './NotifySection.vue'
 import OnboardingSection from './OnboardingSection.vue'
@@ -26,7 +28,7 @@ import UsageSection from './UsageSection.vue'
 import UsersSection from './UsersSection.vue'
 import VendorDocsSection from './VendorDocsSection.vue'
 
-export type SettingsSection = 'onboarding' | 'model' | 'usage' | 'skills' | 'runtime' | 'vendor' | 'notify' | 'users' | 'database' | 'audit'
+export type SettingsSection = 'onboarding' | 'model' | 'usage' | 'skills' | 'knowledge' | 'runtime' | 'vendor' | 'notify' | 'users' | 'database' | 'audit'
 
 const props = defineProps<{ section: SettingsSection; scope: Scope | null }>()
 const emit = defineEmits<{
@@ -49,7 +51,7 @@ const groups: { label: string; items: Item[] }[] = [
     label: t('常用'),
     items: [
       { id: 'onboarding', label: t('上手检查'), icon: 'check', hint: t('Agent 能不能用、还缺什么') },
-      { id: 'model', label: t('模型'), icon: 'model', hint: t('对话、知识库向量、重排模型和各自的 API Key') },
+      { id: 'model', label: t('模型'), icon: 'model', hint: t('对话模型、图片理解模型和各自的 API Key') },
       { id: 'usage', label: t('用量'), icon: 'chart', hint: t('各模型的 token 输入 / 输出') },
     ],
   },
@@ -57,6 +59,7 @@ const groups: { label: string; items: Item[] }[] = [
     label: 'Agent',
     items: [
       { id: 'skills', label: t('技能'), icon: 'book', hint: t('排查步骤') },
+      { id: 'knowledge', label: t('知识库'), icon: 'database', hint: t('接自家的知识库平台 SimpleOps Knowledge'), visible: () => isAdmin.value },
       { id: 'runtime', label: t('并发与重试'), icon: 'settings', hint: t('同时回答几个、模型限流时自动重试几次'), visible: () => isAdmin.value },
       { id: 'vendor', label: t('联网资料'), icon: 'globe', hint: t('按实际版本查软件官方的发布说明和已知漏洞（默认关）'), visible: () => isAdmin.value },
     ],
@@ -122,6 +125,7 @@ function go(target: CheckTarget) {
         <ModelSection v-else-if="section === 'model'" />
         <UsageSection v-else-if="section === 'usage'" />
         <SkillsSection v-else-if="section === 'skills'" />
+        <KnowledgePlatformSection v-else-if="section === 'knowledge'" />
         <RuntimeSection v-else-if="section === 'runtime'" />
         <VendorDocsSection v-else-if="section === 'vendor'" />
         <NotifySection v-else-if="section === 'notify'" @go="go" />

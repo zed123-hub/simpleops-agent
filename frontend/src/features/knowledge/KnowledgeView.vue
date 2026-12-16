@@ -218,6 +218,15 @@ function readHash() {
   if (m) {
     tab.value = 'docs'
     openDocId.value = Number(m[1])
+    return
+  }
+  // #/knowledge?lib=common|env：从 SimpleOps Agent 跳来时指定打开哪个库
+  const lib = window.location.hash.match(/^#\/knowledge\?lib=(env|common)/)
+  if (lib) {
+    tab.value = 'docs'
+    libTab.value = lib[1] as 'env' | 'common'
+    openDocId.value = null
+    history.replaceState(null, '', '#/knowledge')
   }
 }
 function openDoc(id: number | null) {

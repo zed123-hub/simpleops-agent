@@ -6,6 +6,7 @@
 //	query_prometheus      查询 Prometheus 指标
 //	query_logs            查询日志（Loki 等，见 logsource 包），只在环境里登记了日志来源时提供（见 query_logs.go）
 //	run_readonly_command  在登记的主机上执行只读命令
+//	compare_environments  在几个环境的对应主机上执行同一条只读命令并比较输出（有别的环境可查时提供，见 compare_environments.go）
 //	search_knowledge      检索知识库
 //	load_skill            加载运维人员写好的技能（排查步骤），只在有可加载的技能时提供（见 load_skill.go）
 //	read_attachment       按行读取用户在本会话上传的附件，只在会话里有附件时提供（见 read_attachment.go）
@@ -20,7 +21,8 @@
 // 项目特有的中间件（Grafana、CloudWatch……）由项目方提供 MCP 服务接入，Agent 不内置。
 //
 // 每个工具都遵守同样的约定：
-//  1. 只能访问本轮对话所在“项目 + 环境”里登记过的资源；
+//  1. 只能访问本轮对话所在“项目 + 环境”里登记过的资源；内置只读工具可以按 environment 参数
+//     查同一项目别的环境（用那个环境的资源和凭据，规矩见 crossenv.go）；
 //  2. 每执行一次就在 evidence.Recorder 里留下一条证据（成功、无数据、失败、被拒绝都记）；
 //  3. 把证据编号放进返回结果，让模型在答复里用 [E1] 注明出处；
 //  4. 查询失败不返回 Go 错误，而是把失败原因作为结果交给模型，
@@ -39,8 +41,8 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/connector/sshexec"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
 	"github.com/zed123-hub/simpleops-agent/internal/productdocs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 	"github.com/zed123-hub/simpleops-agent/internal/vendordocs"
 )
 
@@ -80,7 +82,7 @@ func BuiltinLabel(name string) string {
 type Deps struct {
 	Inventory *inventory.Inventory
 	SSH       *sshexec.Executor
-	Knowledge rag.Searcher       // 知识库检索（为 nil 时 search_knowledge 返回“知识库未启用”）
+	Knowledge knowledge.Searcher // 知识库检索：自家知识库 + 勾成知识库的 MCP（为 nil 或当前环境一个都没接时不提供 search_knowledge）
 	MCP       *mcpclient.Manager // 为 nil 时不加载任何 MCP 工具
 	// ProductDocs 是 SimpleOps 官方文档（联网按版本取，断网读安装包副本）。为 nil 时不提供 read_simpleops_docs。
 	ProductDocs *productdocs.Docs
@@ -88,6 +90,8 @@ type Deps struct {
 	VendorDocs        *vendordocs.Service
 	PrometheusTimeout time.Duration
 	LogTimeout        time.Duration // 查日志的超时，为 0 时用 30 秒
+	// Auditor 记跨环境查询的操作日志（crossenv.go）。为 nil 时只写日志。
+	Auditor *Auditor
 }
 
 // Switches 是设定页面上的工具开关（capability.Set 实现了它）。
@@ -114,8 +118,17 @@ type Turn struct {
 	Skills []SkillDoc
 	// Attachments 是会话里的附件，为空时不提供 read_attachment 工具。附件是用户自己给的材料，不受工具开关影响。
 	Attachments []AttachmentDoc
-	// Unattended 为 true 表示没有人看着（任务、故障自动调查）：联网查官方资料要在设定里单独允许。
+	// Unattended 为 true 表示没有人看着（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
+	// 也不能查别的环境（除非 CrossEnv）。
 	Unattended bool
+	// CrossEnv 为 true 表示没人看着时也允许查同一项目别的环境（打开了“允许查别的环境”的任务，环境比对用）。
+	// 有人看着的会话本来就能查，不看这个。
+	CrossEnv bool
+	// SwitchesFor 读别的环境的工具开关（跨环境查询时那边停用的工具这边也不能用）。为空时当作全部启用。
+	SwitchesFor func(ctx context.Context, scope inventory.Scope) (Switches, error)
+	// Actor 和 ConversationID 记进跨环境查询的操作日志：谁问的、哪个会话。
+	Actor          string
+	ConversationID uint
 }
 
 // Toolset 是一轮对话可用的全部工具。
@@ -131,7 +144,16 @@ type Toolset struct {
 	Logs bool
 	// VendorDocs 为 true 表示本轮提供了 lookup_vendor_docs，提示词据此加上外部官方资料的规则。
 	VendorDocs bool
-	labels     map[string]string
+	// Knowledge 为 true 表示本轮提供了 search_knowledge；为 false（没接知识库或停用了）时提示词换成没有知识库的规则。
+	Knowledge bool
+	// OtherEnvs 是本轮能跨过去查的同一项目别的环境；Isolated 是设了“不允许别的环境来查”的环境；
+	// CrossEnvOff 为 true 表示没人看着、也没打开“允许查别的环境”，只查当前环境（crossenv.go）。提示词据此写“其他环境”一节。
+	// Compare 为 true 表示本轮提供了 compare_environments（环境比对）。
+	Compare     bool
+	OtherEnvs   []inventory.ScopeSummary
+	Isolated    []inventory.ScopeSummary
+	CrossEnvOff bool
+	labels      map[string]string
 }
 
 // Label 返回工具的中文显示名，不认识的工具直接用工具名。
@@ -146,10 +168,19 @@ func (ts *Toolset) Label(name string) string {
 // 每轮对话都会新建一套工具，绑定自己的 runContext，互不干扰。
 type runContext struct {
 	deps     Deps
-	scope    inventory.Scope
-	location *time.Location // 环境时区，用来解析“昨天下午三点”这类时间
+	scope    inventory.Scope // 正在查的环境（跨环境查询时是别的环境，见 crossenv.go）
+	location *time.Location  // 环境时区，用来解析“昨天下午三点”这类时间
 	recorder *evidence.Recorder
 	switches Switches
+	// 下面是跨环境查询用的（crossenv.go）
+	home           inventory.Scope // 会话所在的环境
+	foreign        *foreignEnv     // 正在查别的环境时不为空，证据上标出来
+	unattended     bool
+	crossEnv       bool
+	switchesFor    func(ctx context.Context, scope inventory.Scope) (Switches, error)
+	auditor        *Auditor
+	actor          string
+	conversationID uint
 }
 
 // Output 是所有工具返回给模型的统一格式（会被序列化成 JSON）。
@@ -180,27 +211,43 @@ func Build(ctx context.Context, deps Deps, turn Turn) (*Toolset, error) {
 	if switches == nil {
 		switches = allEnabled{}
 	}
-	rc := &runContext{deps: deps, scope: turn.Scope, location: location, recorder: turn.Recorder, switches: switches}
+	rc := &runContext{deps: deps, scope: turn.Scope, location: location, recorder: turn.Recorder, switches: switches,
+		home: turn.Scope, unattended: turn.Unattended, crossEnv: turn.CrossEnv, switchesFor: turn.SwitchesFor,
+		auditor: deps.Auditor, actor: firstNonEmpty(turn.Actor, "系统"), conversationID: turn.ConversationID}
 
 	builders := []builtinBuilder{
 		{NameListResources, newListResourcesTool},
 		{NameQueryPrometheus, newQueryPrometheusTool},
 		{NameRunCommand, newRunCommandTool},
-		{NameSearchKnowledge, newSearchKnowledgeTool},
+	}
+	// 当前环境没接知识库（没接自家知识库，也没有勾成知识库的 MCP）时不提供 search_knowledge，也不算“停用”：
+	// Agent 不接知识库也能完整使用，提示词里关于知识库的规则一起换掉。
+	if deps.Knowledge != nil && deps.Knowledge.Available(ctx, turn.Scope) {
+		builders = append(builders, builtinBuilder{NameSearchKnowledge, newSearchKnowledgeTool})
 	}
 	// 环境里没登记日志来源时不提供 query_logs（省下工具说明的 token），也不算“停用”
-	if len(deps.Inventory.LogSources(turn.Scope)) > 0 {
+	if anyLogSources(deps.Inventory, turn) {
 		builders = append(builders, builtinBuilder{NameQueryLogs, newQueryLogsTool})
 	}
 	// 官方文档没有可用来源（没填地址、也没有安装包副本）时不提供，也不算“停用”
 	if deps.ProductDocs != nil && deps.ProductDocs.Available() {
 		builders = append(builders, builtinBuilder{NameReadSimpleOpsDocs, newReadSimpleOpsDocsTool})
 	}
+	// 环境比对：有能跨过去查的环境、当前环境没停用只读命令时提供（跟着只读命令的开关走，见 compare_environments.go）
+	if len(reachableEnvironments(deps.Inventory, turn)) > 0 && !switches.BuiltinDisabled(NameRunCommand) {
+		builders = append(builders, builtinBuilder{NameCompareEnvironments, newCompareEnvironmentsTool})
+	}
 	// 联网查官方资料：设定里没打开（无人值守时还要单独允许）就不提供，也不算“停用”
 	if deps.VendorDocs.Available(turn.Unattended) && len(deps.VendorDocs.Enabled()) > 0 {
 		builders = append(builders, builtinBuilder{NameLookupVendorDocs, newLookupVendorDocsTool})
 	}
-	ts := &Toolset{labels: map[string]string{}}
+	ts := &Toolset{labels: map[string]string{}, OtherEnvs: reachableEnvironments(deps.Inventory, turn)}
+	ts.CrossEnvOff = turn.Unattended && !turn.CrossEnv
+	for _, s := range deps.Inventory.Scopes() {
+		if s.ProjectID == turn.Scope.ProjectID && s.Environment != turn.Scope.Environment && s.Isolated {
+			ts.Isolated = append(ts.Isolated, s)
+		}
+	}
 	for name, label := range builtinLabels {
 		ts.labels[name] = label
 	}
@@ -221,6 +268,10 @@ func Build(ctx context.Context, deps Deps, turn Turn) (*Toolset, error) {
 			ts.Logs = true
 		case NameLookupVendorDocs:
 			ts.VendorDocs = true
+		case NameSearchKnowledge:
+			ts.Knowledge = true
+		case NameCompareEnvironments:
+			ts.Compare = true
 		}
 	}
 	if len(turn.Skills) > 0 {
@@ -245,7 +296,7 @@ func Build(ctx context.Context, deps Deps, turn Turn) (*Toolset, error) {
 
 // record 登记一条证据，并返回包含编号的 Output。工具都通过它来留证据。
 func (rc *runContext) record(item evidence.Evidence, data any) Output {
-	saved := rc.recorder.Add(item)
+	saved := rc.add(item)
 	return Output{
 		EvidenceIDs: []string{saved.ID},
 		Status:      string(saved.Status),

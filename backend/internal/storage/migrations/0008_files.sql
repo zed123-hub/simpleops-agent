@@ -1,8 +1,8 @@
--- 0008 知识库多格式、原件保存、聊天附件（设计见 docs/design/15）。
+-- 0008 原件保存、聊天附件（设计见 docs/design/15；知识库那部分在知识库平台自己的数据库里）。
 
 -- ---------- 原件 ----------
 -- 上传的原文件原样保存，点开来源时能看到原件、能下载。
--- 按内容的 sha256 去重：同一个文件传两次（或者既进了知识库又作为聊天附件）只存一份。
+-- 按内容的 sha256 去重：同一个文件传两次只存一份。
 -- 内容按每 1MB 一块存进 stored_file_parts，读写都一块一块地流式进行，50MB 的文件也只占约 1MB 内存。
 -- 原件存在数据库里而不是服务器的目录里：内置数据库和外部数据库两种装法一样，pg_dump 备份也自动带上原件。
 CREATE TABLE stored_files (
@@ -19,20 +19,6 @@ CREATE TABLE stored_file_parts (
     data   bytea NOT NULL,
     PRIMARY KEY (sha256, seq)
 );
-
--- ---------- 知识库版本：原件和显示格式 ----------
--- file_sha256：这一版对应的原件（在页面上新建、在线编辑出来的版本为空；Word / Excel / PPT / PDF 编辑正文后仍指向原件）。
--- format：正文怎么显示——markdown，或 code（代码原文，带行号显示，language 是语言）。
-ALTER TABLE kb_versions ADD COLUMN file_sha256 text REFERENCES stored_files (sha256);
-ALTER TABLE kb_versions ADD COLUMN file_kind text NOT NULL DEFAULT '';
-ALTER TABLE kb_versions ADD COLUMN file_size bigint NOT NULL DEFAULT 0;
-ALTER TABLE kb_versions ADD COLUMN format text NOT NULL DEFAULT 'markdown';
-ALTER TABLE kb_versions ADD COLUMN language text NOT NULL DEFAULT '';
-CREATE INDEX kb_versions_file ON kb_versions (file_sha256) WHERE file_sha256 IS NOT NULL;
-
--- 片段在原件里的位置：page=3 / slide=7 / sheet="容量表" range="A2:E51" / rows=2-51（格式见 docparse/locator.go）。
--- 为空表示按行号定位（Markdown、代码）。
-ALTER TABLE kb_chunks ADD COLUMN locator text NOT NULL DEFAULT '';
 
 -- ---------- 聊天附件 ----------
 -- 上传时先存好（还没发送时 conversation_id、message_id 为空），提问时绑定到那条提问上。

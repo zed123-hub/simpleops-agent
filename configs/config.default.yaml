@@ -13,12 +13,11 @@ server:
   # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]
 
 database:
-  # builtin：本机内置的 PostgreSQL（容器 simpleops-postgres）；external：你们已有的 PostgreSQL。
-  # 新装时 simpleops-agent-setup 会问用哪种，并改写这一段（也可以用环境变量 SIMPLEOPS_DB_MODE 指定）。
-  mode: "builtin"
-  # 连接串放在只有 root 能改的文件里，这里只写引用。
+  # 程序和数据库是分开的：安装时不碰数据库。装好后用浏览器打开网页，用默认管理员登录，第一页“连接数据库”
+  # 填 PostgreSQL（15 以上）服务的地址和专属账号，库 simpleops 由程序自己建。网页上接的地址加密存在数据目录里。
+  # 自动化部署想跳过网页那一步：把连接串写进下面这个文件（只有 root 能改），文件不存在 = 还没接。
+  mode: "external"
   url_ref: "file:/etc/simpleops-agent/credentials/db_url"
-  backup_dir: "/var/lib/simpleops-agent/backups"   # 每日备份放这里（backup-db.sh 写入，页面读取）
 
 inventory:
   # 放在可写的数据目录里，网页“资源管理”才能增删改（首次安装时从模板 inventory.default.json 生成）。

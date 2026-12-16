@@ -78,6 +78,10 @@ type Evidence struct {
 	Detail string `json:"detail,omitempty"`
 	// Error 是失败原因（Status 为 error 或 denied 时填写）。
 	Error string `json:"error,omitempty"`
+	// Environment / EnvironmentName 只在查的是同一项目别的环境时填（跨环境查询），页面上标出“来自 XX 环境”。
+	// 查会话所在的环境时为空。
+	Environment     string `json:"environment,omitempty"`
+	EnvironmentName string `json:"environment_name,omitempty"`
 	// Link 是可以点开核对的地址，例如带好时间段的 Grafana 链接。没有就留空。
 	Link      string `json:"link,omitempty"`
 	LinkLabel string `json:"link_label,omitempty"`
@@ -138,4 +142,10 @@ type KnowledgeRef struct {
 	// Library 是引用时文档所在的库：“dev 环境库”或“通用库”（见 docs/design/19）。
 	// 文档以后可能被换库，来源卡片优先显示它现在所在的库。
 	Library string `json:"library,omitempty"`
+	// Source 是来自哪个知识库：“SimpleOps 知识库”，或资源管理里勾成知识库的 MCP 接入名。
+	Source string `json:"source,omitempty"`
+	// ExternalID、URL 只有外部知识库（MCP）的命中才有：对方的文档编号和原文地址。
+	// 外部知识库的命中 DocumentID 为 0，来源卡片不查引用状态、不在右侧预览，点开就是对方给的地址。
+	ExternalID string `json:"external_id,omitempty"`
+	URL        string `json:"url,omitempty"`
 }

@@ -1,12 +1,12 @@
 // Package filestore 保存上传的原文件（知识库原件、聊天附件），存在 PostgreSQL 里。
 //
-// 表结构见 storage/migrations/0008_files.sql：
+// 表结构见 storage/migrations/0008_files.sql（Agent）和 kbstore/migrations/0001_init.sql（知识库平台）：
 //   - 按内容的 sha256 去重，同一个文件只存一份；
 //   - 内容按每 1MB 一块存（stored_file_parts），读的时候一块一块地写给调用方，
 //     50MB 的文件也只占约 1MB 内存（Agent 常装在内存不大的机器上）。
 //
-// 引用原件的表：kb_versions.file_sha256、chat_attachments.file_sha256。
-// 没有任何地方引用、且存了超过 1 小时的原件，由定期清理删掉（GC）。
+// 引用原件的表由创建时传入的 Owner 说明：Agent 里是 chat_attachments，知识库平台里是 kb_versions。
+// 两个程序各有各的数据库，互不引用。没有任何地方引用、且存了超过 1 小时的原件，由定期清理删掉（GC）。
 package filestore
 
 import (
@@ -49,13 +49,28 @@ type part struct {
 
 func (part) TableName() string { return "stored_file_parts" }
 
-// Store 读写原件。
-type Store struct {
-	db *gorm.DB
+// Owner 说明一张引用原件的表：表名和存 sha256 的列名。
+type Owner struct {
+	Table  string
+	Column string
 }
 
-// New 创建原件存储。
-func New(db *gorm.DB) *Store { return &Store{db: db} }
+// 两个程序各自引用原件的表。
+var (
+	// ChatAttachments 是 Agent 的聊天附件。
+	ChatAttachments = Owner{Table: "chat_attachments", Column: "file_sha256"}
+	// KBVersions 是知识库平台的文档版本。
+	KBVersions = Owner{Table: "kb_versions", Column: "file_sha256"}
+)
+
+// Store 读写原件。
+type Store struct {
+	db     *gorm.DB
+	owners []Owner
+}
+
+// New 创建原件存储。owners 是本数据库里引用原件的表；不传时 GC 什么都不删（不知道谁在用，就不敢删）。
+func New(db *gorm.DB, owners ...Owner) *Store { return &Store{db: db, owners: owners} }
 
 // Hash 返回内容的 sha256（十六进制）。
 func Hash(data []byte) string {
@@ -177,19 +192,24 @@ const (
 	keepFreshFiles = time.Hour
 )
 
-// GC 清理：删掉过期的未发送聊天附件，再删掉没有任何地方引用的原件。返回删掉的原件个数。
+// GC 清理：删掉过期的未发送聊天附件（Agent 才有），再删掉没有任何地方引用的原件。返回删掉的原件个数。
 func (s *Store) GC(ctx context.Context) (int64, error) {
+	if len(s.owners) == 0 {
+		return 0, nil
+	}
 	db := s.db.WithContext(ctx)
 	now := time.Now()
-	if err := db.Exec(`DELETE FROM chat_attachments WHERE message_id IS NULL AND created_at < ?`,
-		now.Add(-keepUnsentAttachments)).Error; err != nil {
-		return 0, err
+	where := "f.created_at < ?"
+	for _, o := range s.owners {
+		if o == ChatAttachments {
+			if err := db.Exec(`DELETE FROM chat_attachments WHERE message_id IS NULL AND created_at < ?`,
+				now.Add(-keepUnsentAttachments)).Error; err != nil {
+				return 0, err
+			}
+		}
+		// 表名和列名只来自本包的常量，不来自用户输入。
+		where += fmt.Sprintf(" AND NOT EXISTS (SELECT 1 FROM %s o WHERE o.%s = f.sha256)", o.Table, o.Column)
 	}
-	res := db.Exec(`
-		DELETE FROM stored_files f
-		WHERE f.created_at < ?
-		  AND NOT EXISTS (SELECT 1 FROM kb_versions v WHERE v.file_sha256 = f.sha256)
-		  AND NOT EXISTS (SELECT 1 FROM chat_attachments a WHERE a.file_sha256 = f.sha256)`,
-		now.Add(-keepFreshFiles))
+	res := db.Exec("DELETE FROM stored_files f WHERE "+where, now.Add(-keepFreshFiles))
 	return res.RowsAffected, res.Error
 }

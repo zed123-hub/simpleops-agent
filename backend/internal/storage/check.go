@@ -104,15 +104,25 @@ func EnsureVector(ctx context.Context, d *Database) {
 	}
 }
 
-// Check 检查数据库是否满足 Agent 的要求。查询本身出错（例如连接断开）时也记成“不满足”。
+// Check 检查数据库是否满足 Agent 的要求（Agent 不需要 pgvector）。查询本身出错（例如连接断开）时也记成“不满足”。
 func Check(ctx context.Context, d *Database) *Report {
-	return check(ctx, d, false)
+	return check(ctx, d, false, false)
 }
 
-// CheckCandidate 是还没连上服务的库的检查（更换数据库地址前的测试、simpleops-check db）：和 Check 一样，只是不改动那个库——
-// 没启用 pgvector 时，在一个随即回滚的事务里试着启用，能启用就只提醒“Agent 启动时会自动启用”，不算不满足。
+// CheckVector 检查数据库是否满足知识库平台的要求：比 Check 多要 pgvector。
+func CheckVector(ctx context.Context, d *Database) *Report {
+	return check(ctx, d, false, true)
+}
+
+// CheckCandidate 是还没连上服务的库的检查（更换数据库地址前的测试、simpleops-check db）：和 Check 一样，只是不改动那个库。
 func CheckCandidate(ctx context.Context, d *Database) *Report {
-	return check(ctx, d, true)
+	return check(ctx, d, true, false)
+}
+
+// CheckCandidateVector 是知识库平台的 CheckCandidate：没启用 pgvector 时，在一个随即回滚的事务里试着启用，
+// 能启用就只提醒“启动时会自动启用”，不算不满足。
+func CheckCandidateVector(ctx context.Context, d *Database) *Report {
+	return check(ctx, d, true, true)
 }
 
 // vectorCreatable 在事务里试一下 CREATE EXTENSION vector 再回滚，看这个账号能不能启用 pgvector。
@@ -126,7 +136,7 @@ func vectorCreatable(ctx context.Context, d *Database) bool {
 	return err == nil
 }
 
-func check(ctx context.Context, d *Database, candidate bool) *Report {
+func check(ctx context.Context, d *Database, candidate, needVector bool) *Report {
 	r := &Report{Target: d.Target}
 
 	start := time.Now()
@@ -160,27 +170,33 @@ func check(ctx context.Context, d *Database, candidate bool) *Report {
 
 	d.SQL.QueryRowContext(ctx, `SELECT coalesce((SELECT extversion FROM pg_extension WHERE extname = 'vector'), '')`).Scan(&r.VectorVersion)
 	d.SQL.QueryRowContext(ctx, `SELECT coalesce((SELECT default_version FROM pg_available_extensions WHERE name = 'vector'), '')`).Scan(&r.VectorOnDisk)
+	if !needVector {
+		return r // 只有知识库平台用 pgvector
+	}
 	switch {
 	case r.VectorVersion == "" && r.VectorOnDisk == "":
 		r.fail("数据库服务器上没有安装 pgvector 扩展。请在数据库服务器上安装 pgvector（%s 或更高，推荐 %s 以上），再在库里执行：CREATE EXTENSION vector;",
 			MinVectorVersion, SafeVectorVersion)
 	case r.VectorVersion == "" && candidate && vectorCreatable(ctx, d):
-		r.warn("这个库还没启用 pgvector 扩展，Agent 启动时会自动启用（CREATE EXTENSION vector）。")
+		r.warn("这个库还没启用 pgvector 扩展，知识库平台启动时会自动启用（CREATE EXTENSION vector）。")
 	case r.VectorVersion == "":
 		r.fail("数据库没有启用 pgvector 扩展，账号 %s 也没有权限启用。请 DBA 在这个库里执行：CREATE EXTENSION vector;", r.User)
 	case !VersionAtLeast(r.VectorVersion, MinVectorVersion):
 		r.fail("pgvector 是 %s，太旧了。最低 %s，推荐 %s 以上（升级后执行 ALTER EXTENSION vector UPDATE;）。",
 			r.VectorVersion, MinVectorVersion, SafeVectorVersion)
 	case !VersionAtLeast(r.VectorVersion, SafeVectorVersion):
-		r.warn("pgvector 是 %s，低于 %s，有安全漏洞 CVE-2026-3172（并行建索引时缓冲区溢出）。Agent 建索引时会自动关掉并行建索引避开它，仍建议升级。",
+		r.warn("pgvector 是 %s，低于 %s，有安全漏洞 CVE-2026-3172（并行建索引时缓冲区溢出）。知识库平台建索引时会自动关掉并行建索引避开它，仍建议升级。",
 			r.VectorVersion, SafeVectorVersion)
 	}
 	return r
 }
 
-// CheckSchema 检查表结构：没建完时需要建表权限；数据库里的版本比程序新时拒绝启动。
-func CheckSchema(ctx context.Context, d *Database, r *Report) {
-	status, err := MigrationStatus(ctx, d)
+// CheckSchema 检查 Agent 的表结构：没建完时需要建表权限；数据库里的版本比程序新时拒绝启动。
+func CheckSchema(ctx context.Context, d *Database, r *Report) { CheckSchemaSet(ctx, d, r, AgentSet) }
+
+// CheckSchemaSet 按指定的一套迁移脚本检查表结构。
+func CheckSchemaSet(ctx context.Context, d *Database, r *Report, set Set) {
+	status, err := set.Status(ctx, d)
 	if err != nil {
 		r.fail("读取表结构版本失败：%s", plainError(err))
 		return

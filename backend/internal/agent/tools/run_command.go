@@ -11,7 +11,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/sshexec"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
 // 交给模型的输出长度上限（字符数）。完整输出在证据详情里保留一部分供人核对。
@@ -26,6 +26,8 @@ type runCommandInput struct {
 	HostID  string `json:"host_id" jsonschema_description:"要执行命令的主机 ID（来自 list_resources）"`
 	Command string `json:"command" jsonschema_description:"要执行的只读命令。可以用管道 | 连接多个查看命令；不能用 ; && > < $() 等写法。正则等特殊字符请放在单引号里"`
 	Title   string `json:"title,omitempty" jsonschema_description:"用一句话说明执行目的（和答复用同一种语言），例如：查看 vm-01 的磁盘使用情况。会显示在来源列表里"`
+	// Environment 为空是当前环境；填了别的环境就在那个环境登记的主机上执行（crossenv.go）
+	Environment string `json:"environment,omitempty" jsonschema_description:"可选。主机在同一项目别的环境时填那个环境的 ID，不填就是当前环境"`
 }
 
 // commandResult 是返回给模型的命令结果。
@@ -45,12 +47,33 @@ func newRunCommandTool(rc *runContext) (tool.BaseTool, error) {
 			"systemctl status 服务名、journalctl -u 服务名 --since \"1 hour ago\" --no-pager、tail -n 100 文件、grep。"+
 			"命令被拒绝时会返回原因，请换一种只读写法。",
 		func(ctx context.Context, in runCommandInput) (Output, error) {
-			return rc.runCommand(ctx, in), nil
+			there, denied := rc.enter(ctx, in.Environment, NameRunCommand, evidence.Evidence{
+				Kind: evidence.KindCommand, Title: firstNonEmpty(in.Title, "执行只读命令"), Query: in.Command})
+			if denied != nil {
+				return *denied, nil
+			}
+			return there.done(ctx, NameRunCommand, there.runCommand(ctx, in), in.HostID+": "+in.Command), nil
 		})
 }
 
 // runCommand 执行命令并留下证据。
 func (rc *runContext) runCommand(ctx context.Context, in runCommandInput) Output {
+	item, result := rc.execCommand(ctx, in)
+	if result == nil {
+		return rc.record(item, nil)
+	}
+	return rc.record(item, commandResult{
+		ExitCode:  result.ExitCode,
+		Stdout:    truncate(result.Stdout, maxStdoutForModel),
+		Stderr:    truncate(result.Stderr, maxStderrForModel),
+		Truncated: result.Truncated,
+		Duration:  result.Duration.Round(1e6).String(),
+	})
+}
+
+// execCommand 在 rc 所在环境登记的主机上执行命令，返回还没登记的证据和打过码的完整输出
+// （没执行成功时输出为 nil，证据里写着原因）。runCommand 和环境比对（compare_environments）共用。
+func (rc *runContext) execCommand(ctx context.Context, in runCommandInput) (evidence.Evidence, *sshexec.Result) {
 	item := evidence.Evidence{
 		Kind:   evidence.KindCommand,
 		Title:  firstNonEmpty(in.Title, "执行只读命令"),
@@ -62,7 +85,7 @@ func (rc *runContext) runCommand(ctx context.Context, in runCommandInput) Output
 	host, err := rc.deps.Inventory.Host(rc.scope, in.HostID)
 	if err != nil {
 		item.Status, item.Error, item.Summary = evidence.StatusError, err.Error(), "主机未登记，没有执行"
-		return rc.record(item, nil)
+		return item, nil
 	}
 	item.Title = firstNonEmpty(in.Title, "在 "+host.Name+" 上执行只读命令")
 
@@ -75,26 +98,19 @@ func (rc *runContext) runCommand(ctx context.Context, in runCommandInput) Output
 			item.Status, item.Summary = evidence.StatusError, "命令没有执行成功"
 		}
 		item.Error = err.Error()
-		return rc.record(item, nil)
+		return item, nil
 	}
 
 	// 输出里可能有密码、令牌（例如 cat 了一个配置文件），交给模型和页面之前先打码。
 	var masked [2]int
-	result.Stdout, masked[0] = rag.MaskSecrets(result.Stdout)
-	result.Stderr, masked[1] = rag.MaskSecrets(result.Stderr)
+	result.Stdout, masked[0] = sensitive.MaskSecrets(result.Stdout)
+	result.Stderr, masked[1] = sensitive.MaskSecrets(result.Stderr)
 	item.Status, item.Summary = classifyCommandResult(result)
 	if n := masked[0] + masked[1]; n > 0 {
 		item.Summary = fmt.Sprintf("%s（输出里有 %d 处密码、令牌等已打码）", item.Summary, n)
 	}
 	item.Detail = truncate(strings.TrimSpace(result.Stdout+"\n"+result.Stderr), maxDetailForHuman)
-
-	return rc.record(item, commandResult{
-		ExitCode:  result.ExitCode,
-		Stdout:    truncate(result.Stdout, maxStdoutForModel),
-		Stderr:    truncate(result.Stderr, maxStderrForModel),
-		Truncated: result.Truncated,
-		Duration:  result.Duration.Round(1e6).String(),
-	})
+	return item, &result
 }
 
 // classifyCommandResult 根据输出判断证据状态，并写一句摘要。

@@ -126,7 +126,7 @@ func (s *Service) Upload(ctx context.Context, req UploadRequest) (*UploadResult,
 		}
 		// 压缩包：逐个解压、逐个导入，一次只有一个文件在内存里。
 		zipName := FileName(f.Name)
-		r, size := f.readerAt()
+		r, size := f.ReaderAt()
 		skipped, err := WalkZip(r, size, importOne)
 		for _, sk := range skipped {
 			add(UploadItem{Name: zipName + "/" + sk.Name, Action: UploadSkipped, Reason: sk.Reason})
@@ -144,7 +144,7 @@ func (s *Service) Upload(ctx context.Context, req UploadRequest) (*UploadResult,
 // uploadOne 导入一个文件：按文件夹或 zip 里的相对目录找到（或建出）目录，同名文档存新版本，否则新建。
 func (s *Service) uploadOne(ctx context.Context, req UploadRequest, f UploadedFile, mode string) (UploadItem, error) {
 	item := UploadItem{Name: f.Name}
-	if f.size() > MaxFileBytes {
+	if f.Len() > MaxFileBytes {
 		return item, fmt.Errorf("文件超过 %dMB", MaxFileBytes>>20)
 	}
 	// 一次只解析一个文件（内存预算），排队时用户关了页面就不再等。

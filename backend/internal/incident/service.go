@@ -739,7 +739,7 @@ func (s *Service) Resolve(ctx context.Context, id uint, req ResolveRequest) (*In
 	if resolved.MergedInto == nil {
 		s.emit(ctx, &resolved, task.EventIncidentResolved, 0)
 	}
-	if req.MakeDraft && s.cfg.Drafts != nil {
+	if req.MakeDraft && s.draftsReady(ctx) {
 		// 生成草稿失败不影响“已解决”，时间线上记一笔，之后可以在详情里再点“沉淀到知识库”。
 		if _, err := s.MakeDraft(ctx, id, resolvedBy); err != nil {
 			s.addEvent(ctx, inc.ID, EventDraftFailed, "生成知识库草稿失败："+err.Error())
@@ -748,10 +748,22 @@ func (s *Service) Resolve(ctx context.Context, id uint, req ResolveRequest) (*In
 	return s.get(ctx, id)
 }
 
+// draftsReady 说明能不能生成复盘草稿：草稿写进自家知识库平台，没接（或只接了别人的知识库）时不能。
+// 解决故障时勾了“生成复盘草稿”但没接自家知识库，就跳过，不在时间线上记一条“失败”。
+func (s *Service) draftsReady(ctx context.Context) bool {
+	if s.cfg.Drafts == nil {
+		return false
+	}
+	if c, ok := s.cfg.Drafts.(interface{ Configured(context.Context) bool }); ok {
+		return c.Configured(ctx)
+	}
+	return true
+}
+
 // MakeDraft 把已解决的故障写成知识库草稿，返回草稿的文档 ID。已经生成过就不重复生成。
 func (s *Service) MakeDraft(ctx context.Context, id uint, by string) (*Incident, error) {
-	if s.cfg.Drafts == nil {
-		return nil, errors.New("知识库未启用，不能生成草稿")
+	if !s.draftsReady(ctx) {
+		return nil, errors.New("复盘草稿要写进 SimpleOps 知识库：先在“设定 › 知识库”接上自家知识库平台")
 	}
 	inc, err := s.get(ctx, id)
 	if err != nil {

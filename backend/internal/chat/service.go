@@ -67,7 +67,7 @@ type Options struct {
 	ToolResultTokens int
 	// Files 保存聊天附件的原件（和知识库共用一份，同一个文件只存一次）；为空时用 db 新建一个。
 	Files *filestore.Store
-	// Images 识别聊天里发的图片（知识库服务，共用图片理解模型）；为空时不收图片附件。
+	// Images 识别聊天里发的图片（chatvision）；为空时不收图片附件。
 	Images ImageDescriber
 }
 
@@ -76,7 +76,7 @@ func NewService(db *gorm.DB, inv *inventory.Inventory, runner *agent.Runner, too
 	opts Options, limits agent.Limits, settings Settings) *Service {
 	files := opts.Files
 	if files == nil {
-		files = filestore.New(db)
+		files = filestore.New(db, filestore.ChatAttachments)
 	}
 	return &Service{db: db, inventory: inv, runner: runner, toolDeps: toolDeps, files: files,
 		limits: limits, settings: settings, opts: opts, memory: opts.Memory.withDefaults(),
@@ -103,6 +103,28 @@ func (s *Service) Start(ctx context.Context) {
 	s.baseCtx = ctx
 	s.baseMu.Unlock()
 	go s.turns.sweep(ctx)
+	go s.cleanFiles(ctx)
+}
+
+// fileCleanInterval 是清理附件原件的间隔（没发出去超过 24 小时的附件、没人引用的原件）。
+const fileCleanInterval = 6 * time.Hour
+
+// cleanFiles 定时清理聊天附件的原件（以前由知识库的定期清理顺带做，知识库拆出去以后 Agent 自己做）。
+func (s *Service) cleanFiles(ctx context.Context) {
+	ticker := time.NewTicker(fileCleanInterval)
+	defer ticker.Stop()
+	for {
+		if n, err := s.files.GC(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("清理附件原件失败：%v", err)
+		} else if n > 0 {
+			log.Printf("清理了 %d 个没人用的附件原件", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Wait 等本实例上的回答和后台任务保存完（服务停止时调用），最多等 timeout。
@@ -363,8 +385,14 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		if err != nil {
 			return nil, err
 		}
-		// 有上限的回答都是没有人看着的（任务、故障自动调查）：联网查官方资料要在设定里单独允许
+		// 有上限的回答都是没有人看着的（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
+		// 也只查自己的环境（任务打开了“允许查别的环境”时除外，见 tools/crossenv.go）
 		turn.Unattended = limits.MaxIterations > 0 || limits.MaxTokens > 0
+		turn.CrossEnv = limits.CrossEnv
+		turn.Actor, turn.ConversationID = t.askedBy, conv.ID
+		if turn.Actor == "" {
+			turn.Actor = unattendedActor(conv.Kind)
+		}
 		// 本轮带的图片这时才识别，把问话交给图片理解模型重点看；每张图是一个“识别图片”步骤。
 		imageSteps = s.describeTurnImages(ctx, conv, question, publish)
 		// 本轮附件的内容接在问题后面，会话里全部附件列进系统提示词，模型可以用 read_attachment 读。
@@ -387,7 +415,7 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		if turn.Unattended {
 			language.Language = env.AnswerLanguage
 		}
-		probe := s.probeKnowledge(ctx, scope, question.Content, turn.Switches)
+		probe := s.probeKnowledge(ctx, scope, question.Content, turnTools.Knowledge)
 		input := agent.TurnInput{
 			Project: project, Env: env, Scope: scope,
 			History: history, Question: questionText, Tools: turnTools, Skills: skillPrompt, Limits: limits, Model: choice,
@@ -401,7 +429,7 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 			var reason string
 			input.ForceTools, reason = s.decideLookup(ctx, lookupInput{
 				conversationID: conv.ID, questionID: question.ID, question: question.Content, forceKnowledge: t.forceKnowledge,
-				knowledge: s.knowledgeEnabled(turn.Switches), productDocs: turnTools.ProductDocs, probe: probe, carried: recorder.All(),
+				knowledge: turnTools.Knowledge, productDocs: turnTools.ProductDocs, probe: probe, carried: recorder.All(),
 			})
 			if len(input.ForceTools) > 0 {
 				log.Printf("会话 #%d：第一步先查 %s（%s）", conv.ID, strings.Join(input.ForceTools, "、"), reason)
@@ -410,7 +438,7 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		result, err = s.runner.Run(ctx, input, publish)
 		// 没查知识库就说“知识库里没有”：答复照常保存，页面提示一句、给“查知识库再答”按钮（不再清屏重答）。
 		if err == nil && result != nil && !result.Partial && !attachmentOnly &&
-			s.answeredWithoutKnowledge(result.Answer, recorder.All(), turn.Switches) {
+			s.answeredWithoutKnowledge(result.Answer, recorder.All(), turnTools.Knowledge) {
 			log.Printf("会话 #%d：答复说知识库里没有，但本轮没有检索，提示用户可以查知识库再答", conv.ID)
 			t.knowledgeUnchecked = true
 		}
@@ -519,6 +547,10 @@ func (s *Service) prepareTurn(ctx context.Context, conv *Conversation, scope inv
 	question string, recorder *evidence.Recorder) (tools.Turn, string, error) {
 	turn := tools.Turn{Scope: scope, Recorder: recorder}
 	if s.settings.Capabilities != nil {
+		// 跨环境查询时按那个环境的工具开关（那边停用的工具这边也不能用）
+		turn.SwitchesFor = func(ctx context.Context, other inventory.Scope) (tools.Switches, error) {
+			return s.settings.Capabilities.Load(ctx, other)
+		}
 		switches, err := s.settings.Capabilities.Load(ctx, scope)
 		if err != nil {
 			return turn, "", err
@@ -612,4 +644,17 @@ func (s *Service) renameIfNew(ctx context.Context, conv *Conversation, question 
 	}
 	conv.Title = title
 	s.db.WithContext(ctx).Model(conv).Update("title", title)
+}
+
+// unattendedActor 是没人提问时（任务、自动调查、开发助手）记进操作日志的“谁”。
+func unattendedActor(kind string) string {
+	switch kind {
+	case KindIncident:
+		return "故障自动调查"
+	case KindTask:
+		return "任务"
+	case KindDevWork:
+		return "开发助手"
+	}
+	return "系统"
 }

@@ -132,13 +132,6 @@ func (d Document) Library() Library {
 	return Library{ProjectID: d.ProjectID, Environment: d.Environment}
 }
 
-// SensitiveCount 是一个版本里检测到的某类敏感信息的数量（不记原文）。
-type SensitiveCount struct {
-	Kind   string `json:"kind"`
-	Count  int    `json:"count"`
-	Masked bool   `json:"masked"` // 是否已打码
-}
-
 // Version 是文档的一个版本。
 type Version struct {
 	ID          uint   `gorm:"primaryKey" json:"id"`

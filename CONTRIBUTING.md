@@ -10,13 +10,15 @@
 
 ## 准备开发环境
 
-需要 Go 1.26 以上、Node.js 20.19 以上，以及一个装了 pgvector 的 PostgreSQL（15 以上）。数据库用容器最省事：
+需要 Go 1.26 以上、Node.js 20.19 以上，以及一个 PostgreSQL（15 以上）。只改 Agent 时不需要 pgvector；要跑知识库平台（或跑全部测试）时要装 pgvector。数据库用容器最省事，这个镜像自带 pgvector：
 
 ```bash
 docker run -d --name simpleops-pg-dev -p 127.0.0.1:15432:5432 \
   -e POSTGRES_USER=simpleops -e POSTGRES_DB=simpleops -e POSTGRES_PASSWORD=dev \
   pgvector/pgvector:0.8.7-pg18
 export SIMPLEOPS_DATABASE_URL='postgres://simpleops:dev@127.0.0.1:15432/simpleops?sslmode=disable'
+# 知识库平台用另一个库（程序会自己建库；这个账号是超级用户，pgvector 扩展也会自己启用）
+export SIMPLEOPS_KNOWLEDGE_DATABASE_URL='postgres://simpleops:dev@127.0.0.1:15432/simpleops_knowledge?sslmode=disable'
 ```
 
 跑起来：
@@ -24,9 +26,15 @@ export SIMPLEOPS_DATABASE_URL='postgres://simpleops:dev@127.0.0.1:15432/simpleop
 ```bash
 cp configs/config.example.yaml configs/config.yaml
 cp configs/inventory.example.json configs/inventory.json
-make dev        # 后端，默认用演示模型，不需要 API Key
-make web-dev    # 另开一个终端：前端开发服务器
+make dev        # Agent 后端，默认用演示模型，不需要 API Key
+make web-dev    # 另开一个终端：Agent 前端开发服务器
+
+cp configs/knowledge.example.yaml configs/knowledge.yaml   # 要改知识库平台时
+make dev-knowledge        # 知识库平台后端
+make web-dev-knowledge    # 另开一个终端：知识库平台前端开发服务器
 ```
+
+不设数据库地址也能启动：程序停在“连接数据库”页，用默认管理员 SimpleOps / SimpleOps 登录后在网页上填。想试这一步就别设上面的环境变量。
 
 ## 跑测试
 
@@ -48,6 +56,9 @@ cd frontend && npm ci && npm run build                     # 前端：翻译检�
 - 涉及“Agent 能执行什么”的改动（只读命令规则、工具、MCP）必须带测试，并在 PR 里说明为什么仍然是只读的。
 - 不要提交真实的地址、主机指纹、账号、密钥。示例地址用文档专用网段 `192.0.2.0/24`，示例域名用 `example.com`。
 - 加了或升级了依赖，重新生成第三方许可清单并一起提交：`cd backend && go run ./internal/tools/licenses`（要先在 `frontend` 里 `npm ci`）。新依赖请选 MIT、BSD、Apache-2.0 这类宽松许可证的。
+
+- **知识库是另一个程序。** 写 Agent 的功能时：不接任何知识库也要完整能用；只经 `knowledge` 包（背后是 MCP 和知识库平台的公开接口）用知识库，不连知识库平台的库；只有自家知识库才有的能力（复盘草稿、开发资料发布、来源预览、行号和版本），先判断接没接，没接就隐藏或跳过，不报错。详见[架构总览](docs/架构总览.md)的“写 Agent 功能时怎么对待知识库”。
+- 程序和数据库是分开的：不要在程序或安装脚本里装数据库、改数据库服务器的配置。程序只用管理员给的账号建自己的库和表。
 
 想加一种告警来源、日志来源、通知渠道或模型厂商，照 [扩展指南](docs/扩展指南.md) 做，每种都有一个最小例子。
 

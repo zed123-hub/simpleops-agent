@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
 // Input 是页面上填的新地址：要么整串连接串（URL），要么分项填。分项时由这里拼成连接串，
@@ -22,8 +24,12 @@ type Input struct {
 
 var sslModes = map[string]bool{"disable": true, "allow": true, "prefer": true, "require": true, "verify-ca": true, "verify-full": true}
 
-// ConnString 返回连接串。
-func (in Input) ConnString() (string, error) {
+// ConnString 返回 Agent 用的连接串（库名不填就是 simpleops）。
+func (in Input) ConnString() (string, error) { return in.ConnStringFor(storage.AgentDatabase) }
+
+// ConnStringFor 返回连接串；分项填写时库名不填就用 defaultDB（知识库平台是 simpleops_knowledge）。
+// 整串填的连接串原样返回（没写库名时由 storage.Open 补上程序自己的库名）。
+func (in Input) ConnStringFor(defaultDB string) (string, error) {
 	if u := strings.TrimSpace(in.URL); u != "" {
 		if _, err := Describe(u); err != nil {
 			return "", err
@@ -36,10 +42,12 @@ func (in Input) ConnString() (string, error) {
 		return "", errors.New("请填主机（IP、域名或数据库集群的 VIP）")
 	case strings.ContainsAny(host, "/@?# "):
 		return "", errors.New("主机里不能有 / @ ? # 或空格：只填 IP、域名或 VIP，端口单独填")
-	case strings.TrimSpace(in.Database) == "":
-		return "", errors.New("请填库名")
 	case strings.TrimSpace(in.User) == "":
 		return "", errors.New("请填账号")
+	}
+	// 库名不填就用程序自己的库名；库不存在时连接时会自动建（账号要有建库权限）。
+	if strings.TrimSpace(in.Database) == "" {
+		in.Database = defaultDB
 	}
 	port := in.Port
 	if port == 0 {

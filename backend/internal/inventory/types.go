@@ -46,6 +46,8 @@ type Project struct {
 type Environment struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Description 是这个环境的说明（给人看，也会告诉 Agent，例如“生产，两台 web 一台 db”）。
+	Description string `json:"description,omitempty"`
 	// Timezone 是这个环境的时区（IANA 名称，例如 "Asia/Tokyo"）。
 	// Agent 理解“昨天下午三点”这类时间、展示查询时间时都用它。
 	Timezone string `json:"timezone"`
@@ -54,9 +56,12 @@ type Environment struct {
 	Color string `json:"color,omitempty"`
 	// AnswerLanguage 是没有人提问时（故障自动调查、任务）答复用的语言：zh（默认）或 en。
 	// 有人提问时答复跟着提问的语言走，不看这一项。
-	AnswerLanguage string       `json:"answer_language,omitempty"`
-	Hosts          []Host       `json:"hosts"`
-	Middlewares    []Middleware `json:"middlewares"`
+	AnswerLanguage string `json:"answer_language,omitempty"`
+	// Isolated 为 true 时不允许从别的环境来查这个环境（知识库和实时状态都不行），只能切到这个环境里问。
+	// 默认可以跨环境查：查看不改动，凭据、写入、无人值守仍然只在各自的环境里。
+	Isolated    bool         `json:"isolated,omitempty"`
+	Hosts       []Host       `json:"hosts"`
+	Middlewares []Middleware `json:"middlewares"`
 	// MCPServers 是项目方提供的 MCP 接入（可选）。
 	MCPServers []MCPServer `json:"mcp_servers,omitempty"`
 	// AlertSources 是项目的监控系统向 Agent 推送告警的入口（可选）。
@@ -224,6 +229,21 @@ type MCPServer struct {
 	Access string `json:"access,omitempty"`
 	// TimeoutSeconds 是单次工具调用的超时，默认 30 秒。
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// Knowledge 不为空表示这个 MCP 接入是一个知识库（RAGFlow、WeKnora、Onyx 等自带 MCP 检索的知识库）：
+	// Agent 的“查知识库”会调用它的检索工具，结果和自家知识库的合在一起；检索工具不再单独作为一个工具给模型。
+	Knowledge *MCPKnowledge `json:"knowledge,omitempty"`
+}
+
+// MCPKnowledge 说明怎么把一个 MCP 接入当知识库查。各家的检索工具名、参数名不一样，所以要写明。
+type MCPKnowledge struct {
+	// SearchTool 是检索工具，必须也写在 allowed_tools 里。例如 search、ragflow_retrieval、search_indexed_documents。
+	SearchTool string `json:"search_tool"`
+	// QueryArg 是问题放进哪个参数，不填是 query（RAGFlow 是 question）。
+	QueryArg string `json:"query_arg,omitempty"`
+	// TopKArg 是“最多返回几条”的参数名（可选，例如 top_k、limit），不填就不传。
+	TopKArg string `json:"top_k_arg,omitempty"`
+	// ExtraArgs 是每次都带上的固定参数，例如 RAGFlow 的 {"dataset_ids": ["..."]}。
+	ExtraArgs map[string]any `json:"extra_args,omitempty"`
 }
 
 // secretHeaderPrefixes 是 secret_headers 的值里允许写在凭据引用前面的固定前缀。

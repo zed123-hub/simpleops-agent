@@ -15,8 +15,8 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/connector/prometheus"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
 // 结果规模上限：返回给模型的序列条数，以及允许查询的最长时间段。
@@ -33,6 +33,7 @@ type queryPrometheusInput struct {
 	Step         string `json:"step,omitempty" jsonschema_description:"区间查询的采样间隔，如 60s、5m。留空时自动选择"`
 	DatasourceID string `json:"datasource_id,omitempty" jsonschema_description:"要查询的 Prometheus 的 ID。环境里只有一个 Prometheus 时可以不填"`
 	Title        string `json:"title,omitempty" jsonschema_description:"用一句话说明这次查的是什么（和答复用同一种语言），例如：vm-01 的 CPU 使用率。会显示在来源列表里"`
+	Environment  string `json:"environment,omitempty" jsonschema_description:"可选。查同一项目别的环境的 Prometheus 时填那个环境的 ID，不填就是当前环境"`
 }
 
 // seriesSummary 是一条时间序列的统计摘要。模型读摘要比读几百个原始点更准确。
@@ -53,7 +54,12 @@ func newQueryPrometheusTool(rc *runContext) (tool.BaseTool, error) {
 		"在当前环境登记的 Prometheus 上执行只读 PromQL 查询。只填 end（或都不填）是瞬时查询；"+
 			"填了 start 是区间查询，返回每条序列的最新值、最小值、最大值（及出现时间）和平均值。",
 		func(ctx context.Context, in queryPrometheusInput) (Output, error) {
-			return rc.queryPrometheus(ctx, in), nil
+			there, denied := rc.enter(ctx, in.Environment, NameQueryPrometheus, evidence.Evidence{
+				Kind: evidence.KindPrometheus, Title: firstNonEmpty(in.Title, "Prometheus 查询"), Query: in.PromQL})
+			if denied != nil {
+				return *denied, nil
+			}
+			return there.done(ctx, NameQueryPrometheus, there.queryPrometheus(ctx, in), in.PromQL), nil
 		})
 }
 
@@ -138,7 +144,7 @@ func (rc *runContext) queryPrometheus(ctx context.Context, in queryPrometheusInp
 
 	summaries := summarizeSeries(series, rc.location)
 	for i := range summaries { // 标签值里偶尔有带密码的地址（例如 instance="user:pass@host"），先打码
-		summaries[i].Labels, _ = rag.MaskSecrets(summaries[i].Labels)
+		summaries[i].Labels, _ = sensitive.MaskSecrets(summaries[i].Labels)
 	}
 	item.Status = evidence.StatusOK
 	item.Summary = describeSummaries(summaries, isRange)

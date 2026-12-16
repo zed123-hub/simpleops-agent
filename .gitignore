@@ -2,11 +2,18 @@
 /bin/
 /dist/
 /frontend/dist/
+/frontend/dist-knowledge/
 # 编进程序的网页：make web 从 frontend/dist 复制过来，只提交占位文件
 /backend/internal/webui/dist/*
 !/backend/internal/webui/dist/.gitkeep
+/backend/internal/kbwebui/dist/*
+!/backend/internal/kbwebui/dist/.gitkeep
 /frontend/node_modules/
 /backend/coverage.out
+# 在 backend 目录里直接 go build 出来的程序
+/backend/simpleops-server
+/backend/simpleops-check
+/backend/simpleops-knowledge
 
 # 本机配置和数据（可能含真实地址、令牌）
 /configs/config.yaml

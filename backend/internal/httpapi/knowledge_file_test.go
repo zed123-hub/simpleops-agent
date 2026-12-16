@@ -27,7 +27,7 @@ func TestKnowledgeFileEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := storagetest.Gorm(t)
+	db := storagetest.GormKnowledge(t)
 	svc := access.NewService(db, "install-secret")
 	if _, err := svc.EnsureRoot(context.Background()); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestKnowledgeFileEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	kb := rag.NewService(rag.Options{DB: db, Queue: jobs.NewPGQueue(db), Sealer: sealer})
-	router := NewRouter(&Handlers{Inventory: inv, Access: svc, Knowledge: kb})
+	router := NewKnowledgeRouter(&Handlers{Inventory: inv, Access: svc, Knowledge: kb})
 
 	_, out := call(t, router, http.MethodPost, "/api/v1/auth/login", `{"username":"SimpleOps","password":"SimpleOps"}`)
 	root := out["token"].(string)

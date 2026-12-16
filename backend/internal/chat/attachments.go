@@ -13,11 +13,13 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/chatvision"
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/filestore"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
 // 聊天附件（设计见 docs/design/15）：
@@ -37,9 +39,9 @@ import (
 
 // 附件的上限。
 const (
-	MaxAttachmentBytes     = rag.MaxFileBytes // 单个 50MB，和知识库一样
-	MaxAttachmentsPerAsk   = 10               // 每条提问最多 10 个
-	attachmentPromptTokens = 30000            // 本轮附件合计放进问题里的上限，超出的部分模型用 read_attachment 读
+	MaxAttachmentBytes     = fileview.MaxFileBytes // 单个 50MB，和知识库一样
+	MaxAttachmentsPerAsk   = 10                    // 每条提问最多 10 个
+	attachmentPromptTokens = 30000                 // 本轮附件合计放进问题里的上限，超出的部分模型用 read_attachment 读
 )
 
 // ErrAttachmentNotFound 表示附件不存在，或者不是调用者能看的。
@@ -51,9 +53,9 @@ var ErrAttachmentImage = errors.New("对话里发图片要先由管理员在“�
 // UsageKindImage 是用量记录里“对话图片理解”的种类（和 chat、incident、memory 并列）。
 const UsageKindImage = "chat_image"
 
-// ImageDescriber 识别聊天里发的图片（由知识库服务提供，和知识库共用图片理解模型的设置和缓存）。
+// ImageDescriber 识别聊天里发的图片（chatvision：“设定 › 模型”里的图片理解模型）。
 type ImageDescriber interface {
-	DescribeImage(ctx context.Context, req rag.DescribeRequest) (*rag.ImageDescription, error)
+	DescribeImage(ctx context.Context, req chatvision.DescribeRequest) (*chatvision.ImageDescription, error)
 	// VisionEnabled 是否配置了图片理解模型（没配置时不收图片附件）。
 	VisionEnabled(ctx context.Context) bool
 }
@@ -72,12 +74,12 @@ type Attachment struct {
 	Format         string `json:"format"`             // markdown / code
 	Language       string `json:"language,omitempty"` // 代码的语言
 	// Content 是解析出的文字（已经按设置打码），发给模型的就是它。列表里不带，单独查看时才返回。
-	Content   string               `json:"content,omitempty"`
-	LineCount int                  `json:"line_count"`
-	Tokens    int                  `json:"tokens"` // 估算的 token 数
-	Sensitive []rag.SensitiveCount `gorm:"serializer:json" json:"sensitive"`
-	Warnings  []string             `gorm:"serializer:json" json:"warnings"`
-	Pasted    bool                 `json:"pasted"` // 粘贴长文本自动生成的
+	Content   string                     `json:"content,omitempty"`
+	LineCount int                        `json:"line_count"`
+	Tokens    int                        `json:"tokens"` // 估算的 token 数
+	Sensitive []sensitive.SensitiveCount `gorm:"serializer:json" json:"sensitive"`
+	Warnings  []string                   `gorm:"serializer:json" json:"warnings"`
+	Pasted    bool                       `json:"pasted"` // 粘贴长文本自动生成的
 	// 图片附件（kind 为 image）：原图尺寸、谁识别的（例如“DeepSeek · deepseek-flash”）。
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
@@ -101,7 +103,7 @@ type AttachmentInput struct {
 	// ConversationID 是要发到哪个会话（可以为空：新会话还没建好时先传附件）。
 	ConversationID *uint
 	Name           string
-	File           rag.UploadedFile // 内容：Data 或 Source（按位置读的临时文件）
+	File           fileview.UploadedFile // 内容：Data 或 Source（按位置读的临时文件）
 	Pasted         bool
 	// Sensitive 是敏感信息的处理方式：keep 保留原文，其他都打码（默认）。
 	Sensitive string
@@ -160,17 +162,17 @@ func (s *Service) UploadAttachment(ctx context.Context, a Actor, in AttachmentIn
 
 // parsedAttachment 解析一个文件附件（文档、表格、代码……），保存原件。
 func (s *Service) parsedAttachment(ctx context.Context, in AttachmentInput, name string, data []byte) (*Attachment, error) {
-	parsed, err := docparse.Parse(name, data, docparse.Limits{MaxContentBytes: rag.MaxContentBytes})
+	parsed, err := docparse.Parse(name, data, docparse.Limits{MaxContentBytes: fileview.MaxContentBytes})
 	if err != nil {
 		return nil, err
 	}
-	content, sensitive := rag.ApplySensitive(parsed.Content, in.Sensitive)
+	content, found := sensitive.ApplySensitive(parsed.Content, in.Sensitive)
 	sum, err := s.files.Put(ctx, nil, data, parsed.Kind, parsed.MIME)
 	if err != nil {
 		return nil, fmt.Errorf("保存附件失败：%w", err)
 	}
 	return &Attachment{Kind: parsed.Kind, FileSHA256: sum, Format: parsed.Format, Language: parsed.Language,
-		Content: content, Sensitive: sensitive, Warnings: parsed.Warnings}, nil
+		Content: content, Sensitive: found, Warnings: parsed.Warnings}, nil
 }
 
 // imageAttachment 处理一张图片附件：检查格式、保存原件，不识别。
@@ -189,7 +191,7 @@ func (s *Service) imageAttachment(ctx context.Context, in AttachmentInput, name 
 		return nil, fmt.Errorf("保存附件失败：%w", err)
 	}
 	return &Attachment{Kind: docparse.KindImage, FileSHA256: sum, Format: docparse.FormatMarkdown,
-		Sensitive: []rag.SensitiveCount{}, Width: info.Width, Height: info.Height, SensitiveMode: in.Sensitive}, nil
+		Sensitive: []sensitive.SensitiveCount{}, Width: info.Width, Height: info.Height, SensitiveMode: in.Sensitive}, nil
 }
 
 // imagePending：图片附件还没识别（发送前，或者发送时识别失败了）。
@@ -239,12 +241,12 @@ func (s *Service) describeImage(ctx context.Context, conv *Conversation, att *At
 		if focus != "" {
 			hint += "用户随图片问：「" + focus + "」。请完整描述图片，并重点看和这个问题有关的部分（报错原文、数值、时间、主机名照抄）。"
 		}
-		var desc *rag.ImageDescription
+		var desc *chatvision.ImageDescription
 		// InTurn：这一轮回答已经占着一个全局并发名额，识别图片不再另领（否则名额为 1 时自己等自己）
-		desc, err = s.opts.Images.DescribeImage(ctx, rag.DescribeRequest{Data: data, UsageKind: UsageKindImage, Hint: hint,
+		desc, err = s.opts.Images.DescribeImage(ctx, chatvision.DescribeRequest{Data: data, UsageKind: UsageKindImage, Hint: hint,
 			ProjectID: conv.ProjectID, Environment: conv.Environment, ConversationID: conv.ID, InTurn: true})
 		if err == nil {
-			content, sensitive := rag.ApplySensitive(desc.Text, att.SensitiveMode)
+			content, found := sensitive.ApplySensitive(desc.Text, att.SensitiveMode)
 			by := desc.Vendor
 			if desc.Model != "" {
 				by = strings.TrimPrefix(by+" · "+desc.Model, " · ")
@@ -252,20 +254,16 @@ func (s *Service) describeImage(ctx context.Context, conv *Conversation, att *At
 			if by == "" {
 				by = "图片理解模型"
 			}
-			att.Content, att.Sensitive, att.DescribedBy = content, sensitive, by
+			att.Content, att.Sensitive, att.DescribedBy = content, found, by
 			att.LineCount, att.Tokens = strings.Count(content, "\n")+1, agent.EstimateTokens(content)
 			// 用结构体更新：sensitive 是 JSON 列，要经过 Gorm 的序列化
 			if err = s.db.WithContext(ctx).Model(att).Select("content", "sensitive", "described_by", "line_count", "tokens").
 				Updates(att).Error; err == nil {
-				summary := "由 " + by + " 识别"
-				if desc.Cached {
-					summary += "（这张图识别过，直接用了上次的结果）"
-				}
-				return string(evidence.StatusOK), summary
+				return string(evidence.StatusOK), "由 " + by + " 识别"
 			}
 		}
 	}
-	if errors.Is(err, rag.ErrVisionNotConfigured) {
+	if errors.Is(err, chatvision.ErrNotConfigured) {
 		err = ErrAttachmentImage
 	}
 	reason := "图片识别失败：" + err.Error()
@@ -326,7 +324,7 @@ func (s *Service) AttachmentSheet(ctx context.Context, a Actor, id uint, sheet s
 	if err != nil {
 		return nil, err
 	}
-	return rag.ReadSheet(ctx, s.files, att.FileSHA256, att.Kind, sheet, first, limit)
+	return fileview.ReadSheet(ctx, s.files, att.FileSHA256, att.Kind, sheet, first, limit)
 }
 
 // AttachmentDiagram 读 draw.io / Visio 附件里一页的简图（预览用）。
@@ -335,7 +333,7 @@ func (s *Service) AttachmentDiagram(ctx context.Context, a Actor, id uint, page 
 	if err != nil {
 		return nil, err
 	}
-	return rag.ReadDiagram(ctx, s.files, att.FileSHA256, att.Kind, page)
+	return fileview.ReadDiagram(ctx, s.files, att.FileSHA256, att.Kind, page)
 }
 
 // checkAttachments 提问前检查要带的附件：最多 10 个、都还没发出去、是这个人传的、没指定别的会话。
@@ -564,7 +562,7 @@ func kindLabel(kind, language string) string {
 }
 
 // maskedNote 是“已打码 N 处”的说明，没有打码时为空。
-func maskedNote(counts []rag.SensitiveCount) string {
+func maskedNote(counts []sensitive.SensitiveCount) string {
 	n := 0
 	for _, c := range counts {
 		if c.Masked {

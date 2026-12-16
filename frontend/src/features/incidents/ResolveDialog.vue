@@ -8,6 +8,7 @@ import { computed, onMounted, ref } from 'vue'
 import { resolveIncident } from '../../api/endpoints'
 import type { Incident } from '../../api/types'
 import { t } from '../../shared/i18n'
+import { knowledgeLink } from '../../shared/knowledgeLink'
 import Modal from '../../shared/ui/Modal.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import { incidentHelp } from './help'
@@ -16,7 +17,8 @@ const props = defineProps<{ incident: Incident }>()
 const emit = defineEmits<{ close: []; resolved: [incident: Incident] }>()
 
 const rootCause = ref('')
-const makeDraft = ref(true)
+// 复盘草稿写进自家知识库平台：没接（或接的是别人的知识库）时不显示这个选项
+const makeDraft = ref(knowledgeLink.configured)
 const saving = ref(false)
 const error = ref('')
 const textarea = ref<HTMLTextAreaElement | null>(null)
@@ -53,9 +55,10 @@ onMounted(() => textarea.value?.focus())
         @keydown.meta.enter="submit"
       ></textarea>
     </label>
-    <label class="check">
+    <label v-if="knowledgeLink.configured" class="check">
       <input v-model="makeDraft" type="checkbox" /> {{ t('生成故障复盘草稿') }} <HelpTip :text="incidentHelp.draft" />
     </label>
+    <p v-else class="muted small">{{ t('接了 SimpleOps 知识库（设定 › 知识库）以后，解决时可以顺手生成复盘草稿。') }}</p>
     <p v-if="error" class="banner error">{{ error }}</p>
     <template #footer>
       <button class="plain" @click="emit('close')">{{ t('取消') }}</button>

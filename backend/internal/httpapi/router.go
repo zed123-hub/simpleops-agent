@@ -18,6 +18,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/access"
 	"github.com/zed123-hub/simpleops-agent/internal/capability"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
+	"github.com/zed123-hub/simpleops-agent/internal/chatvision"
 	"github.com/zed123-hub/simpleops-agent/internal/connector/mcpclient"
 	"github.com/zed123-hub/simpleops-agent/internal/credstore"
 	"github.com/zed123-hub/simpleops-agent/internal/dbswitch"
@@ -25,6 +26,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/incident"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/kbsync"
+	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
 	"github.com/zed123-hub/simpleops-agent/internal/llm"
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
 	"github.com/zed123-hub/simpleops-agent/internal/productdocs"
@@ -38,9 +40,15 @@ import (
 
 // Handlers 汇总接口层需要的业务服务。
 type Handlers struct {
-	Chat        *chat.Service
+	Chat *chat.Service
+	// Platform 是 Agent 连接自家知识库平台（为 nil 时不提供“设定 › 知识库”和来源预览转发）。
+	Platform *knowledge.Platform
+	// ChatVision 是聊天图片理解模型（设定 › 模型；为 nil 时不提供）。
+	ChatVision *chatvision.Service
+	// —— 下面三项只有知识库平台用（NewKnowledgeRouter）——
 	Knowledge   *rag.Service    // RAG 知识库
 	GitSync     *kbsync.Service // 知识库更新策略：文件夹绑定 Git 仓库目录（为 nil 时不提供）
+	KB          *KnowledgeSite  // 知识库平台自己的信息和 MCP 服务
 	Inventory   *inventory.Inventory
 	Editor      *inventory.Editor // 资源登记的增删改
 	Credentials *credstore.Store  // 网页上交给 Agent 的凭据（只写不读）
@@ -224,74 +232,20 @@ func NewRouter(h *Handlers) *gin.Engine {
 		api.GET("/notify/rules", h.listNotifyRules)
 		admin.PUT("/notify/rules", h.saveNotifyRules)
 
-		// 知识库：目录（每个库一棵树；通用库里的要管理员，见 knowledge_library.go）
-		api.GET("/knowledge/folders", h.listKBFolders)
-		operator.POST("/knowledge/folders", h.createKBFolder)
-		//    从 Git 同步的文件夹只读（knowledge_sync.go）：同步建出的子文件夹不能改名移动，含同步文件夹的目录不能删、不能换库。
-		operator.PATCH("/knowledge/folders/:id", h.guardKBFolder, h.guardSyncedSubfolder, h.renameKBFolder)
-		operator.POST("/knowledge/folders/:id/move", h.guardKBFolder, h.guardSyncedSubfolder, h.moveKBFolder)
-		operator.DELETE("/knowledge/folders/:id", h.guardKBFolder, h.guardSyncedTree, h.deleteKBFolder)
-		admin.POST("/knowledge/folders/:id/library", h.guardSyncedTree, h.moveKBFolderLibrary)
-		// 知识库：文档
-		api.GET("/knowledge/documents", h.listKBDocuments)
-		api.GET("/knowledge/documents/:id", h.getKBDocument)
-		api.GET("/knowledge/documents/:id/versions", h.listKBVersions)
-		api.GET("/knowledge/documents/:id/versions/:no", h.getKBVersion)
-		api.GET("/knowledge/documents/:id/versions/:no/file", h.getKBVersionFile)
-		api.GET("/knowledge/documents/:id/versions/:no/file/info", h.getKBVersionFileInfo)
-		api.GET("/knowledge/documents/:id/versions/:no/sheet", h.getKBVersionSheet)
-		api.GET("/knowledge/documents/:id/versions/:no/diagram", h.getKBVersionDiagram)
-		operator.POST("/knowledge/documents", h.createKBDocument)
-		operator.POST("/knowledge/upload", h.uploadKBDocuments)
-		kbDoc := operator.Group("", h.guardKBDocument) // 改已有文档：通用库里的要管理员
-		//    同步来的文档只读：改正文、移动、删除、恢复、恢复旧版本、换库都只能在 Git 上做；说明信息照常改。
-		kbDoc.PUT("/knowledge/documents/:id/content", h.guardSyncedDocument, h.saveKBContent)
-		kbDoc.PATCH("/knowledge/documents/:id", h.updateKBMeta)
-		kbDoc.POST("/knowledge/documents/:id/move", h.guardSyncedDocument, h.moveKBDocument)
-		kbDoc.POST("/knowledge/documents/:id/verify", h.runDocumentAction(verifyDocument))
-		kbDoc.POST("/knowledge/documents/:id/publish", h.runDocumentAction(publishDocument))
-		kbDoc.POST("/knowledge/documents/:id/reject", h.guardSyncedDocument, h.runDocumentAction(rejectDocument))
-		kbDoc.DELETE("/knowledge/documents/:id", h.guardSyncedDocument, h.runDocumentAction(deleteDocument))
-		kbDoc.POST("/knowledge/documents/:id/restore", h.guardSyncedDocument, h.runDocumentAction(restoreDocument))
-		kbDoc.POST("/knowledge/documents/:id/reindex", h.reindexKBDocument)
-		kbDoc.POST("/knowledge/documents/:id/reparse", h.reparseKBDocument)
-		kbDoc.POST("/knowledge/documents/:id/versions/:no/restore", h.guardSyncedDocument, h.restoreKBVersion)
-		admin.POST("/knowledge/documents/:id/library", h.guardSyncedDocument, h.moveKBDocumentLibrary)
-		api.GET("/knowledge/trash", h.listKBTrash)
-		kbDoc.DELETE("/knowledge/trash/:id", h.runDocumentAction(purgeDocument))
-		// 知识库：检索、引用状态
-		// 知识库更新策略：文件夹绑定 Git 仓库目录（knowledge_sync.go）
-		if h.GitSync != nil {
-			api.GET("/knowledge/git-sources", h.listGitSources)
-			api.GET("/knowledge/git-sources/:id", h.getGitSource)
-			admin.POST("/knowledge/git-sources", h.createGitSource)
-			admin.POST("/knowledge/git-sources/test", h.testGitSource)
-			admin.PUT("/knowledge/git-sources/:id", h.updateGitSource)
-			admin.DELETE("/knowledge/git-sources/:id", h.deleteGitSource)
-			operator.POST("/knowledge/git-sources/:id/sync", h.syncGitSource)
-			api.GET("/knowledge/git-sources/:id/runs", h.listGitRuns)
-			api.GET("/knowledge/git-sources/:id/runs/:run", h.getGitRun)
-		}
+		// 知识库：Agent 不自带知识库。接自家知识库（另一个程序）的设置在“设定 › 知识库”；来源预览、开发助手选范本时
+		// 读文档的只读请求由 Agent 带着接口令牌转给知识库平台（knowledge_platform.go），浏览器不用另外登录知识库平台。
+		api.GET("/knowledge/platform", h.getKnowledgeLink)   // 侧栏“知识库”跳到哪（接了自家知识库才有）
+		api.GET("/knowledge/binding", h.getKnowledgeBinding) // 侧栏“知识库”页：每个环境查知识库平台的哪个环境库
+		admin.PUT("/knowledge/binding/library", h.setKnowledgeLibrary)
+		admin.GET("/settings/knowledge", h.getKnowledgeSettings)
+		admin.POST("/settings/knowledge/test", h.testKnowledgeSettings)
+		admin.PUT("/settings/knowledge", h.saveKnowledgeSettings)
+		h.registerKnowledgeForward(api)
 
-		api.POST("/knowledge/search", h.searchKB)
-		api.POST("/knowledge/citations", h.citationStatus)
-		// 设定 › 知识库（查看谁都可以，修改要管理员）
-		api.GET("/knowledge/settings", h.getKBSettings)
-		admin.POST("/knowledge/settings/embedding/test", h.testKBEmbedding)
-		admin.PUT("/knowledge/settings/embedding", h.saveKBEmbedding)
-		admin.DELETE("/knowledge/settings/embedding", h.disableKBEmbedding)
-		admin.POST("/knowledge/settings/rerank/test", h.testKBRerank)
-		admin.PUT("/knowledge/settings/rerank", h.saveKBRerank)
-		admin.POST("/knowledge/settings/vision/test", h.testKBVision)
-		admin.PUT("/knowledge/settings/vision", h.saveKBVision)
-		admin.POST("/knowledge/settings/vision/describe-existing", h.describeKBImages)
-		admin.PUT("/knowledge/settings/retrieval", h.saveKBRetrieval)
-		// 检索评估
-		api.GET("/knowledge/eval-cases", h.listKBEvalCases)
-		operator.POST("/knowledge/eval-cases", h.createKBEvalCase)
-		operator.PUT("/knowledge/eval-cases/:id", h.updateKBEvalCase)
-		operator.DELETE("/knowledge/eval-cases/:id", h.deleteKBEvalCase)
-		operator.POST("/knowledge/eval/run", h.runKBEval)
+		// 聊天图片理解模型（设定 › 模型）：查看谁都可以（聊天框据此决定收不收图片），修改要管理员
+		api.GET("/settings/vision", h.getChatVision)
+		admin.POST("/settings/vision/test", h.testChatVision)
+		admin.PUT("/settings/vision", h.saveChatVision)
 
 		// 用户管理（只有根账号）
 		root.GET("/users", h.listUsers)

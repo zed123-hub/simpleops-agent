@@ -85,8 +85,8 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
-          # 数据库镜像和 setup-db.sh 的默认值保持一致，不另写一份
-          pg_image="$(sed -n 's/^DEFAULT_IMAGE="\(.*\)"$/\1/p' deploy/setup-db.sh)"
+          # 数据库镜像和 docker-compose.yml 里的保持一致，不另写一份（给离线环境用 Compose 部署时导入）
+          pg_image="$(sed -n 's/^ *image: *\(pgvector\/[^ ]*\)$/\1/p' deploy/docker/docker-compose.yml | head -n1)"
           test -n "$pg_image"
           repo_image="ghcr.io/${GITHUB_REPOSITORY,,}"
           agent_image="$repo_image:$GITHUB_REF_NAME"

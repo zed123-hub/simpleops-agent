@@ -1,17 +1,25 @@
-<!-- 弹窗：点遮罩或按 Esc 关闭。内容放在默认插槽，底部按钮放在 footer 插槽。 -->
+<!-- 弹窗：点遮罩或按 Esc 关闭（弹窗里再开弹窗时，Esc 只关最上面那个）。内容放在默认插槽，底部按钮放在 footer 插槽。 -->
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted } from 'vue'
 import { t } from '../i18n'
 import Icon from './Icon.vue'
+import { isTopModal, popModal, pushModal } from './modalStack'
 
 withDefaults(defineProps<{ title: string; width?: string }>(), { width: '560px' })
 const emit = defineEmits<{ close: [] }>()
 
+let id = 0
 function onKey(event: KeyboardEvent) {
-  if (event.key === 'Escape') emit('close')
+  if (event.key === 'Escape' && isTopModal(id)) emit('close')
 }
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  id = pushModal()
+  window.addEventListener('keydown', onKey)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  popModal(id)
+})
 </script>
 
 <template>

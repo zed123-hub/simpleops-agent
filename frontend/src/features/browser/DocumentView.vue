@@ -13,6 +13,7 @@ import { ApiError, downloadFile, requestBytes } from '../../api/http'
 import type { KBChunkRef, KBDocumentView, KBVersion, KBVersionFile } from '../../api/types'
 import { openPage, type DocPage } from '../../shared/browser'
 import { dateLocale, t } from '../../shared/i18n'
+import { knowledgeLink, openKnowledgePlatform } from '../../shared/knowledgeLink'
 import { renderDocument } from '../../shared/markdown'
 import FilePreview from '../preview/FilePreview.vue'
 
@@ -140,9 +141,9 @@ function openLatest() {
   openPage({ kind: 'doc', documentId: props.page.documentId, chunkSeq: props.page.chunkSeq })
 }
 
-/** 在“知识库”页面打开这篇文档（编辑、看历史版本） */
+/** 在知识库平台里打开这篇文档（编辑、看历史版本）：新标签页，平台有自己的登录 */
 function openInKnowledge() {
-  window.location.hash = `#/knowledge/${props.page.documentId}`
+  openKnowledgePlatform(`#/knowledge/${props.page.documentId}`)
 }
 
 const dateText = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString(dateLocale) : t('从未'))
@@ -159,7 +160,7 @@ const dateText = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateStrin
           {{ t('负责人 {owner} · 最后核实 {date} ·', { owner: doc.owner || t('未指定'), date: dateText(doc.last_verified_at) }) }}
         </template>
         {{ t('第 {version_no} 版（{v}）', { version_no: version.version_no, v: new Date(version.created_at).toLocaleString(dateLocale) }) }}
-        <a v-if="doc" href="#" @click.prevent="openInKnowledge">{{ t('在知识库中打开') }}</a>
+        <a v-if="doc && (knowledgeLink.publicURL || knowledgeLink.inPlatform)" href="#" @click.prevent="openInKnowledge">{{ t('在知识库中打开') }}</a>
       </p>
       <p v-if="doc?.path" class="meta muted small source-path">{{ t('知识库路径：') }}<code>{{ doc.path }}</code></p>
       <p v-if="deleted" class="banner warn">{{ t('这篇文档已经删除（在回收站里），下面是答复引用时的第 {version_no} 版。', { version_no: version.version_no }) }}</p>

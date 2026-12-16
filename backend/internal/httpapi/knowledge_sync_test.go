@@ -21,7 +21,7 @@ func TestKnowledgeGitSyncGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := storagetest.Gorm(t)
+	db := storagetest.GormKnowledge(t)
 	svc := access.NewService(db, "install-secret")
 	if _, err := svc.EnsureRoot(context.Background()); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,7 @@ func TestKnowledgeGitSyncGuards(t *testing.T) {
 	kb := rag.NewService(rag.Options{DB: db, Queue: jobs.NewPGQueue(db), Sealer: sealer})
 	// 队列传 nil：排的同步不会真去连仓库。
 	gs := kbsync.NewService(db, kb, inv, nil, nil, kbsync.Config{WorkDir: t.TempDir()})
-	router := NewRouter(&Handlers{Inventory: inv, Access: svc, Knowledge: kb, GitSync: gs})
+	router := NewKnowledgeRouter(&Handlers{Inventory: inv, Access: svc, Knowledge: kb, GitSync: gs})
 
 	_, out := call(t, router, http.MethodPost, "/api/v1/auth/login", `{"username":"SimpleOps","password":"SimpleOps"}`)
 	admin := out["token"].(string)

@@ -7,13 +7,15 @@ package chat
 import (
 	"context"
 	"fmt"
-	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zed123-hub/simpleops-agent/internal/knowledge/knowledgetest"
+	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -72,11 +74,13 @@ func newTestEnv(t *testing.T, streaming bool) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	knowledgeService := rag.NewService(rag.Options{DB: db, Queue: jobs.NewPGQueue(db), Sealer: sealer})
+	// 自家知识库在另一个程序、另一个数据库里：测试里用本地的 rag.Service（知识库自己的库）代替，经 knowledgetest 接给 Agent。
+	kbDB := storagetest.GormKnowledge(t)
+	knowledgeService := rag.NewService(rag.Options{DB: kbDB, Queue: jobs.NewPGQueue(kbDB), Sealer: sealer})
 	deps := tools.Deps{
 		Inventory:         inv,
 		SSH:               sshexec.NewExecutor(5*time.Second, 64*1024, 2),
-		Knowledge:         knowledgeService,
+		Knowledge:         knowledgetest.Searcher{KB: knowledgeService},
 		PrometheusTimeout: 5 * time.Second,
 	}
 	runner := agent.NewRunner(agent.FixedModel(agent.NewDemoModel(), "demo"), streaming)

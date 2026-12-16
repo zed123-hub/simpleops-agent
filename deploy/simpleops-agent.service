@@ -8,9 +8,10 @@
 
 [Unit]
 Description=SimpleOps Agent（只读运维助手）
-# 内置数据库（simpleops-postgres）先启动；用外部数据库时没有这个服务，这两行不起作用。
-After=network-online.target simpleops-postgres.service
-Wants=network-online.target simpleops-postgres.service
+# 数据库是分开的（本机或别的机器上的 PostgreSQL）。本机装了 PostgreSQL 时让它先起来（没有这个服务时这一项不起作用），
+# 程序连不上时会等一会儿再试；没接数据库时先只提供“连接数据库”页面。
+After=network-online.target postgresql.service
+Wants=network-online.target
 
 [Service]
 Type=simple

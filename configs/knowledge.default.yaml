@@ -1,0 +1,28 @@
+# SimpleOps Knowledge（知识库平台）安装包里的配置模板。第一次运行 simpleops-knowledge-setup
+# （tar 包是 deploy/knowledge/install.sh）时复制成 /etc/simpleops-knowledge/config.yaml，之后升级不会覆盖。
+# 开发用的写法见 configs/knowledge.example.yaml。
+
+# 可写数据目录：项目和库（libraries.json）、网页上保存的模型设置（key 加密存放）、Git 同步的工作目录。
+data_dir: "/var/lib/simpleops-knowledge"
+
+server:
+  listen: "0.0.0.0:18900"                          # 局域网内的浏览器、SimpleOps Agent 可以访问
+  access_token_ref: "env:SIMPLEOPS_KNOWLEDGE_TOKEN"  # 安装令牌，在 /etc/simpleops-knowledge/knowledge.env（只给服务器上的脚本用）
+  # 浏览器打开知识库平台的地址：Agent 侧栏“知识库”、答复来源里的链接都用它。新装时 setup 会换成这台机器的地址。
+  public_url: "http://127.0.0.1:18900"
+  # 前面放了反向代理时，填代理的 IP 或网段，才认它转发的用户真实地址（X-Forwarded-For）。
+  # trusted_proxies: ["127.0.0.1"]
+
+database:
+  # 程序和数据库是分开的：安装时不碰数据库。装好后用浏览器打开网页，用默认管理员登录，第一页“连接数据库”
+  # 填 PostgreSQL（15 以上，还要 pgvector）服务的地址和专属账号，库 simpleops_knowledge 由程序自己建。网页上接的地址加密存在数据目录里。
+  # 自动化部署想跳过网页那一步：把连接串写进下面这个文件（只有 root 能改），文件不存在 = 还没接。
+  mode: "external"
+  url_ref: "file:/etc/simpleops-knowledge/credentials/db_url"
+
+inventory:
+  # 项目和库：每个项目一个通用库、每个环境一个环境库。第一次启动时自动建“默认项目 / 默认环境”（ID 都是 default，
+  # 和 SimpleOps Agent 新装时一样），在网页“项目和库”里改。
+  path: "/var/lib/simpleops-knowledge/libraries.json"
+
+# 向量模型、重排模型、图片理解模型都在网页“设定 › 模型”里配，不在这个文件里。

@@ -13,8 +13,8 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/logsource"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
 // 查询日志的共用防护：不管底下是哪种日志系统，都在这里统一限时间段、限行数、打码、归并。
@@ -40,6 +40,8 @@ type queryLogsInput struct {
 	End      string            `json:"end,omitempty" jsonschema_description:"结束时间，写法同 start，留空表示现在"`
 	SourceID string            `json:"source_id,omitempty" jsonschema_description:"要查的日志来源的 ID。环境里只有一个日志来源时可以不填"`
 	Title    string            `json:"title,omitempty" jsonschema_description:"用一句话说明这次查的是什么（和答复用同一种语言），例如：web-01 最近一小时的错误日志。会显示在来源列表里"`
+	// Environment 为空是当前环境（crossenv.go）
+	Environment string `json:"environment,omitempty" jsonschema_description:"可选。查同一项目别的环境的日志时填那个环境的 ID，不填就是当前环境"`
 }
 
 // newQueryLogsTool 创建“查询日志”工具。
@@ -49,7 +51,12 @@ func newQueryLogsTool(rc *runContext) (tool.BaseTool, error) {
 			"（次数、级别、首末时间、最新一行）、各级别行数和最近的若干行原文（最多取最新的 500 行）；"+
 			"mode=count 时按时间统计行数。不填 start 默认查最近 1 小时。查不到时会附上这段时间有哪些标签和值，照着改条件再查。",
 		func(ctx context.Context, in queryLogsInput) (Output, error) {
-			return rc.queryLogs(ctx, in), nil
+			there, denied := rc.enter(ctx, in.Environment, NameQueryLogs, evidence.Evidence{
+				Kind: evidence.KindLogs, Title: firstNonEmpty(in.Title, "查询日志"), Query: in.Query})
+			if denied != nil {
+				return *denied, nil
+			}
+			return there.done(ctx, NameQueryLogs, there.queryLogs(ctx, in), logsAuditQuery(in)), nil
 		})
 }
 
@@ -142,7 +149,7 @@ func (rc *runContext) logLines(ctx context.Context, source logsource.Source, ite
 	lines := make([]logLine, 0, len(result.Lines))
 	masked := 0
 	for _, l := range result.Lines {
-		stream, _ := rag.MaskSecrets(formatLabels(l.Labels))
+		stream, _ := sensitive.MaskSecrets(formatLabels(l.Labels))
 		text, n := cleanLogLine(l.Text)
 		masked += n
 		lines = append(lines, logLine{Time: l.Time, Stream: stream, Line: text, Level: logLevelOf(l.Labels, text)})
@@ -188,7 +195,7 @@ func (rc *runContext) logCounts(item evidence.Evidence, result logsource.Result,
 	}
 	summaries := summarizeSeries(series, rc.location)
 	for i := range summaries {
-		summaries[i].Labels, _ = rag.MaskSecrets(summaries[i].Labels)
+		summaries[i].Labels, _ = sensitive.MaskSecrets(summaries[i].Labels)
 	}
 	item.Status = evidence.StatusOK
 	item.Summary = describeSummaries(summaries, true)
@@ -214,7 +221,7 @@ func (rc *runContext) logHints(ctx context.Context, source logsource.Source, q l
 	values := map[string][]string{}
 	for name, vals := range hints.Values {
 		for i := range vals {
-			vals[i], _ = rag.MaskSecrets(vals[i])
+			vals[i], _ = sensitive.MaskSecrets(vals[i])
 		}
 		if len(vals) > logMaxLabelValues {
 			vals = append(vals[:logMaxLabelValues], fmt.Sprintf("……共 %d 个", len(vals)))

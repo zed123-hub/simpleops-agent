@@ -1,6 +1,7 @@
 <!--
   存储位置：数据存在哪个库、是安装时的地址还是换过的、最近一次更换的结果；
   根账号在这里“更换数据库地址”“换回上一个”（弹窗见 DatabaseSwitchDialog）。管理员只能看。
+  知识库平台的网页里一样能换（换的是平台自己的库）。
   两处用到：
     - 知识库 › 设置（details）：再显示版本、大小、最近备份和知识库的文档/向量数；
     - 设定 › 数据库：那里已经有连接、版本、大小，只显示地址来源、上一个地址和按钮。
@@ -10,6 +11,7 @@ import { computed, onMounted, ref } from 'vue'
 import { getDatabaseInfo } from '../../api/endpoints'
 import type { DatabaseInfo, KBSettings } from '../../api/types'
 import { dateLocale, t } from '../../shared/i18n'
+import { knowledgeLink } from '../../shared/knowledgeLink'
 import { isAdmin, isRoot } from '../../shared/me'
 import Icon from '../../shared/ui/Icon.vue'
 import DatabaseSwitchDialog from './DatabaseSwitchDialog.vue'
@@ -48,8 +50,8 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleString(dateLocale) :
 const backupLine = computed(() => {
   const d = data.value
   if (!d || !loc.value) return ''
-  if (loc.value.source === 'switched') return t('新库的备份由它的管理员负责（内置数据库的自动备份备的是安装时的库）')
   if (d.mode !== 'builtin') return t('由数据库管理员负责')
+  if (loc.value.source === 'switched') return t('新库的备份由它的管理员负责（内置数据库的自动备份备的是安装时的库）')
   if (!d.backup) return t('还没有备份记录（每天 03:30 自动备份）')
   return d.backup.ok ? t('最近一次 {time}，{size}', { time: time(d.backup.at), size: size(d.backup.bytes) }) : t('最近一次失败：{message}', { message: d.backup.message })
 })
@@ -67,8 +69,9 @@ const backupLine = computed(() => {
             <span class="muted small">{{ t('（账号 {user}）', { user: loc.user }) }}</span>
           </div>
           <div class="muted small">
-            <template v-if="loc.source === 'install'">{{ t('安装时的地址（/etc/simpleops-agent/credentials/db_url）') }}</template>
-            <template v-else>{{ t('换过的地址：{at} 由 {by} 更换；安装时的地址是 {install}', { at: time(loc.set_at), by: loc.by || '-', install: loc.install_target || '-' }) }}</template>
+            <template v-if="loc.source === 'install'">{{ t('安装时写进的地址（{path}）', { path: knowledgeLink.inPlatform ? '/etc/simpleops-knowledge/credentials/db_url' : '/etc/simpleops-agent/credentials/db_url' }) }}</template>
+            <template v-else-if="loc.install_target">{{ t('换过的地址：{at} 由 {by} 更换；安装时的地址是 {install}', { at: time(loc.set_at), by: loc.by || '-', install: loc.install_target }) }}</template>
+            <template v-else>{{ t('网页上接的地址：{at}，{by}', { at: time(loc.set_at), by: loc.by || '-' }) }}</template>
           </div>
         </div>
         <div v-if="isRoot" class="actions">

@@ -3,7 +3,7 @@
     欢迎 → 1 接模型 → 2 登记这台机器 → 3 第一个问题 → 完成页
   - 欢迎页：要准备什么（一个 API Key 或内网 Ollama 地址、这台机器的 root 权限），根账号还在用默认密码时提醒一句（不强制）；
   - 1 接模型：嵌着设定 › 模型的编辑框（厂商预设、自动适配），“测试并保存”后显示模型自己的回复；
-  - 2 登记这台机器：先可以给“默认项目 / 默认环境”改名、选色点；服务器表单（名称 = 主机名，地址 127.0.0.1），
+  - 2 登记这台机器：先给项目（一套 Agent 只管一个）和这台机器所在的环境起名字、选色点；服务器表单（名称 = 主机名，地址 127.0.0.1），
     Agent 生成钥匙、给出建只读账号的命令，测试连接通过才能保存；下面“再接一个（可选）”：Prometheus、别的服务器、MCP；
   - 3 第一个问题：按接上了什么给三个建议问题，点了就去对话页真问（引导条在顶部），答完回到完成页；
   - 完成页：三个勾（模型、这台机器、第一个带来源的回答），跳过的是空心圈 + “去补上”；三个下一步。
@@ -308,7 +308,8 @@ const steps = [
         <p class="lead">{{ t('Agent 所在的这台机器也该被管起来。登记以后，Agent 能用只读账号查它的负载、磁盘、日志。') }}</p>
 
         <div v-if="scope" class="card scope-card">
-          <h3>{{ t('先放在这里（以后可以改名，或者把服务器搬到真正的项目和环境）') }}</h3>
+          <h3>{{ t('这套 SimpleOps 管哪个项目、这台机器在哪个环境') }}</h3>
+          <p class="muted small">{{ t('一套 SimpleOps Agent 只管一个项目，项目下可以有多个环境（开发、测试、生产……），以后在资源管理里新增环境、改名字。') }}</p>
           <div class="scope-row">
             <label class="field"><span>{{ t('项目') }}</span><input v-model="projectName" maxlength="60" @input="namesDirty = true" /></label>
             <label class="field"><span>{{ t('环境') }}</span><input v-model="envName" maxlength="60" @input="namesDirty = true" /></label>
@@ -411,8 +412,8 @@ const steps = [
           <button class="card next-card" @click="next({ page: 'resources', section: 'middlewares' })">
             <Icon name="chart" :size="18" /><strong>{{ t('再接一个数据来源') }}</strong><span class="muted small">{{ t('Prometheus、日志、Grafana / GitLab 等 MCP') }}</span>
           </button>
-          <button class="card next-card" @click="next({ page: 'knowledge' })">
-            <Icon name="book" :size="18" /><strong>{{ t('配向量模型、传第一篇文档') }}</strong><span class="muted small">{{ t('配好才能按意思找；回答时会引用') }}</span>
+          <button class="card next-card" @click="next({ page: 'settings', section: 'knowledge' })">
+            <Icon name="book" :size="18" /><strong>{{ t('接知识库') }}</strong><span class="muted small">{{ t('自家知识库平台或已有的知识库；回答时会引用') }}</span>
           </button>
           <button class="card next-card" @click="next({ page: 'resources', section: 'alerts' })">
             <Icon name="alert" :size="18" /><strong>{{ t('接告警') }}</strong><span class="muted small">{{ t('告警来了自动调查，结论发给负责人') }}</span>

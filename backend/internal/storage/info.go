@@ -58,17 +58,20 @@ type Inspector struct {
 	BackupDir string
 	// Candidate 为 true 时用 CheckCandidate（simpleops-check db：服务可能还没启动过，pgvector 能自动启用就不算失败）。
 	Candidate bool
+	// Set 是这个数据库用的建表脚本（为空是 Agent 的）；知识库平台传 kbstore.Migrations，同时要求 pgvector。
+	Set *Set
 }
 
 // Info 做一次自检并收集信息。
 func (i *Inspector) Info(ctx context.Context) (any, error) {
-	r := Check(ctx, i.DB)
-	if i.Candidate {
-		r = CheckCandidate(ctx, i.DB)
+	set, needVector := AgentSet, false
+	if i.Set != nil {
+		set, needVector = *i.Set, true
 	}
-	CheckSchema(ctx, i.DB, r)
+	r := check(ctx, i.DB, i.Candidate, needVector)
+	CheckSchemaSet(ctx, i.DB, r, set)
 	info := &Info{Mode: i.Mode, Report: r, LatencyMS: r.Latency.Milliseconds(), BackupDir: i.BackupDir, CheckedAt: time.Now().UTC()}
-	if status, err := MigrationStatus(ctx, i.DB); err == nil {
+	if status, err := set.Status(ctx, i.DB); err == nil {
 		info.Migrations = status
 	}
 	i.DB.SQL.QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&info.SizeBytes)

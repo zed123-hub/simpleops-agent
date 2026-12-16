@@ -96,7 +96,7 @@ func (s *Service) execute(ctx context.Context, t *Task, run *Run) {
 	}
 	question := buildQuestion(t, run, started, loc)
 	reply, runErr := s.asker.AskWithLimits(runCtx, conv.ID, question, sink,
-		agent.Limits{MaxIterations: t.MaxIterations, MaxTokens: t.MaxTokens})
+		agent.Limits{MaxIterations: t.MaxIterations, MaxTokens: t.MaxTokens, CrossEnv: t.CrossEnv})
 	if runErr == nil && reply != nil && reply.Error != "" {
 		runErr = errors.New(reply.Error)
 	}

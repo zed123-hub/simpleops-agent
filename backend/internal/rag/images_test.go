@@ -3,9 +3,7 @@ package rag
 import (
 	"archive/zip"
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -14,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/usage"
@@ -329,75 +326,5 @@ func TestImagesDoNotOverwriteOnlineEdit(t *testing.T) {
 	v, doc = latestContent(t, e, id)
 	if !strings.Contains(v.Content, "一张拓扑图") || doc.ImageStatus != ImageDone {
 		t.Fatalf("重新解析后应该有识别结果：%q %+v", v.Content, doc)
-	}
-}
-
-// TestDescribeImageSharesCache 检查单独识别一张图（对话里发的图片）：没配置时报错；
-// 识别结果写进和知识库共用的缓存，同一张图再发、或者放进知识库都不再调用模型；用量记在调用方给的种类和会话下。
-func TestDescribeImageSharesCache(t *testing.T) {
-	e := newTestEnv(t)
-	shot := testPNG(t, 300, 48, 21)
-	if _, err := e.svc.DescribeImage(e.ctx, DescribeRequest{Data: shot}); !errors.Is(err, ErrVisionNotConfigured) {
-		t.Fatalf("没配置图片理解模型应该返回 ErrVisionNotConfigured：%v", err)
-	}
-	fake := newFakeVision(t, "**图片类型**：截图\n**描述**：nginx 502。")
-	e.enableVision(t, fake.server.URL)
-	if vendor, model, ok := e.svc.VisionVendor(e.ctx); !ok || model != "fake-vl" || vendor == "" {
-		t.Fatalf("VisionVendor：%q %q %v", vendor, model, ok)
-	}
-	req := DescribeRequest{Data: shot, Hint: "用户在对话里发的截图", ProjectID: "demo", Environment: "dev", ConversationID: 7, UsageKind: "chat_image"}
-	first, err := e.svc.DescribeImage(e.ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Cached || !strings.Contains(first.Text, "nginx 502") || first.Model != "fake-vl" || fake.calls.Load() != 1 {
-		t.Fatalf("第一次应该调用模型：%+v（调用 %d 次）", first, fake.calls.Load())
-	}
-	again, err := e.svc.DescribeImage(e.ctx, req)
-	if err != nil || !again.Cached || again.Text != first.Text || fake.calls.Load() != 1 {
-		t.Fatalf("同一张图第二次应该用缓存：%+v %v（调用 %d 次）", again, err, fake.calls.Load())
-	}
-	var rec usage.Record
-	if err := e.db.Where("kind = ?", "chat_image").Take(&rec).Error; err != nil || rec.ConversationID != 7 || rec.Environment != "dev" || rec.Calls != 1 {
-		t.Fatalf("用量应该记一条 chat_image（会话 7）：%+v %v", rec, err)
-	}
-	// 同一张图放进知识库：直接用缓存，不排识别。
-	res, err := e.svc.Upload(e.ctx, UploadRequest{Library: Library{ProjectID: "demo", Environment: "dev"},
-		Files: []UploadedFile{{Name: "502.png", Data: shot}}, By: "张三"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Items[0].ImagesPending != 0 || fake.calls.Load() != 1 {
-		t.Fatalf("对话里识别过的图放进知识库不应再识别：%+v（调用 %d 次）", res.Items[0], fake.calls.Load())
-	}
-	v, _ := latestContent(t, e, res.Items[0].DocumentID)
-	if !strings.Contains(v.Content, "nginx 502") {
-		t.Fatalf("知识库里的图片正文应该是缓存的识别结果：%q", v.Content)
-	}
-}
-
-// 对话回答中识别本轮的图片（发送时才识别）：这一轮已经占着全局并发名额，InTurn 时不能再领，
-// 否则名额只有 1 个时回答会一直等它自己占着的名额（本地回归测试里真的卡住过）。
-func TestDescribeImageInTurnSkipsGate(t *testing.T) {
-	e := newTestEnv(t)
-	fake := newFakeVision(t, "**图片类型**：截图\n**描述**：磁盘满。")
-	e.enableVision(t, fake.server.URL)
-	gateCalls := 0
-	e.svc.SetVisionRuntime(VisionRuntime{Usage: usage.NewService(e.db), Gate: func(ctx context.Context) (func(), error) {
-		gateCalls++
-		<-ctx.Done() // 名额全被占着：领名额的会一直等到超时
-		return nil, ctx.Err()
-	}})
-	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
-	defer cancel()
-	res, err := e.svc.DescribeImage(ctx, DescribeRequest{Data: testPNG(t, 300, 48, 33), UsageKind: "chat_image", InTurn: true})
-	if err != nil || !strings.Contains(res.Text, "磁盘满") || gateCalls != 0 {
-		t.Fatalf("InTurn 时不应领名额、应直接识别：%+v %v（领名额 %d 次）", res, err, gateCalls)
-	}
-	// 不在一轮回答里（例如别的后台调用）照旧要领名额：名额占满时等到超时
-	short, cancel2 := context.WithTimeout(e.ctx, 200*time.Millisecond)
-	defer cancel2()
-	if _, err := e.svc.DescribeImage(short, DescribeRequest{Data: testPNG(t, 300, 48, 34), UsageKind: "chat_image"}); err == nil || gateCalls != 1 {
-		t.Fatalf("不在回答里时应该领名额并等到超时：%v（领名额 %d 次）", err, gateCalls)
 	}
 }

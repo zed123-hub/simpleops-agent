@@ -233,6 +233,7 @@ function onSaved(saved: Task) {
                   (isSchedule || isEvent ? t('，每天最多 {n} 次', { n: task.daily_limit }) : '') }}
               </dd>
             </div>
+            <div v-if="task.cross_env"><dt>{{ t('环境') }}</dt><dd>{{ t('允许查别的环境（环境比对）') }}</dd></div>
             <div><dt>{{ t('建立') }}</dt><dd>{{ t('{who}，{time}', { who: tb(task.created_by), time: formatTime(task.created_at, timezone) }) }}</dd></div>
             <div v-if="task.updated_by && task.updated_at !== task.created_at">
               <dt>{{ t('最近修改') }}</dt><dd>{{ t('{who}，{time}', { who: task.updated_by, time: formatTime(task.updated_at, timezone) }) }}</dd>

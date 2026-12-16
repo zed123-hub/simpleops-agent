@@ -1,7 +1,8 @@
 <!--
-  侧栏的“项目 / 环境”选择（代替原生下拉框）。
-    按钮：环境色点 + 项目名（淡）/ 环境名
-    弹出菜单：按项目分组，每组下面列环境；当前环境打勾；管理员在最下面单独一栏“管理项目和环境…”
+  侧栏的环境选择（代替原生下拉框）。一套 SimpleOps Agent 只管一个项目，所以平常只选环境：
+    按钮：环境色点 + 环境名（项目名写在侧栏上面的小标题里）
+    弹出菜单：列出项目下的环境；当前环境打勾；管理员在最下面单独一栏“管理环境…”
+  以前的版本留下几个项目时，按钮显示“项目名 / 环境名”，菜单按项目分组。
   原生下拉框在深色、黑色主题下的高亮色由系统决定（浅蓝底白字），分组和分隔线也只能用禁用的选项凑，
   不好分辨，所以自己画。键盘可用：↑↓ 移动、Enter 或空格选中、Esc 关闭。
 
@@ -41,6 +42,8 @@ const groups = computed(() => {
   return list
 })
 const current = computed(() => props.scopes.find((s) => keyOf(s) === props.modelValue) ?? null)
+/** 只有一个项目（正常情况）：不分组、按钮上不写项目名 */
+const single = computed(() => groups.value.length <= 1)
 
 /** 菜单里能用键盘走到的项：各个环境，最后是“管理项目和环境…”（用 null 表示） */
 const items = computed<(Scope | null)[]>(() => [...groups.value.flatMap((g) => g.scopes), ...(props.canManage ? [null] : [])])
@@ -115,7 +118,7 @@ const titleOf = (s: Scope) =>
       type="button"
       class="trigger"
       :class="{ open }"
-      :title="current ? titleOf(current) : t('选择项目和环境')"
+      :title="current ? titleOf(current) : t('选择环境')"
       aria-haspopup="listbox"
       :aria-expanded="open"
       @click="open ? hide() : show()"
@@ -123,8 +126,10 @@ const titleOf = (s: Scope) =>
     >
       <template v-if="current">
         <span class="env-dot" :class="colorOf(current)"></span>
-        <span class="project">{{ current.project_name }}</span>
-        <span class="slash">/</span>
+        <template v-if="!single">
+          <span class="project">{{ current.project_name }}</span>
+          <span class="slash">/</span>
+        </template>
         <span class="env">{{ current.environment_name }}</span>
       </template>
       <span v-else class="muted">{{ t('还没有可用的环境') }}</span>
@@ -133,7 +138,7 @@ const titleOf = (s: Scope) =>
 
     <div v-if="open" ref="menu" class="menu" role="listbox" :aria-label="t('项目和环境')" @keydown="onMenuKey">
       <div v-for="g in groups" :key="g.id" class="group" role="group" :aria-label="g.name">
-        <div class="group-head">
+        <div v-if="!single" class="group-head">
           <Icon name="folder" :size="13" />
           <span class="group-name">{{ g.name }}</span>
           <code class="group-id">{{ g.id }}</code>
@@ -172,7 +177,7 @@ const titleOf = (s: Scope) =>
           @click="choose(null)"
         >
           <Icon name="settings" :size="14" />
-          <span>{{ t('管理项目和环境…') }}</span>
+          <span>{{ single ? t('管理环境…') : t('管理项目和环境…') }}</span>
         </button>
       </div>
     </div>

@@ -11,7 +11,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
 )
 
 // 聊天附件接口（见 docs/design/15）。所有登录的人都能用，权限跟着会话走（chat/attachments.go）：
@@ -68,7 +68,7 @@ func (h *Handlers) uploadAttachment(c *gin.Context) {
 	defer opened.Close()
 	att, err := h.Chat.UploadAttachment(c.Request.Context(), chatActor(c), chat.AttachmentInput{
 		ConversationID: convID, Name: fh.Filename,
-		File:      rag.UploadedFile{Name: fh.Filename, Source: opened, Size: fh.Size},
+		File:      fileview.UploadedFile{Name: fh.Filename, Source: opened, Size: fh.Size},
 		Pasted:    c.PostForm("pasted") == "1" || c.PostForm("pasted") == "true",
 		Sensitive: c.PostForm("sensitive"),
 	})

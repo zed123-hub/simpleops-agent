@@ -1,5 +1,6 @@
 <!--
-  更换数据库地址（只有根账号；设计见 docs/design/12 2.11 节）：整个库换地址，知识库跟着换。
+  更换数据库地址（只有根账号；设计见 docs/design/12 2.11 节）：整个库换地址。
+  Agent 和知识库平台各用这个弹窗换自己的库（knowledgeLink.inPlatform 区分说明文字），接口一样。
     1. 填新地址（分项填，或整串连接串）→ 测试：用临时连接做启动自检，报告新库里有什么、能不能换；
     2. 确认：列出换过去会怎样，再输一次根账号密码、手动输入新库的库名；
     3. 等正在进行的回答和后台任务（最多 1 分钟）→ 服务重启 → 页面每秒查一次，回来后显示结果：
@@ -12,10 +13,13 @@ import { AUTH_EXPIRED_EVENT, ApiError, authHeaders, clearToken, setHoldAuthRedir
 import { switchDatabase, testDatabase } from '../../api/endpoints'
 import type { DatabaseLocation, DatabaseProbe, DatabaseSwitchInput, DatabaseSwitchProgress, DatabaseSwitchResult } from '../../api/types'
 import { dateLocale, t } from '../../shared/i18n'
+import { knowledgeLink } from '../../shared/knowledgeLink'
 import Icon from '../../shared/ui/Icon.vue'
 import Modal from '../../shared/ui/Modal.vue'
 
 const props = defineProps<{ location: DatabaseLocation; previous?: boolean }>()
+/** 在知识库平台的网页里：换的是知识库平台自己的库（simpleops_knowledge，要 pgvector） */
+const kb = knowledgeLink.inPlatform
 const emit = defineEmits<{ close: []; finished: [] }>()
 
 type Step = 'form' | 'confirm' | 'running' | 'done'
@@ -63,9 +67,18 @@ const consequences = computed(() => {
   if (p.same === 'database') {
     list.push({ text: t('这就是现在用的库，只是换个连法（例如换成集群的 VIP）：数据不变。') })
   } else if (c.kind === 'empty') {
-    list.push({ text: t('新库是空的：换过去后只有根账号 SimpleOps（初始密码 SimpleOps），模型、知识库、会话、故障、任务都要重新来。'), warn: true })
+    list.push({
+      text: kb
+        ? t('新库是空的：换过去后只有根账号 SimpleOps（初始密码 SimpleOps），文档、模型设置、接口令牌都要重新来；Agent 要用新发的令牌重新接。')
+        : t('新库是空的：换过去后只有根账号 SimpleOps（初始密码 SimpleOps），模型、会话、故障、任务都要重新来。'),
+      warn: true,
+    })
   } else if (c.kind === 'simpleops') {
-    list.push({ text: t('新库里已有 SimpleOps 数据：账号 {users}、知识库文档 {documents}、会话 {conversations}、模型 {models}。换过去后用那边的账号和密码登录。', { users: c.users, documents: c.documents, conversations: c.conversations, models: c.models }) })
+    list.push({
+      text: kb
+        ? t('新库里已有知识库平台的数据：账号 {users}、文档 {documents}。换过去后用那边的账号和密码登录，Agent 用那边发的令牌接。', { users: c.users, documents: c.documents })
+        : t('新库里已有 SimpleOps 数据：账号 {users}、会话 {conversations}、模型 {models}。换过去后用那边的账号和密码登录。', { users: c.users, conversations: c.conversations, models: c.models }),
+    })
     if (p.schema.pending > 0) {
       list.push({ text: t('表结构会从 {current} 升到 {latest}：升级后旧版本的 SimpleOps 不能再用这个库。', { current: p.schema.current, latest: p.schema.latest }), warn: true })
     }
@@ -73,14 +86,25 @@ const consequences = computed(() => {
     list.push({ text: t('新库里已有 {n} 张别的程序的表，SimpleOps 会在旁边建自己的表。', { n: c.tables }), warn: true })
   }
   if (p.keys.total > p.keys.readable) {
-    list.push({ text: t('新库里有 {n} 个 Key（模型、知识库模型、通知渠道）是另一台 Agent 加密的，这台机器解不开：换过去后要重新填。', { n: p.keys.total - p.keys.readable }), warn: true })
+    list.push({ text: t('新库里有 {n} 个 Key（模型、通知渠道等）是另一台机器加密的，这台机器解不开：换过去后要重新填。', { n: p.keys.total - p.keys.readable }), warn: true })
   }
   if (p.same !== 'database') {
     list.push({ text: t('现在这个库（{target}）的数据原样留着，不会删；之后可以“换回上一个”。', { target: props.location.target }) })
-    if (!props.previous) list.push({ text: t('网页不复制数据：要带上现在的数据，先按使用手册「安装、升级与备份 › 更换数据库地址」在服务器上导出、导入，再来换。') })
+    if (!props.previous) {
+      list.push({
+        text: kb
+          ? t('网页不复制数据：要带上现在的数据，先按使用手册「知识库 › 更换知识库平台的数据库」在服务器上导出、导入，再来换。')
+          : t('网页不复制数据：要带上现在的数据，先按使用手册「安装、升级与备份 › 更换数据库地址」在服务器上导出、导入，再来换。'),
+      })
+    }
   }
-  list.push({ text: t('资源登记（服务器、中间件、MCP）存在这台机器的文件里，不跟着换。') })
-  list.push({ text: t('正在进行的回答和后台任务最多等 1 分钟，然后服务重启，大约 10～30 秒网页连不上；新地址用不了会自动换回现在的地址。') })
+  if (kb) {
+    list.push({ text: t('项目和库的登记（libraries.json）、上传的原件存在这台机器上，不跟着换。') })
+    list.push({ text: t('正在执行的后台任务（建索引、图片理解、Git 同步）最多等 1 分钟，然后服务重启，大约 10～30 秒网页和 MCP 连不上；新地址用不了会自动换回现在的地址。') })
+  } else {
+    list.push({ text: t('资源登记（服务器、中间件、MCP）存在这台机器的文件里，不跟着换。') })
+    list.push({ text: t('正在进行的回答和后台任务最多等 1 分钟，然后服务重启，大约 10～30 秒网页连不上；新地址用不了会自动换回现在的地址。') })
+  }
   return list
 })
 
@@ -175,7 +199,8 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
   <Modal :title="title" width="620px" @close="close">
     <!-- 1. 填新地址 -->
     <template v-if="step === 'form'">
-      <p class="muted small lead">{{ t('整个库换地址：账号、模型、知识库、会话、故障、任务都在这个库里，一起跟着换。现在：{target}', { target: location.target }) }}</p>
+      <p v-if="kb" class="muted small lead">{{ t('整个库换地址：账号、文档和版本、模型设置、接口令牌都在这个库里，一起跟着换。现在：{target}', { target: location.target }) }}</p>
+      <p v-else class="muted small lead">{{ t('整个库换地址：账号、模型、会话、故障、任务都在这个库里，一起跟着换。现在：{target}', { target: location.target }) }}</p>
       <div class="seg">
         <button :class="{ active: mode === 'fields' }" @click="mode = 'fields'">{{ t('分项填写') }}</button>
         <button :class="{ active: mode === 'url' }" @click="mode = 'url'">{{ t('连接串') }}</button>
@@ -183,7 +208,7 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
       <div v-if="mode === 'fields'" class="grid">
         <label class="field wide"><span>{{ t('主机') }}</span><input v-model="form.host" :placeholder="t('IP、域名或数据库集群的 VIP')" autocomplete="off" /></label>
         <label class="field"><span>{{ t('端口') }}</span><input v-model.number="form.port" type="number" min="1" max="65535" /></label>
-        <label class="field"><span>{{ t('库名') }}</span><input v-model="form.database" autocomplete="off" /></label>
+        <label class="field"><span>{{ t('库名') }}</span><input v-model="form.database" autocomplete="off" :placeholder="t('不填就用 {name}，没有会自动建', { name: kb ? 'simpleops_knowledge' : 'simpleops' })" /></label>
         <label class="field"><span>{{ t('账号') }}</span><input v-model="form.user" autocomplete="off" /></label>
         <label class="field"><span>{{ t('密码') }}</span><input v-model="form.password" type="password" autocomplete="new-password" /></label>
         <label class="field">
@@ -200,7 +225,8 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
         <span>{{ t('连接串（输入时不显示）') }}</span>
         <input v-model="form.url" type="password" autocomplete="new-password" placeholder="postgres://user:password@host:5432/dbname?sslmode=require" />
       </label>
-      <p class="muted small">{{ t('新库要求：PostgreSQL 15 以上、UTF8、装了 pgvector；账号要能在库里建表。建议给 SimpleOps 单独一个库。') }}</p>
+      <p v-if="kb" class="muted small">{{ t('新库要求：PostgreSQL 15 以上、UTF8、装了 pgvector（库里还没启用时，要超级用户先执行一次 CREATE EXTENSION vector）；账号要能在库里建表。不能用 Agent 的库。') }}</p>
+      <p v-else class="muted small">{{ t('新库要求：PostgreSQL 15 以上、UTF8；账号要能在库里建表。建议给 SimpleOps Agent 单独一个库，不能用知识库平台的库。') }}</p>
     </template>
 
     <!-- 测试结果（第 1、2 步都显示） -->
@@ -208,15 +234,17 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
     <section v-if="probe && (step === 'form' || step === 'confirm')" class="probe card">
       <div class="probe-head" :class="probe.ok ? 'ok' : 'bad'">
         <Icon :name="probe.ok ? 'check' : 'x'" :size="15" />
-        <span v-if="probe.connected">{{ t('能连上 {target}（账号 {user}）· {server} · pgvector {vector} · {latency} ms', { target: probe.target, user: probe.user, server: probe.server, vector: probe.vector_version || t('切换时启用'), latency: probe.latency_ms }) }}</span>
+        <span v-if="probe.connected && kb">{{ t('能连上 {target}（账号 {user}）· {server} · pgvector {vector} · {latency} ms', { target: probe.target, user: probe.user, server: probe.server, vector: probe.vector_version || t('切换时启用'), latency: probe.latency_ms }) }}</span>
+        <span v-else-if="probe.connected">{{ t('能连上 {target}（账号 {user}）· {server} · {latency} ms', { target: probe.target, user: probe.user, server: probe.server, latency: probe.latency_ms }) }}</span>
         <span v-else>{{ t('连不上 {target}', { target: probe.target || t('新地址') }) }}</span>
       </div>
       <ul class="problems">
         <li v-if="probe.contents.kind === 'empty'">{{ t('库里有什么：空库') }}</li>
-        <li v-else-if="probe.contents.kind === 'simpleops'">{{ t('库里有什么：SimpleOps 的数据（账号 {users}、知识库文档 {documents}、会话 {conversations}），表结构版本 {current}（程序到 {latest}）', { users: probe.contents.users, documents: probe.contents.documents, conversations: probe.contents.conversations, current: probe.schema.current, latest: probe.schema.latest }) }}</li>
+        <li v-else-if="probe.contents.kind === 'simpleops' && kb">{{ t('库里有什么：知识库平台的数据（账号 {users}、文档 {documents}），表结构版本 {current}（程序到 {latest}）', { users: probe.contents.users, documents: probe.contents.documents, current: probe.schema.current, latest: probe.schema.latest }) }}</li>
+        <li v-else-if="probe.contents.kind === 'simpleops'">{{ t('库里有什么：SimpleOps 的数据（账号 {users}、会话 {conversations}），表结构版本 {current}（程序到 {latest}）', { users: probe.contents.users, conversations: probe.contents.conversations, current: probe.schema.current, latest: probe.schema.latest }) }}</li>
         <li v-else-if="probe.contents.kind === 'other'">{{ t('库里有什么：{n} 张别的程序的表', { n: probe.contents.tables }) }}</li>
         <li v-if="probe.same === 'database'">{{ t('这就是现在用的库，只是换个连法：数据不变。') }}</li>
-        <li v-if="probe.keys.total > probe.keys.readable" class="warn">{{ t('{n} 个 Key 是另一台 Agent 加密的，换过去后要重新填。', { n: probe.keys.total - probe.keys.readable }) }}</li>
+        <li v-if="probe.keys.total > probe.keys.readable" class="warn">{{ t('{n} 个 Key 是另一台机器加密的，换过去后要重新填。', { n: probe.keys.total - probe.keys.readable }) }}</li>
         <li v-for="(pr, i) in probe.problems" :key="i" :class="pr.level === 'fail' ? 'error-text' : 'warn'">
           {{ t(pr.level === 'fail' ? '必须处理：{message}' : '建议处理：{message}', { message: pr.message }) }}
         </li>
@@ -240,7 +268,8 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
     <template v-if="step === 'running'">
       <p v-if="progress?.phase === 'draining'" class="banner">
         <Icon name="refresh" :size="14" />
-        {{ t('等正在进行的工作结束：回答 {turns} 个、后台任务 {jobs} 个，最多再等 {s} 秒。这期间不接新的提问。', { turns: progress.turns, jobs: progress.jobs, s: secondsLeft }) }}
+        <template v-if="kb">{{ t('等正在执行的后台任务结束：{jobs} 个，最多再等 {s} 秒。这期间不开始新的任务。', { jobs: progress.jobs, s: secondsLeft }) }}</template>
+        <template v-else>{{ t('等正在进行的工作结束：回答 {turns} 个、后台任务 {jobs} 个，最多再等 {s} 秒。这期间不接新的提问。', { turns: progress.turns, jobs: progress.jobs, s: secondsLeft }) }}</template>
       </p>
       <p v-else class="banner">
         <Icon name="refresh" :size="14" />
@@ -259,6 +288,7 @@ const title = computed(() => (props.previous ? t('换回上一个数据库地址
         <div>{{ t('没换成，已自动换回 {from}。', { from: result.from }) }}</div>
         <div class="small reason">{{ t('原因：{message}', { message: result.message }) }}</div>
       </div>
+      <p v-else-if="timedOut && kb" class="banner error">{{ t('等了 3 分钟还没有结果。请在服务器上看 journalctl -u simpleops-knowledge -n 50。') }}</p>
       <p v-else-if="timedOut" class="banner error">{{ t('等了 3 分钟还没有结果。请在服务器上执行 bash /usr/share/simpleops-agent/deploy/switch-db.sh status 查看，或看 journalctl -u simpleops-agent -n 50。') }}</p>
     </template>
 

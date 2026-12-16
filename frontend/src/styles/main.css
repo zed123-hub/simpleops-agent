@@ -80,7 +80,7 @@ a.cite, .cite-tag {
 /* —— 一行说明 + “?”（弹窗顶部、页面标题下）：详细说明收进“?”，页面上只留一句 —— */
 .lead-line { margin: 0 0 10px; color: var(--color-text-muted); }
 
-/* 资源卡片（资源管理里的服务器、中间件、告警来源、环境与项目） */
+/* 资源卡片（资源管理里的服务器、中间件、告警来源、项目和环境） */
 .res-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
 .res-card { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .res-head { display: flex; align-items: center; gap: 4px; }

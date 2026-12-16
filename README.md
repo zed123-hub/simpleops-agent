@@ -47,14 +47,12 @@
 ### 需要什么
 
 - 一台 Linux 服务器（x86_64），内存 2GB 以上。
-- 数据库二选一：
-  - **内置**：安装时自动在本机用容器跑一个 PostgreSQL，每天自动备份。需要先装好 Docker 或 Podman，并且能拉到 `pgvector/pgvector` 镜像；拉不到时 Releases 里有离线镜像包，见[网络受限时安装](docs/manual/zh/install-upgrade.md#网络受限时安装)。
-  - **用已有的**：PostgreSQL 15 以上，装好 pgvector 0.6.0 以上（建议 0.8.2 以上），字符集 UTF8。准备步骤见[安装手册](docs/manual/zh/install-upgrade.md)。
+- 一个 PostgreSQL（15 以上，字符集 UTF8），和一个给 SimpleOps 的专属账号。SimpleOps 和一般的应用程序一样，**程序和数据库是分开的**：安装时不装数据库，装好后在网页上填数据库地址。可以用你们已有的 PostgreSQL，单机试用就先在这台机器上装一个，命令见[准备数据库](docs/manual/zh/install-upgrade.md#准备数据库)。
 - 一个大模型的 API Key（DeepSeek、通义千问、Kimi、智谱、OpenAI，或任何兼容 OpenAI 接口的服务），或者一个本地模型（Ollama、vLLM 等）。还没有也能先装，用内置的演示模型看界面。
 
 ### 安装
 
-> **现在只有预发布版本 v1.0.0-rc.2。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.2`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.2/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.2`。
+> **现在只有预发布版本 v1.0.0-rc.3。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.3`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.3/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.3`。
 
 RHEL、Rocky、AlmaLinux、openEuler 等：
 
@@ -78,15 +76,21 @@ curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/
 docker compose up -d
 ```
 
-`simpleops-agent-setup` 会问一次数据库用哪种，然后启动服务，打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。
+`simpleops-agent-setup` 不提问，启动服务后打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。Docker 方式会把 Agent 和一个 PostgreSQL 容器一起起好。
 其他发行版用 `simpleops-agent-linux-amd64.tar.gz`，解压后运行 `sudo bash deploy/install.sh`。
 
 ### 第一次打开
 
-用浏览器打开打印出来的网址（默认是 `http://服务器地址:18800`），用根账号登录：用户名 `SimpleOps`，密码 `SimpleOps`。
-接下来跟着上手引导走三步：接上模型，登记 Agent 所在的这台机器，问第一个问题。
+用浏览器打开打印出来的网址（默认是 `http://服务器地址:18800`），用默认管理员登录：用户名 `SimpleOps`，密码 `SimpleOps`。
+第一页是“连接数据库”：填 PostgreSQL 的地址、账号、密码，测试连接，保存（库 `simpleops` 由程序自己建），程序重启后再登录一次。
+然后跟着上手引导走三步：接上模型，登记 Agent 所在的这台机器，问第一个问题。Docker 方式的数据库已经接好，登录后直接进引导。
 
 > 默认密码是公开的。试用可以不改，放到真实环境之前请先在左下角头像菜单里改掉。其他注意事项见 [SECURITY.md](SECURITY.md)。
+
+### 知识库平台（可选）
+
+项目文档、运维手册和复盘放在知识库平台 SimpleOps Knowledge 里，Agent 回答和调查时会去查。它是另一个安装包，在同一个 Releases 页面（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。
+不装它 Agent 也能完整使用；已有知识库（RAGFlow、Dify 等）的，也可以经 MCP 接进来。装法和怎么接到 Agent 见[装知识库平台](docs/manual/zh/install-upgrade.md#装知识库平台可选)。
 
 [快速上手](docs/manual/zh/quickstart.md) · [使用手册](docs/manual/zh/index.md) · [怎么给它只读账号](docs/给项目管理者.md) · [安全与数据去向](docs/manual/zh/security.md)
 

@@ -2,8 +2,13 @@ package mcpclient
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -22,6 +27,8 @@ type Probed struct {
 	Tools []ProbedTool `json:"tools"`
 	// Annotated 表示这个服务给工具标了只读 / 会改东西；false 时建议只是按工具名猜的。
 	Annotated bool `json:"annotated"`
+	// Notice 是给管理员的提醒代号（文字由页面按界面语言显示），没有时为空。目前只有 NoticeOwnKnowledge。
+	Notice string `json:"notice,omitempty"`
 }
 
 // ProbedTool 是试连时看到的一个工具。
@@ -51,7 +58,11 @@ func (m *Manager) Probe(ctx context.Context, server inventory.MCPServer) (*Probe
 
 	session, err := m.client.Connect(ctx, transport, nil)
 	if err != nil {
-		return nil, fmt.Errorf("连接失败: %w", err)
+		ownMCP := ""
+		if server.Transport == inventory.MCPTransportHTTP {
+			ownMCP = ownKnowledgeMCP(ctx, server.URL)
+		}
+		return nil, explainConnectError(err, server.URL, ownMCP)
 	}
 	defer session.Close()
 
@@ -65,8 +76,80 @@ func (m *Manager) Probe(ctx context.Context, server inventory.MCPServer) (*Probe
 	out := Classify(tools)
 	if init := session.InitializeResult(); init != nil && init.ServerInfo != nil {
 		out.Server = strings.TrimSpace(init.ServerInfo.Name + " " + init.ServerInfo.Version)
+		if init.ServerInfo.Name == ownKnowledgeProduct {
+			out.Notice = NoticeOwnKnowledge
+		}
 	}
 	return out, nil
+}
+
+// ownKnowledgeProduct 是 SimpleOps 自家知识库平台的名字（/healthz 的 product、MCP 握手的 serverInfo.name）。
+const ownKnowledgeProduct = "simpleops-knowledge"
+
+// NoticeOwnKnowledge 表示登记的是 SimpleOps 自家知识库平台：页面提醒更推荐在“设定 › 知识库”里接，
+// 按通用 MCP 接要在固定参数里带 project、environment。提醒文字由页面按界面语言显示。
+const NoticeOwnKnowledge = "own_knowledge"
+
+// explainConnectError 把常见的连接失败换成看得懂的说法，原始错误留在括号里方便排查。
+// ownMCP 不为空表示地址指向自家知识库平台，值是它的 MCP 地址。
+func explainConnectError(err error, rawURL, ownMCP string) error {
+	msg := err.Error()
+	var hint string
+	switch {
+	case strings.Contains(msg, "Unauthorized") || strings.Contains(msg, " 401"):
+		hint = "对方要求认证，或者令牌不对（401）：在“认证”里加请求头 Authorization，勾“前面加 Bearer”，选存着令牌的凭据。"
+	case strings.Contains(msg, "Forbidden") || strings.Contains(msg, " 403"):
+		hint = "对方拒绝了这个令牌（403）：令牌没有这个权限，或者限定了别的范围。"
+	case strings.Contains(msg, "Not Found") || strings.Contains(msg, " 404"):
+		hint = "这个地址上没有 MCP 服务（404）：检查路径，很多服务的地址以 /mcp 结尾。"
+	}
+	if ownMCP != "" {
+		hint += "这是 SimpleOps 知识库平台："
+		if strings.TrimRight(strings.TrimSpace(rawURL), "/") != ownMCP {
+			hint += "MCP 地址是 " + ownMCP + "；"
+		}
+		hint += "令牌在平台网页“设定 › 接口令牌”里发（sok_ 开头）。更推荐在“设定 › 知识库”里接。"
+	}
+	if hint == "" {
+		return fmt.Errorf("连接失败: %w", err)
+	}
+	return fmt.Errorf("%s（连接失败: %w）", hint, err)
+}
+
+// ownKnowledgeMCP 看登记的地址是不是 SimpleOps 自家知识库平台：平台的 /healthz 不要登录，回答里 product 是 simpleops-knowledge。
+// 是的话返回它的 MCP 地址（…/mcp），不是或看不出来（地址不对、超时）返回空。只用来给提醒，不影响连接本身。
+// 请求的就是管理员填的那台机器，不带任何凭据，不跟随跳转。
+func ownKnowledgeMCP(ctx context.Context, rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	base := strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/mcp")
+	u.RawQuery, u.Fragment, u.User = "", "", nil
+	u.Path = base + "/healthz"
+	health := u.String()
+	u.Path = base + "/mcp"
+	mcpURL := u.String()
+
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, health, nil)
+	if err != nil {
+		return ""
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Product string `json:"product"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) != nil || body.Product != ownKnowledgeProduct {
+		return ""
+	}
+	return mcpURL
 }
 
 // Classify 按 MCP 规范的工具标注（annotations.readOnlyHint / destructiveHint）给出默认勾选建议。

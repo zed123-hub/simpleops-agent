@@ -11,7 +11,7 @@ import (
 
 func TestPutReadDedupeGC(t *testing.T) {
 	db := storagetest.Open(t)
-	store := New(db.Gorm)
+	store := New(db.Gorm, ChatAttachments)
 	ctx := context.Background()
 
 	// 2.5MB：分成 3 块

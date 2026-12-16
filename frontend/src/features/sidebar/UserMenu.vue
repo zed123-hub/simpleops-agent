@@ -21,7 +21,7 @@ import { setTheme, themeChoice, type ThemeChoice } from '../../shared/theme'
 import Icon from '../../shared/ui/Icon.vue'
 import type { SettingsSection } from '../settings/SettingsView.vue'
 
-const props = defineProps<{ compact?: boolean }>()
+const props = defineProps<{ compact?: boolean; /** 在知识库平台的网页里：不显示上手引导、使用手册 */ knowledge?: boolean }>()
 const emit = defineEmits<{
   openSettings: [section: SettingsSection | null]
   changePassword: []
@@ -52,7 +52,7 @@ const themes: { id: ThemeChoice; label: string }[] = [
 /** 官方文档是否可用、网上的地址：第一次打开菜单时问一次后端 */
 const manual = ref<ProductDocsInfo | null>(null)
 watch(open, async (isOpen) => {
-  if (!isOpen || manual.value) return
+  if (!isOpen || manual.value || props.knowledge) return
   manual.value = await getProductDocsInfo().catch(() => ({ available: false }))
 })
 const manualTitle = computed(() => {
@@ -122,7 +122,7 @@ onBeforeUnmount(() => {
       <div class="group">
         <button class="item" role="menuitem" @click="pick(() => emit('openSettings', null))"><Icon name="settings" :size="15" /> {{ t('设定') }}</button>
         <button class="item" role="menuitem" @click="pick(() => emit('openSettings', 'usage'))"><Icon name="chart" :size="15" /> {{ t('用量') }}</button>
-        <button v-if="isAdmin" class="item" role="menuitem" @click="pick(() => openOnboarding({ restart: true }))"><Icon name="check" :size="15" /> {{ t('上手引导') }}</button>
+        <button v-if="isAdmin && !props.knowledge" class="item" role="menuitem" @click="pick(() => openOnboarding({ restart: true }))"><Icon name="check" :size="15" /> {{ t('上手引导') }}</button>
         <button v-if="isRoot" class="item" role="menuitem" @click="pick(() => emit('openSettings', 'users'))"><Icon name="users" :size="15" /> {{ t('用户管理') }}</button>
         <button v-if="realAccount" class="item" role="menuitem" @click="pick(() => emit('changePassword'))"><Icon name="lock" :size="15" /> {{ t('修改密码') }}</button>
         <button v-if="manual?.available" class="item" role="menuitem" :title="manualTitle" @click="pick(openManual)">

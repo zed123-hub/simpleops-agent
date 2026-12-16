@@ -52,13 +52,13 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleString(dateLocale) :
             <tr>
               <th>{{ t('方式') }}</th>
               <td>
-                <template v-if="info.location?.source === 'switched'">{{ t('换过的地址（根账号在网页上或用 switch-db.sh 换的），优先于安装时的地址') }}</template>
+                <template v-if="info.location?.source === 'switched'">{{ t('网页上接的地址（加密存在数据目录里），备份和高可用由数据库管理员负责') }}</template>
                 <template v-else-if="info.mode === 'builtin'">{{ t('内置：本机容器 simpleops-postgres，只监听本机，每天 03:30 自动备份') }}</template>
                 <template v-else>{{ t('外部：你们自己的 PostgreSQL（高可用和备份由数据库管理员负责）') }}</template>
               </td>
             </tr>
             <tr><th>{{ t('连接') }}</th><td>{{ t('{target}（账号 {user}，schema {schema}），一次查询 {latency_ms} ms', { target: info.report.target, user: info.report.user, schema: info.report.schema, latency_ms: info.latency_ms }) }}</td></tr>
-            <tr><th>{{ t('版本') }}</th><td>{{ info.report.server }} · pgvector {{ info.report.vector_version || t('没装') }}<span v-if="info.report.vector_on_disk && info.report.vector_on_disk !== info.report.vector_version" class="muted">{{ t('（服务器上可升级到 {vector_on_disk}）', { vector_on_disk: info.report.vector_on_disk }) }}</span></td></tr>
+            <tr><th>{{ t('版本') }}</th><td>{{ info.report.server }}<template v-if="info.report.vector_version"> · pgvector {{ info.report.vector_version }}</template><span v-if="info.report.vector_version && info.report.vector_on_disk && info.report.vector_on_disk !== info.report.vector_version" class="muted">{{ t('（服务器上可升级到 {vector_on_disk}）', { vector_on_disk: info.report.vector_on_disk }) }}</span></td></tr>
             <tr><th>{{ t('字符集 / 时区') }}</th><td>{{ info.report.encoding }} / {{ info.report.timezone }}</td></tr>
             <tr>
               <th>{{ t('表结构版本') }}</th>

@@ -2,7 +2,7 @@
 //
 // 依赖关系一目了然地写在 New 里，从上到下就是启动顺序：
 //
-//	配置 → 资源登记 → 数据库（自检、迁移）→ 任务队列 → 知识库 → 大模型 → Agent → 工具依赖
+//	配置 → 资源登记 → 数据库（自检、迁移）→ 任务队列 → 知识库连接 → 大模型 → Agent → 工具依赖
 //	→ 对话服务 → 故障与通知 → 任务 → 开发助手 → 资源编辑与凭据 → 令牌与操作日志 → HTTP 路由
 //
 // 其他包互相之间不直接创建对方，全部由这里注入，方便测试时替换。
@@ -28,6 +28,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/capability"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
+	"github.com/zed123-hub/simpleops-agent/internal/chatvision"
 	"github.com/zed123-hub/simpleops-agent/internal/config"
 	"github.com/zed123-hub/simpleops-agent/internal/connector/mcpclient"
 	"github.com/zed123-hub/simpleops-agent/internal/connector/sshexec"
@@ -38,11 +39,10 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/incident"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/jobs"
-	"github.com/zed123-hub/simpleops-agent/internal/kbsync"
+	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
 	"github.com/zed123-hub/simpleops-agent/internal/llm"
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
 	"github.com/zed123-hub/simpleops-agent/internal/productdocs"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
 	"github.com/zed123-hub/simpleops-agent/internal/runsettings"
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
@@ -56,20 +56,18 @@ import (
 
 // App 是组装好的整个后端服务。
 type App struct {
-	config       *config.Config
-	server       *http.Server
-	mcp          *mcpclient.Manager
-	db           *storage.Database
-	chat         *chat.Service       // 后台回答、收尾中断的回答在 Run 里启动
-	incidents    *incident.Service   // 后台自动调查在 Run 里启动
-	tasks        *task.Service       // 任务的调度和处理器在 Run 里启动
-	gitSync      *kbsync.Service     // 知识库 Git 同步的定时器和处理器在 Run 里启动
-	devWorks     *devwork.Service    // 开发助手的起草处理器在 Run 里启动
-	vendorDocs   *vendordocs.Service // 联网查官方资料：Run 里启动每天清一次过期缓存
-	knowledge    *rag.Service
-	kbWorker     *jobs.Worker  // 知识库的后台任务（建索引、换向量模型、定期清理）
-	visionWorker *jobs.Worker  // 知识库图片理解（逐张识别文档里的图片）
-	restart      chan struct{} // 更换数据库地址时关闭：Run 停好服务后返回 ErrRestart
+	config     *config.Config
+	server     *http.Server
+	mcp        *mcpclient.Manager
+	db         *storage.Database
+	chat       *chat.Service       // 后台回答、收尾中断的回答在 Run 里启动
+	incidents  *incident.Service   // 后台自动调查在 Run 里启动
+	tasks      *task.Service       // 任务的调度和处理器在 Run 里启动
+	devWorks   *devwork.Service    // 开发助手的起草处理器在 Run 里启动
+	vendorDocs *vendordocs.Service // 联网查官方资料：Run 里启动每天清一次过期缓存
+	knowledge  *knowledge.Platform // 自家知识库（另一个程序）的连接，退出时关掉 MCP 连接
+	restart    chan struct{}       // 更换数据库地址时关闭：Run 停好服务后返回 ErrRestart
+	setup      bool                // 还没接数据库：只提供网页和接数据库的接口（见 setup.go）
 }
 
 // Version 是程序版本，打包时可以用 -ldflags "-X github.com/zed123-hub/simpleops-agent/internal/app.Version=..." 写入。
@@ -117,12 +115,16 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	}
 
 	// 3. 数据库：选地址（网页上换过的优先于安装时的 db_url；有待试的新地址先试它，见 dbswitch）→
-	//    连接 → 自检（版本、编码、pgvector，不满足就拒绝启动）→ 执行迁移脚本 → 再确认表结构
+	//    连接 → 自检（版本、编码，不满足就拒绝启动；Agent 不再需要 pgvector）→ 执行迁移脚本 → 再确认表结构
 	store, err := dbswitch.NewStore(cfg.DataDir)
 	if err != nil {
 		return nil, err
 	}
 	start, err := dbswitch.Prepare(store, cfg.Database.ConnString)
+	if errors.Is(err, config.ErrNoDatabase) {
+		// 还没接数据库（安装时不碰数据库）：先只提供网页，管理员登录后在第一页填数据库地址。
+		return newSetupApp(cfg, store, installToken), nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +134,7 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	if start.Trial != nil {
 		log.Printf("数据库：试用新地址 %s（原来是 %s）", start.Addr.Target, start.From.Target)
 	}
-	db, report, err := openDatabase(ctx, cfg, start.Conn, start.Trial != nil)
+	db, _, err := openDatabase(ctx, cfg, start.Conn, start.Trial != nil)
 	if err != nil {
 		if start.Trial != nil {
 			start.Fail(err)
@@ -152,22 +154,21 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	}()
 	var switcher *dbswitch.Switcher // 第 10 步创建；任务队列先用它判断“正在换库，暂停取新任务”
 
-	// 4. 任务队列与知识库
+	// 4. 任务队列与知识库连接
 	//    后台任务都排在数据库的任务表里（Agent 重启不丢、多实例不重复），不需要另外的消息队列。
-	//    知识库单独一个处理器，避免一次很长的故障调查挡住建索引。
+	//    Agent 不自带知识库：自家知识库（SimpleOps Knowledge）是单独安装的另一个程序，有自己的数据库，
+	//    Agent 经 MCP 检索、经它的接口发布复盘和开发资料；别人的知识库在资源管理里登记成“知识库”的 MCP 接入。
 	pgQueue := jobs.NewPGQueue(db.Gorm)
 	queue := &jobs.HoldableQueue{PGQueue: pgQueue, Hold: func() bool { return switcher.Switching() }}
 	sealer, err := secretbox.New(cfg.DataDir) // 和对话模型共用 secret.key 加密 key
 	if err != nil {
 		return nil, err
 	}
-	knowledgeService := rag.NewService(rag.Options{
-		DB: db.Gorm, Queue: queue, Sealer: sealer, Features: report.Features(), Logger: slog.Default(),
-	})
-	kbWorker := &jobs.Worker{Name: "知识库", Queue: queue, Handlers: knowledgeService.JobHandlers()}
-	knowledgeService.SetWake(kbWorker.Wake)
-	//    图片理解单独一个处理器：一篇文档几十张图要识别好一会儿，不能挡住建索引（docs/design/18）。
-	visionWorker := &jobs.Worker{Name: "图片理解", Queue: queue, Handlers: knowledgeService.VisionJobHandlers()}
+	kbToken, err := secretref.ResolveOptional(cfg.Knowledge.TokenRef)
+	if err != nil {
+		return nil, fmt.Errorf("读取知识库平台的令牌失败（knowledge.token_ref）: %w", err)
+	}
+	platform := knowledge.NewPlatform(db.Gorm, sealer, knowledge.Connection{URL: cfg.Knowledge.URL, Token: kbToken}, Version, slog.Default())
 
 	// 5. 大模型与 Agent（网页上可以配多个模型，每个会话选自己的；Runner 每轮对话开始时向 llm 服务要模型）
 	models, err := llm.NewService(ctx, db.Gorm, cfg)
@@ -188,10 +189,13 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	if err != nil {
 		return nil, err
 	}
+	// 跨环境查询记操作日志（操作日志的服务在后面才建，建好后填上 Record）
+	crossEnvAudit := &tools.Auditor{}
 	toolDeps := tools.Deps{
+		Auditor:           crossEnvAudit,
 		Inventory:         inv,
 		SSH:               sshexec.NewExecutor(cfg.CommandTimeout(), cfg.SSH.MaxOutputBytes, cfg.SSH.MaxConcurrentPerHost),
-		Knowledge:         knowledgeService,
+		Knowledge:         &knowledge.Hub{Platform: platform, Inventory: inv, MCP: mcpManager, Log: slog.Default()},
 		MCP:               mcpManager,
 		ProductDocs:       productDocs,
 		VendorDocs:        vendorDocs,
@@ -206,16 +210,17 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	capabilities.VendorDocsOn = func() bool { return vendorDocs.Available(false) }
 	skills := skill.NewService(db.Gorm)
 	usageService := usage.NewService(db.Gorm) // 每轮对话的 token 用量，删会话也保留
+	//    聊天里发的图片先交给图片理解模型变成文字（设定 › 模型；不配置时不收图片附件）。
+	chatVision := chatvision.New(db.Gorm, sealer, slog.Default())
 	//    回答在后台进行（浏览器断开不中断），全局同时回答的数量有上限，长会话的较早内容压缩成摘要（docs/design/14）。
 	chatService := chat.NewService(db.Gorm, inv, runner, toolDeps, chat.Options{
 		Memory:             chat.MemoryConfig{RecentTokens: cfg.Agent.Memory.RecentTokens, SummaryChars: cfg.Agent.Memory.SummaryChars},
 		MaxConcurrentTurns: cfg.Agent.MaxConcurrentTurns,
 		ToolResultTokens:   cfg.Agent.Memory.ToolResultTokens,
-		Files:              knowledgeService.Files(), // 附件原件和知识库原件存在一起，同一个文件只存一次
-		Images:             knowledgeService,         // 对话里发的图片交给知识库的图片理解模型识别（共用设置和缓存）
+		Images:             chatVision,
 	}, agent.Limits{}, chat.Settings{Capabilities: capabilities, Skills: skills, Usage: usageService})
-	//    知识库图片理解每识别一张图也从全局并发名额里领一个，用量记成“知识库图片理解”。
-	knowledgeService.SetVisionRuntime(rag.VisionRuntime{Gate: chatService.AcquireSlot, Usage: usageService, Wake: visionWorker.Wake})
+	//    识别一张图也从全局并发名额里领一个（回答中识别本轮图片时不领），用量记在会话下。
+	chatVision.SetRuntime(chatService.AcquireSlot, usageService)
 	//    同时回答上限、模型限流重试次数：管理员可在“设定 › 并发与重试”里改，立即生效；没改过时用 config.yaml 的值。
 	runSettings, err := runsettings.New(ctx, db.Gorm, cfg.Agent.MaxConcurrentTurns, runsettings.Appliers{
 		SetMaxConcurrentTurns: chatService.SetMaxConcurrentTurns,
@@ -229,14 +234,14 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	// 8. 故障与通知
 	//    告警进来后自动调查，没人看着，所以用配置里的轮数、token 和时间上限；新故障、调查完、解决时由程序
 	//    按环境的通知规则发到渠道（邮件、飞书、企业微信、钉钉等，设定 › 通知），发通知不是模型能调用的工具，
-	//    模型始终只读。解决时可以生成知识库复盘草稿（审核后才进检索）。
+	//    模型始终只读。接了自家知识库时，解决时可以生成复盘草稿（写进知识库平台，审核后才进检索）。
 	notifier := notify.NewService(db.Gorm, sealer)
 	incidentService := incident.NewService(db.Gorm, inv, chatService, notifier, incident.Config{
 		Limits:    agent.Limits{MaxIterations: cfg.Incidents.MaxIterations, MaxTokens: cfg.Incidents.MaxTokens},
 		Timeout:   cfg.IncidentTimeout(),
 		PublicURL: cfg.Incidents.PublicURL,
 		Queue:     queue,
-		Drafts:    knowledgeService,
+		Drafts:    platform,
 		// 告警恢复后又发生：距上次调查超过这么久就重新调查并发通知（同一故障最多这么久一次）
 		RefireCooldown: cfg.RefireCooldown(),
 	})
@@ -257,24 +262,21 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	incidentService.SetTasks(taskService)
 	taskService.SetEventSource(incidentService)
 
-	// 8c. 知识库更新策略：文件夹绑定 Git 仓库目录，定时（默认每天 03:00）或手动同步，单向导入。
-	//     纯 Go 的 git 库浅克隆，不用装 git、不调用模型；单独一个处理器，大仓库第一次同步不挡建索引。
-	gitSync := kbsync.NewService(db.Gorm, knowledgeService, inv, notifier, queue, kbsync.Config{
-		WorkDir:   filepath.Join(cfg.DataDir, "tmp", "kbsync"),
-		PublicURL: cfg.Incidents.PublicURL,
-	})
-
 	// 8d. 运维开发助手（docs/design/27）：开发单 → Agent 按知识库里的范本逐个阶段起草（只读工具核对环境）→
-	//     人审阅、定稿 → 发布进知识库。每次起草排进后台队列，单独一个处理器，上限见 devwork.DefaultLimits。
+	//     人审阅、定稿 → 发布进知识库（范本、发布都经自家知识库平台的接口，没接时开发助手能起草、不能发布）。每次起草排进后台队列，单独一个处理器，上限见 devwork.DefaultLimits。
 	//     Beta：dev_assistant.enabled: false 时不建，网页上没有“开发”入口、接口不提供。
 	var devWorks *devwork.Service
 	if cfg.DevAssistant.On() {
-		devWorks = devwork.NewService(db.Gorm, inv, chatService, knowledgeService, devwork.Config{Queue: queue})
+		devWorks = devwork.NewService(db.Gorm, inv, chatService, platform, devwork.Config{Queue: queue})
 		devWorks.SetSources(chatService)
 	}
 
 	// 9. 资源编辑与凭据：网页上改了登记后，关掉旧的 MCP 连接，下次用到时按新配置重连。
 	editor := inventory.NewEditor(inv, cfg.Inventory.Path, mcpManager.Close)
+	editor.SingleProject = true // 一套 Agent 只管一个项目（要管别的项目就另装一套）
+	if n := len(inv.Projects()); n > 1 {
+		log.Printf("提醒：资源登记里有 %d 个项目。一套 SimpleOps Agent 只管一个项目：别的项目请另装一套 Agent 再登记过去，这里删掉（不能再新增项目）", n)
+	}
 	if err := editor.Writable(); err != nil {
 		log.Printf("提示：资源登记不可写（%v），网页上只能查看，不能增删改", err)
 	}
@@ -286,6 +288,13 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		log.Printf("警告：没有配置安装令牌（server.access_token_ref），网页不用登录，只适合本机开发（只监听本机地址时才允许这样启动）")
 	}
 	accessService := access.NewService(db.Gorm, installToken)
+	crossEnvAudit.Record = func(ctx context.Context, q tools.CrossEnvQuery) error {
+		return accessService.Record(ctx, access.Entry{
+			Actor: q.Actor, Action: "agent.cross_env.query", TargetType: "environment", TargetID: q.To.String(),
+			Summary: fmt.Sprintf("在 %s 的会话里查了 %s（%s）", q.From.Environment, q.To.Environment, tools.BuiltinLabel(q.Tool)),
+		}, map[string]any{"conversation_id": q.ConversationID, "from": q.From.String(), "to": q.To.String(),
+			"tool": q.Tool, "query": q.Query, "status": q.Status})
+	}
 	created, err := accessService.EnsureRoot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("准备根账号失败: %w", err)
@@ -312,8 +321,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	web := webFiles(cfg.Server.WebDir)
 	router := httpapi.NewRouter(&httpapi.Handlers{
 		Chat:         chatService,
-		Knowledge:    knowledgeService,
-		GitSync:      gitSync,
+		Platform:     platform,
+		ChatVision:   chatVision,
 		Inventory:    inv,
 		Editor:       editor,
 		Credentials:  credentials,
@@ -342,23 +351,20 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		return nil, fmt.Errorf("记下新数据库地址失败: %w", err)
 	}
 	switcher.Addr = start.Addr // 带上刚记下的更换时间和人（还没开始接请求）
-	recordSwitchResult(ctx, accessService, start)
+	dbswitch.RecordResult(ctx, accessService, start)
 	modelName := models.DefaultName()
 	log.Printf("默认模型：%s（共配置 %d 个）；资源登记：%s（%d 个项目环境）", modelName, len(models.List()), cfg.Inventory.Path, len(inv.Scopes()))
 	return &App{
-		config:       cfg,
-		mcp:          mcpManager,
-		db:           db,
-		chat:         chatService,
-		incidents:    incidentService,
-		tasks:        taskService,
-		gitSync:      gitSync,
-		devWorks:     devWorks,
-		vendorDocs:   vendorDocs,
-		knowledge:    knowledgeService,
-		kbWorker:     kbWorker,
-		visionWorker: visionWorker,
-		restart:      restart,
+		config:     cfg,
+		mcp:        mcpManager,
+		db:         db,
+		chat:       chatService,
+		incidents:  incidentService,
+		tasks:      taskService,
+		devWorks:   devWorks,
+		vendorDocs: vendorDocs,
+		knowledge:  platform,
+		restart:    restart,
 		server: &http.Server{
 			Addr:              cfg.Server.Listen,
 			Handler:           router,
@@ -371,23 +377,21 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 // Run 启动 HTTP 服务，直到 ctx 被取消（例如收到 Ctrl+C 或 systemctl stop）。
 // 更换数据库地址时（a.restart 关闭）同样停好服务，然后返回 ErrRestart。
 func (a *App) Run(parent context.Context) error {
+	if a.setup {
+		return a.runSetup(parent)
+	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	defer a.db.Close()
 	defer a.mcp.Close()
+	defer a.knowledge.Close()
 	a.chat.Start(ctx)
 	a.incidents.Start(ctx)
 	a.tasks.Start(ctx)
-	a.gitSync.Start(ctx)
 	if a.devWorks != nil {
 		a.devWorks.Start(ctx)
 	}
 	a.vendorDocs.Start(ctx)
-	a.kbWorker.Start(ctx)
-	a.visionWorker.Start(ctx)
-	if err := a.knowledge.ScheduleMaintenance(ctx); err != nil {
-		log.Printf("警告：排知识库定期清理任务失败：%v", err)
-	}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("SimpleOps %s 已启动，监听 %s", Version, a.config.Server.Listen)
@@ -428,11 +432,11 @@ func openDatabase(ctx context.Context, cfg *config.Config, connString string, tr
 		MaxOpenConns: cfg.Database.MaxOpenConns,
 		MaxIdleConns: cfg.Database.MaxIdleConns,
 		WaitFor:      wait,
+		Database:     storage.AgentDatabase,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	storage.EnsureVector(ctx, db)
 	report := storage.Check(ctx, db)
 	if report.Failed() {
 		db.Close()
@@ -460,7 +464,7 @@ func openDatabase(ctx context.Context, cfg *config.Config, connString string, tr
 	if len(warnings) > 0 {
 		log.Printf("数据库提示：%s", strings.Join(warnings, "；"))
 	}
-	log.Printf("数据库：%s（%s，pgvector %s，%s 模式）", report.Target, report.Server, report.VectorVersion, cfg.Database.Mode)
+	log.Printf("数据库：%s（%s，%s 模式）", report.Target, report.Server, cfg.Database.Mode)
 	return db, report, nil
 }
 
@@ -473,6 +477,9 @@ func ResetRootPassword(ctx context.Context, configPath string) error {
 		return err
 	}
 	conn, _, err := dbswitch.ActiveConn(cfg.DataDir, cfg.Database.ConnString)
+	if errors.Is(err, config.ErrNoDatabase) {
+		return errors.New("还没有接数据库，账号还不存在：直接用默认管理员 SimpleOps / SimpleOps 登录网页，在第一页接数据库")
+	}
 	if err != nil {
 		return err
 	}
@@ -515,32 +522,6 @@ func DBSwitchCommand(ctx context.Context, configPath, cmd, confirmDB string, in 
 	}
 	cli := &dbswitch.CLI{Store: store, Install: cfg.Database.ConnString, In: in, Out: out, By: "服务器上的 switch-db.sh"}
 	return cli.Run(ctx, cmd, confirmDB)
-}
-
-// recordSwitchResult 把最近一次更换数据库地址的结果写进操作日志（成功写进新库，没换成写进原来的库）。
-func recordSwitchResult(ctx context.Context, svc *access.Service, start *dbswitch.Startup) {
-	r := start.Unlogged()
-	if r == nil {
-		return
-	}
-	var summary string
-	switch {
-	case r.OK && r.Kind == dbswitch.KindBack:
-		summary = fmt.Sprintf("数据库地址换回上一个：%s → %s", r.From, r.To)
-	case r.OK:
-		summary = fmt.Sprintf("数据库地址从 %s 换到 %s", r.From, r.To)
-	default:
-		summary = fmt.Sprintf("更换数据库地址没成功（%s → %s），已自动换回原来的地址", r.From, r.To)
-	}
-	err := svc.Record(ctx, access.Entry{
-		At: r.At, Actor: r.By, Role: access.RoleAdmin, Action: "database.switch", TargetType: "database",
-		TargetID: r.To, Summary: summary, IP: r.IP,
-	}, map[string]any{"kind": r.Kind, "ok": r.OK, "from": r.From, "to": r.To, "reason": r.Message})
-	if err != nil {
-		log.Printf("写操作日志失败：%v", err)
-		return
-	}
-	start.MarkLogged()
 }
 
 // newProductDocs 按配置创建官方文档的来源（Agent 的 read_simpleops_docs 和页面的“使用手册”、来源预览用）。

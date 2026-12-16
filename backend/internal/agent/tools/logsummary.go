@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 	"github.com/zed123-hub/simpleops-agent/internal/textclean"
 )
 
@@ -223,7 +223,7 @@ func summarizeLogs(lines []logLine, location *time.Location) logSummary {
 // cleanLogLine 去掉不可打印字节并打码，返回打码的处数。
 func cleanLogLine(line string) (string, int) {
 	line = strings.TrimRight(textclean.Printable(line), "\r\n")
-	return rag.MaskSecrets(line)
+	return sensitive.MaskSecrets(line)
 }
 
 // describeLogSummary 是给人看的一句话摘要。

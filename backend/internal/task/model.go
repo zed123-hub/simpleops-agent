@@ -51,6 +51,8 @@ type Task struct {
 	MaxIterations  int        `json:"max_iterations"`
 	MaxTokens      int        `json:"max_tokens"`
 	TimeoutMinutes int        `json:"timeout_minutes"`
+	// CrossEnv 为 true 表示允许查同一项目别的环境（环境比对、漂移检查用）。没人看着的回答默认只查自己的环境。
+	CrossEnv bool `json:"cross_env"`
 	// AllowedTools 只能在只读工具里再收紧（这一版只存，执行时还不收紧）。
 	AllowedTools []string   `gorm:"serializer:json" json:"allowed_tools,omitempty"`
 	NotifyMode   string     `json:"notify_mode"`

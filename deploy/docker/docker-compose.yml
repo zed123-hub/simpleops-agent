@@ -1,4 +1,5 @@
 # SimpleOps Agent：用 Docker Compose 跑起来（Agent 加它自己的 PostgreSQL）。
+# 知识库平台 SimpleOps Knowledge 不在这里：它暂时没有容器镜像，用 rpm/deb/tar 包另外装（可选）。
 #
 #   docker compose up -d
 #   然后用浏览器打开 http://这台机器的地址:18800 ，根账号 SimpleOps / SimpleOps，按上手引导走。
@@ -11,7 +12,7 @@
 #
 # 数据在两个数据卷里，删容器、换镜像都不会丢：
 #   agent-data  配置、资源登记、加密的 Key、交给 Agent 的凭据
-#   db-data     数据库（会话、知识库、故障记录）
+#   db-data     数据库（会话、故障记录、设定）
 #
 # 备份数据库：docker compose exec db pg_dump -U simpleops -Fc simpleops > simpleops-$(date +%Y%m%d).dump
 # 升级：docker compose pull && docker compose up -d（数据库迁移在启动时自动执行，升级前先备份）

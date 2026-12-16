@@ -11,6 +11,7 @@ import type { Scope, Task, TaskDefaults, TaskDraft, TaskItem, TaskRun } from '..
 import { t, tb } from '../../shared/i18n'
 import { formatTime } from '../../shared/markdown'
 import { canOperate } from '../../shared/me'
+import { knownScopes } from '../../shared/scopes'
 import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
@@ -122,6 +123,35 @@ function onSentenceKey(e: KeyboardEvent) {
   }
 }
 
+// —— 环境比对模板：预填一个每周一次、允许查别的环境的任务（项目里有别的环境时才有） ——
+const otherEnvs = computed(() =>
+  knownScopes.value.filter((s) => s.project_id === props.scope.project_id && s.environment !== props.scope.environment && !s.isolated),
+)
+function compareTemplate() {
+  const here = props.scope.environment_name || props.scope.environment
+  const others = otherEnvs.value.map((s) => s.environment_name || s.environment).join(t('、'))
+  draft.value = {
+    input: {
+      name: t('环境比对和漂移检查'),
+      // 写给 Agent 的要做的事（任务内容，用户可以改）
+      instructions: t('把当前环境（{here}）和 {others} 做一次环境比对和漂移检查：\n1. 用 list_resources 分别列出各环境的主机（别的环境带 environment 参数），按角色和去掉环境前缀后的名字配对，例如 dev-web01 对 stg-web01。\n2. 对每组主机用 compare_environments 比较主要配置：应用和中间件的配置文件、软件版本、关键内核参数（sysctl）、开机启动的服务。\n3. 在知识库里查各环境的参数表和设计书（search_knowledge 带 environment），把每处差异分成：参数表里写明不同的（预期差异）、参数表没写或写着应该一样的（漂移）、知识库和实际不一致的（知识库不一致）。\n4. 只读，不要改任何环境。', { here, others }),
+      result_format: t('没有漂移、知识库和实际一致算正常；有漂移或知识库不一致算异常。用表格列出有差异的项：主机组、比较的内容、各环境的值、参数表的值、判断（预期差异 / 漂移 / 知识库不一致）。'),
+      skill_ids: [],
+      trigger_kind: 'schedule',
+      schedule: { every: 'week', time: '09:00', weekdays: [1] },
+      run_at: null,
+      max_iterations: 0,
+      max_tokens: 0,
+      timeout_minutes: 0,
+      cross_env: true,
+      notify_mode: 'abnormal',
+      daily_limit: 0,
+    },
+    note: t('这是环境比对的模板：每周一 9:00 跑，允许查别的环境。比的环境、内容和时间可以按需要改；比的主机多时可以调高运行上限。'),
+  }
+  showEditor.value = true
+}
+
 const examples = [
   t('每个工作日早上 8:30 检查所有主机的磁盘、内存和 CPU，有超过 85% 的才通知我'),
   t('每月第一个工作日上午 9 点，统计上个月各主机的 CPU 和网络收发，做成报告'),
@@ -137,6 +167,7 @@ const examples = [
         <HelpTip :text="taskHelp.page" :label="t('任务说明')" />
         <span class="spacer"></span>
         <button v-if="canOperate" @click="showHooks = true"><Icon name="key" /> {{ t('推送入口') }}</button>
+        <button v-if="canOperate && otherEnvs.length" :title="t('预填一个每周一次的环境比对和漂移检查任务')" @click="compareTemplate"><Icon name="merge" /> {{ t('环境比对') }}</button>
         <button v-if="canOperate" class="primary" @click="newTask"><Icon name="plus" /> {{ t('新建任务') }}</button>
       </div>
 

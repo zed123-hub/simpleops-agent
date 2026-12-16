@@ -17,7 +17,17 @@ func (h *Handlers) getInfo(c *gin.Context) {
 
 // listScopes 列出所有“项目 + 环境”，供页面选择。GET /api/v1/scopes
 func (h *Handlers) listScopes(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"scopes": h.Inventory.Scopes()})
+	scopes := h.Inventory.Scopes()
+	if p := principalOf(c); len(p.Projects) > 0 { // 知识库平台限定了项目的接口令牌只看到那几个项目
+		visible := scopes[:0:0]
+		for _, s := range scopes {
+			if p.AllowsProject(s.ProjectID) {
+				visible = append(visible, s)
+			}
+		}
+		scopes = visible
+	}
+	c.JSON(http.StatusOK, gin.H{"scopes": scopes})
 }
 
 // hostResponse 是返回给页面的主机信息。给人看可以显示地址和账号名，但不返回凭据引用。
@@ -56,6 +66,8 @@ type mcpServerResponse struct {
 	Transport    string   `json:"transport"`
 	MiddlewareID string   `json:"middleware_id,omitempty"`
 	AllowedTools []string `json:"allowed_tools"`
+	// SearchTool 不为空表示登记成了知识库（Agent 把它当知识库查），值是检索工具名
+	SearchTool string `json:"knowledge_search_tool,omitempty"`
 }
 
 // listResources 返回某个环境登记的资源（不含任何凭据）。GET /api/v1/resources?project_id=&environment=
@@ -87,10 +99,14 @@ func (h *Handlers) listResources(c *gin.Context) {
 	}
 	mcpServers := make([]mcpServerResponse, 0, len(env.MCPServers))
 	for _, server := range env.MCPServers {
-		mcpServers = append(mcpServers, mcpServerResponse{
+		item := mcpServerResponse{
 			ID: server.ID, Ref: scope.ResourceRef(server.ID), Name: server.Name, Description: server.Description,
 			Transport: server.Transport, MiddlewareID: server.MiddlewareID, AllowedTools: server.AllowedTools,
-		})
+		}
+		if server.Knowledge != nil {
+			item.SearchTool = server.Knowledge.SearchTool
+		}
+		mcpServers = append(mcpServers, item)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"timezone": env.Timezone, "hosts": hosts, "middlewares": middlewares, "mcp_servers": mcpServers,

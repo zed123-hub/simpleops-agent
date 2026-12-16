@@ -18,9 +18,10 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/chatvision"
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
-	"github.com/zed123-hub/simpleops-agent/internal/rag"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
 )
 
 // attachModel 记下每次交给它的系统提示词、最后一条用户消息、工具名和历史；
@@ -94,7 +95,7 @@ func TestChatAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	script, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{
-		Name: "deploy.sh", File: rag.UploadedFile{Data: []byte(attachScript)}})
+		Name: "deploy.sh", File: fileview.UploadedFile{Data: []byte(attachScript)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,12 +107,12 @@ func TestChatAttachments(t *testing.T) {
 		t.Fatal(err)
 	}
 	manual, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{
-		ConversationID: &conv.ID, Name: "值班手册.docx", File: rag.UploadedFile{Data: docx}})
+		ConversationID: &conv.ID, Name: "值班手册.docx", File: fileview.UploadedFile{Data: docx}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{
-		Name: "截图.png", File: rag.UploadedFile{Data: []byte("\x89PNG\r\n\x1a\nxxxx")}}); !errors.Is(err, ErrAttachmentImage) {
+		Name: "截图.png", File: fileview.UploadedFile{Data: []byte("\x89PNG\r\n\x1a\nxxxx")}}); !errors.Is(err, ErrAttachmentImage) {
 		t.Fatalf("没有图片理解模型时不收图片，应该返回 ErrAttachmentImage：%v", err)
 	}
 	// 还没发出去的附件只有上传的人能看。
@@ -119,7 +120,7 @@ func TestChatAttachments(t *testing.T) {
 		t.Fatalf("别人不应看到没发出去的附件：%v", err)
 	}
 	if _, err := env.service.UploadAttachment(ctx, other, AttachmentInput{ConversationID: &conv.ID, Name: "x.txt",
-		File: rag.UploadedFile{Data: []byte("x")}}); !errors.Is(err, ErrNotFound) {
+		File: fileview.UploadedFile{Data: []byte("x")}}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("不能往别人的会话里传附件：%v", err)
 	}
 
@@ -186,7 +187,7 @@ func TestChatAttachments(t *testing.T) {
 	}
 
 	// 没发出去的附件可以删；删会话时附件一起删。
-	spare, _ := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "note.txt", File: rag.UploadedFile{Data: []byte("备注")}})
+	spare, _ := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "note.txt", File: fileview.UploadedFile{Data: []byte("备注")}})
 	if err := env.service.DeleteAttachment(ctx, env.actor, spare.ID); err != nil {
 		t.Fatalf("没发出去的附件应该能删：%v", err)
 	}
@@ -214,17 +215,17 @@ type fakeDescriber struct {
 	text     string
 	err      error
 	disabled bool // 没配置图片理解模型
-	reqs     []rag.DescribeRequest
+	reqs     []chatvision.DescribeRequest
 }
 
 func (f *fakeDescriber) VisionEnabled(context.Context) bool { return !f.disabled }
 
-func (f *fakeDescriber) DescribeImage(_ context.Context, req rag.DescribeRequest) (*rag.ImageDescription, error) {
+func (f *fakeDescriber) DescribeImage(_ context.Context, req chatvision.DescribeRequest) (*chatvision.ImageDescription, error) {
 	f.reqs = append(f.reqs, req)
 	if f.err != nil {
 		return nil, f.err
 	}
-	return &rag.ImageDescription{Text: f.text, Vendor: "假厂商", Model: "fake-vl"}, nil
+	return &chatvision.ImageDescription{Text: f.text, Vendor: "假厂商", Model: "fake-vl"}, nil
 }
 
 // testPNG 画一张 w×h 的 PNG。
@@ -259,7 +260,7 @@ func TestChatImageAttachment(t *testing.T) {
 	}
 	shot := testPNG(t, 320, 40) // 很扁的报错截图：对话里不按“太小当图标”跳过
 	att, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{
-		ConversationID: &conv.ID, Name: "报错截图.png", File: rag.UploadedFile{Data: shot}})
+		ConversationID: &conv.ID, Name: "报错截图.png", File: fileview.UploadedFile{Data: shot}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,12 +270,12 @@ func TestChatImageAttachment(t *testing.T) {
 
 	// 格式不支持、没配置图片理解模型：都给出看得懂的原因。
 	if _, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "架构.svg",
-		File: rag.UploadedFile{Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)}}); !errors.Is(err, docparse.ErrImageFormat) {
+		File: fileview.UploadedFile{Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)}}); !errors.Is(err, docparse.ErrImageFormat) {
 		t.Fatalf("SVG 应该提示转成 PNG：%v", err)
 	}
 	// draw.io 图：直接读出节点和连线，不交给图片理解模型。
 	calls := len(describer.reqs)
-	diagram, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "网络拓扑.drawio", File: rag.UploadedFile{Data: []byte(
+	diagram, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "网络拓扑.drawio", File: fileview.UploadedFile{Data: []byte(
 		`<mxfile><diagram name="拓扑"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>` +
 			`<mxCell id="a" value="web-01" vertex="1" parent="1"><mxGeometry width="80" height="40" as="geometry"/></mxCell>` +
 			`<mxCell id="b" value="db-01" vertex="1" parent="1"><mxGeometry x="200" width="80" height="40" as="geometry"/></mxCell>` +
@@ -295,7 +296,7 @@ func TestChatImageAttachment(t *testing.T) {
 
 	describer.disabled = true
 	if _, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{Name: "b.png",
-		File: rag.UploadedFile{Data: testPNG(t, 100, 100)}}); !errors.Is(err, ErrAttachmentImage) {
+		File: fileview.UploadedFile{Data: testPNG(t, 100, 100)}}); !errors.Is(err, ErrAttachmentImage) {
 		t.Fatalf("没配置图片理解模型应该返回 ErrAttachmentImage：%v", err)
 	}
 	describer.disabled = false
@@ -355,7 +356,7 @@ func TestChatImageAttachment(t *testing.T) {
 	// 发送时识别失败：照常回答，问题里如实写明没识别出来
 	describer.err = errors.New("模型服务 503")
 	broken, err := env.service.UploadAttachment(ctx, env.actor, AttachmentInput{
-		ConversationID: &conv.ID, Name: "监控图.png", File: rag.UploadedFile{Data: testPNG(t, 200, 120)}})
+		ConversationID: &conv.ID, Name: "监控图.png", File: fileview.UploadedFile{Data: testPNG(t, 200, 120)}})
 	if err != nil {
 		t.Fatal(err)
 	}

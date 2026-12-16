@@ -9,6 +9,8 @@ import DevDocsPanel from './DevDocsPanel.vue'
 import StageView from './StageView.vue'
 import WorkDetail from './WorkDetail.vue'
 import WorkList from './WorkList.vue'
+import { t } from '../../shared/i18n'
+import { knowledgeLink } from '../../shared/knowledgeLink'
 
 defineProps<{ scope: Scope; timezone: string }>()
 
@@ -36,6 +38,10 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', syncFromHash))
 </script>
 
 <template>
+  <!-- 开发资料、范本、定稿发布都存在自家知识库平台里：没接时先说清楚，免得点了才报错 -->
+  <p v-if="knowledgeLink.loaded && !knowledgeLink.configured" class="banner kb-needed">
+    {{ t('开发助手的资料存在 SimpleOps 知识库里：接了自家知识库（设定 › 知识库）以后，才能看开发资料、挑范本、把定稿发布进去。别人的知识库不支持这些。') }}
+  </p>
   <StageView
     v-if="workId !== null && stageId !== null"
     :work-id="workId"
@@ -57,3 +63,7 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', syncFromHash))
   <DevDocsPanel v-else-if="showDocs" :scope="scope" :timezone="timezone" />
   <WorkList v-else :scope="scope" :timezone="timezone" @open="openWork" />
 </template>
+
+<style scoped>
+.kb-needed { margin: 12px 20px 0; }
+</style>

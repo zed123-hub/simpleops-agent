@@ -126,7 +126,7 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	db := storagetest.Gorm(t)
+	db := storagetest.GormKnowledge(t)
 	sealer, err := secretbox.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

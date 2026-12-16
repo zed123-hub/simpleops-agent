@@ -1,8 +1,12 @@
-// Package dbswitch 负责“在网页上更换数据库地址”：整个库换地址，知识库跟着换。
+// Package dbswitch 管程序自己的数据库地址存在哪、从哪来，以及“在网页上更换数据库地址”（整个库换地址）。
+// Agent 和知识库平台各用各的库，各自的数据目录里各有一份，互不影响。
 //
 // 地址从哪里来（优先级从高到低）：
-//  1. data_dir/database.json 里的 active：网页上（或服务器上的 switch-db.sh）换过的地址，连接串用 secret.key 加密；
-//  2. config.yaml 的 database.url_ref：安装时写的 /etc/simpleops-agent/credentials/db_url。
+//  1. data_dir/database.json 里的 active：第一次在网页上接的地址（dbsetup），或之后网页上（或服务器上的
+//     switch-db.sh）换过的地址，连接串用 secret.key 加密；
+//  2. config.yaml 的 database.url_ref：自动化部署时写的地址（例如 /etc/simpleops-agent/credentials/db_url）。
+//
+// 两处都没有时，程序以“接数据库”模式启动（见 dbsetup）。
 //
 // 为什么不直接改 db_url：那个文件是 root:simpleops-agent 640，服务又以 ProtectSystem=full 运行，自己写不了；
 // data_dir 是服务唯一可写的地方。安装时的地址一直留着，随时可以用 switch-db.sh install 回去。
@@ -30,6 +34,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
+	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
 // StateFile 是 data_dir 里记录换过的地址的文件名（权限 600，连接串加密）。
@@ -283,7 +288,7 @@ func Describe(conn string) (Described, error) {
 		return Described{}, errors.New("连接串格式不对：应该是 postgres://账号:密码@主机:端口/库名?sslmode=disable 或 host=… port=… user=… password=… dbname=… 的写法")
 	}
 	if cfg.Database == "" {
-		return Described{}, errors.New("连接串里没有库名")
+		cfg.Database = storage.AgentDatabase // 没写库名：连接时用 Agent 自己的库名（没有就自动建）
 	}
 	return Described{
 		Host: cfg.Host, Port: int(cfg.Port), Database: cfg.Database, User: cfg.User,

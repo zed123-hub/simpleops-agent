@@ -51,6 +51,8 @@ type Contents struct {
 	Models        int64    `json:"models"`
 	Incidents     int64    `json:"incidents"`
 	Clashes       []string `json:"clashes,omitempty"` // 别的程序的表里和 SimpleOps 同名的
+	// Sibling 不为空：这是另一个 SimpleOps 程序的库（知识库平台的库给了 Agent，或者反过来），不能用。
+	Sibling string `json:"sibling,omitempty"`
 }
 
 // KeyCheck 是新库里加密存的 Key（模型、向量/重排/图片模型、通知渠道）用本机的 secret.key 能解开几个。
@@ -74,9 +76,14 @@ func (p *Probe) warn(format string, args ...any) {
 	p.Problems = append(p.Problems, storage.Problem{Level: storage.LevelWarn, Message: fmt.Sprintf(format, args...)})
 }
 
-// RunProbe 用临时连接测试 conn：启动自检（版本、字符集、pgvector、建表权限）、表结构版本、库里有什么、
-// 是不是现在这个库、Key 能不能解开。最多 20 秒。sealer 为空时不检查 Key。
+// RunProbe 按 Agent 的库测试 conn，见 RunProbeFor。
 func RunProbe(ctx context.Context, conn string, cur Current, sealer *secretbox.Sealer) *Probe {
+	return RunProbeFor(ctx, AgentProgram, conn, cur, sealer)
+}
+
+// RunProbeFor 用临时连接测试 conn 能不能给 prog 用：启动自检（版本、字符集、建表权限，知识库平台还有 pgvector）、
+// 表结构版本、库里有什么（是不是另一个程序的库）、是不是现在这个库、Key 能不能解开。最多 20 秒。sealer 为空时不检查 Key。
+func RunProbeFor(ctx context.Context, prog Program, conn string, cur Current, sealer *secretbox.Sealer) *Probe {
 	p := &Probe{Problems: []storage.Problem{}}
 	d, err := Describe(conn)
 	if err != nil {
@@ -87,7 +94,7 @@ func RunProbe(ctx context.Context, conn string, cur Current, sealer *secretbox.S
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	db, err := storage.Open(ctx, conn, storage.Options{MaxOpenConns: 2, MaxIdleConns: 1})
+	db, err := storage.Open(ctx, conn, storage.Options{MaxOpenConns: 2, MaxIdleConns: 1, Database: prog.Database})
 	if err != nil {
 		p.fail("%s", Scrub(err.Error(), conn))
 		return p
@@ -95,21 +102,29 @@ func RunProbe(ctx context.Context, conn string, cur Current, sealer *secretbox.S
 	defer db.Close()
 	p.Connected = true
 
-	r := storage.CheckCandidate(ctx, db)
-	storage.CheckSchema(ctx, db, r)
+	var r *storage.Report
+	if prog.NeedVector {
+		storage.EnsureVector(ctx, db)
+		r = storage.CheckCandidateVector(ctx, db)
+	} else {
+		r = storage.CheckCandidate(ctx, db)
+	}
+	storage.CheckSchemaSet(ctx, db, r, prog.Set)
 	p.Server, p.VectorVersion, p.LatencyMS = r.Server, r.VectorVersion, r.Latency.Milliseconds()
 	p.Problems = append(p.Problems, r.Problems...)
-	if status, err := storage.MigrationStatus(ctx, db); err == nil {
+	if status, err := prog.Set.Status(ctx, db); err == nil {
 		p.Schema = SchemaInfo{Current: status.Current, Latest: status.Latest, Pending: len(status.Pending)}
 	}
 
-	p.Contents = inspectContents(ctx, db)
+	p.Contents = inspectContents(ctx, db, prog)
 	switch c := p.Contents; {
+	case c.Sibling != "":
+		p.fail("这个库是 %s 的库。%s 要用自己的库（默认库名 %s），请换一个库名。", c.Sibling, prog.Name, prog.Database)
 	case c.Kind == ContentsOther && len(c.Clashes) > 0:
-		p.fail("这个库里已经有别的程序的表，其中 %s 和 SimpleOps 要建的表同名，换过去会出错。请给 SimpleOps 单独建一个空库。",
-			strings.Join(c.Clashes, "、"))
+		p.fail("这个库里已经有别的程序的表，其中 %s 和 %s 要建的表同名，换过去会出错。请给 %s 单独建一个空库。",
+			strings.Join(c.Clashes, "、"), prog.Name, prog.Name)
 	case c.Kind == ContentsOther:
-		p.warn("这个库里已经有 %d 张别的程序的表（不是 SimpleOps 建的）。能用，但建议给 SimpleOps 单独一个库，备份和权限都好管。", c.Tables)
+		p.warn("这个库里已经有 %d 张别的程序的表（不是 %s 建的）。能用，但建议给 %s 单独一个库，备份和权限都好管。", c.Tables, prog.Name, prog.Name)
 	}
 
 	if cur.DB != nil {
@@ -134,7 +149,8 @@ func RunProbe(ctx context.Context, conn string, cur Current, sealer *secretbox.S
 }
 
 // inspectContents 看新库（当前 schema）里有什么。查询出错（例如老版本没有某张表）就当 0。
-func inspectContents(ctx context.Context, db *storage.Database) Contents {
+// 两个程序的标志表：Agent 有会话表，知识库平台有知识库文档表、没有会话表。
+func inspectContents(ctx context.Context, db *storage.Database, prog Program) Contents {
 	var c Contents
 	var tables []string
 	rows, err := db.SQL.QueryContext(ctx, `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY tablename`)
@@ -152,9 +168,15 @@ func inspectContents(ctx context.Context, db *storage.Database) Contents {
 	for _, name := range tables {
 		has[name] = true
 	}
+	agentDB := has["conversations"]
+	kbDB := has["kb_documents"] && !has["conversations"]
 	switch {
 	case len(tables) == 0:
 		c.Kind = ContentsEmpty
+	case prog.NeedVector && agentDB:
+		c.Kind, c.Sibling = ContentsOther, AgentProgram.Name
+	case !prog.NeedVector && kbDB:
+		c.Kind, c.Sibling = ContentsOther, "SimpleOps Knowledge（知识库平台）"
 	case has["schema_migrations"]:
 		c.Kind = ContentsSimpleOps
 		count := func(q string) int64 {
@@ -169,7 +191,7 @@ func inspectContents(ctx context.Context, db *storage.Database) Contents {
 		c.Incidents = count(`SELECT count(*) FROM incidents`)
 	default:
 		c.Kind = ContentsOther
-		ours, _ := storage.TableNames()
+		ours, _ := prog.Set.TableNames()
 		for _, name := range ours {
 			if has[name] {
 				c.Clashes = append(c.Clashes, name)

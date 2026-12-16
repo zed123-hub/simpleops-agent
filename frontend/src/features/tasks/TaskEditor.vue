@@ -12,6 +12,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { createTask, listSkills, listTaskHooks, previewSchedule, updateTask } from '../../api/endpoints'
 import type { ScheduleEvery, Scope, Skill, Task, TaskDefaults, TaskEventSpec, TaskHook, TaskInput, TaskRun, TaskSchedule } from '../../api/types'
 import { t, tb } from '../../shared/i18n'
+import { knownScopes } from '../../shared/scopes'
 import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Modal from '../../shared/ui/Modal.vue'
@@ -61,6 +62,9 @@ function blankInput(): TaskInput {
     daily_limit: props.defaults.daily_limit,
   }
 }
+
+/** 同一项目还有几个别的环境（只有一个环境时不显示“允许查别的环境”） */
+const otherEnvs = computed(() => knownScopes.value.filter((s) => s.project_id === props.scope.project_id && s.environment !== props.scope.environment).length)
 
 /** 表单内容：修改时取任务现在的内容，草稿取草稿，否则用默认值；空着的上限补默认值 */
 const form = reactive<TaskInput>(initialInput())
@@ -424,6 +428,12 @@ async function save() {
         </select>
       </label>
 
+      <label v-if="otherEnvs > 0 || form.cross_env" class="check cross-env">
+        <input v-model="form.cross_env" type="checkbox" />
+        <span>{{ t('允许查别的环境（环境比对、漂移检查用）') }}</span>
+        <HelpTip :text="t('任务没人看着，默认只查自己的环境。打开后可以查同一项目的别的环境（设了“不允许别的环境来查”的除外），每次跨环境查询都记进操作日志。只读，不会改任何环境。')" />
+      </label>
+
       <details class="limits">
         <summary>
           {{ t('运行上限：{it} 轮、{tok} token、{min} 分钟', { it: form.max_iterations, tok: Number(form.max_tokens).toLocaleString(), min: form.timeout_minutes }) +
@@ -450,6 +460,7 @@ async function save() {
 </template>
 
 <style scoped>
+.cross-env { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 4px 0 8px; }
 .editor { display: flex; flex-direction: column; gap: 12px; }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span { font-size: 13px; color: var(--color-text-muted); display: inline-flex; align-items: center; gap: 4px; }

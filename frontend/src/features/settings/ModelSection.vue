@@ -1,10 +1,11 @@
 <!--
-  设定 › 模型：所有要填 API Key 的模型都在这一页——对话模型、知识库向量模型、重排模型。
+  设定 › 模型：Agent 要填 API Key 的模型都在这一页——对话模型、聊天图片理解模型。
+  （知识库的向量、重排、图片理解模型在知识库平台自己的“设定 › 模型”里配，Agent 不用管。）
   对话模型：可以配多个（不同厂商、不同版本、各自的 API Key），其中一个是默认模型。
     - 对话页输入框左下角可以给每个会话选模型；没选的会话、告警自动调查都用默认模型；
     - 新增、修改都会先真实调用一次模型，通过才保存，立即生效（不用重启）；
     - 删除后，选了它的会话自动改用默认模型。至少要保留一个能用的模型。
-  知识库的两组卡片在 KnowledgeModels.vue。
+  聊天图片理解模型的卡片在 ChatVisionCard.vue。
 -->
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
@@ -16,8 +17,8 @@ import { modelState, reloadModels } from '../../shared/models'
 import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
+import ChatVisionCard from './ChatVisionCard.vue'
 import { settingsHelp } from './help'
-import KnowledgeModels from './KnowledgeModels.vue'
 import ModelEditor from './ModelEditor.vue'
 
 const emit = defineEmits<{ changed: [] }>()
@@ -115,7 +116,7 @@ function othersOf(profile: ModelProfile | null) {
       </template>
     </div>
 
-    <KnowledgeModels />
+    <ChatVisionCard />
 
     <ModelEditor
       v-if="editing !== undefined"

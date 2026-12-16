@@ -1,16 +1,17 @@
 /**
  * 上手检查：回答“这个 Agent 现在能不能用、还缺什么”。
  *   必需（3 项）：对话模型、项目与环境、可查询的数据来源 —— 都是绿色，Agent 就能查问题、带来源回答；
- *   建议（5 项）：向量模型、知识库、告警来源、通知、技能 —— 决定回答和告警处理做得好不好；
- *   可选（2 项）：重排模型、其他账号。
- * 只读现有数据（模型列表、资源登记、知识库统计、技能、告警来源），不额外连接任何东西；
+ *   建议（4 项）：知识库、告警来源、通知、技能 —— 决定回答和告警处理做得好不好；
+ *   可选（2 项）：图片理解模型、其他账号。
+ * 知识库可以是自家的知识库平台（设定 › 知识库），也可以是资源管理里登记成知识库的别人的 MCP；都没有也能用。
+ * 只读现有数据（模型列表、资源登记、知识库连接、技能、告警来源），不额外连接任何东西；
  * 真正去连一遍（调用模型、登录服务器、查 Prometheus、连 MCP）的“全部检查”放在下一版。
  *
  * 两处用：设定 › 上手检查（全部 10 项），对话页顶部的提示（只看必需项，见 requiredProblem）。
  */
 import { reactive } from 'vue'
-import { getKBSettings, listAlertSources, listResources, listSkills, listUsers } from '../api/endpoints'
-import type { KBSettings, ModelProfile, Scope } from '../api/types'
+import { getChatVision, getKnowledgeLink, listAlertSources, listResources, listSkills, listUsers } from '../api/endpoints'
+import type { ChatVisionView, KnowledgeLink, ModelProfile, Scope } from '../api/types'
 import type { ResourceSection } from '../features/resources/sections'
 import type { SettingsSection } from '../features/settings/SettingsView.vue'
 import { t } from './i18n'
@@ -23,7 +24,6 @@ export type CheckTier = 'required' | 'suggested' | 'optional'
 export type CheckTarget =
   | { page: 'settings'; section: SettingsSection }
   | { page: 'resources'; section: ResourceSection }
-  | { page: 'knowledge' }
 
 export interface Check {
   id: string
@@ -75,7 +75,7 @@ export function scopeCheck(scope: Scope | null): Check {
     title: t('项目与环境'),
     state: scope ? 'ok' : 'error',
     detail: scope ? t('当前：{project_name} / {environment_name}', { project_name: scope.project_name, environment_name: scope.environment_name }) : t('还没有登记项目和环境'),
-    action: { label: t('资源管理 › 环境与项目'), target: { page: 'resources', section: 'scopes' }, adminOnly: true },
+    action: { label: t('资源管理 › 项目和环境'), target: { page: 'resources', section: 'scopes' }, adminOnly: true },
   }
 }
 
@@ -113,9 +113,10 @@ export function useReadiness() {
 
   async function load(profiles: ModelProfile[], scope: Scope | null, root: boolean) {
     state.loading = true
-    const [resources, kb, skills, alerts, users] = await Promise.allSettled([
+    const [resources, link, vision, skills, alerts, users] = await Promise.allSettled([
       scope ? listResources(scope) : Promise.reject(new Error(t('没有环境'))),
-      getKBSettings(),
+      getKnowledgeLink(),
+      getChatVision(),
       listSkills(),
       scope ? listAlertSources(scope) : Promise.reject(new Error(t('没有环境'))),
       root ? listUsers() : Promise.reject(new Error(t('只有根账号能看'))),
@@ -124,33 +125,23 @@ export function useReadiness() {
     const counts: SourceCounts | null = res
       ? { hosts: res.hosts.length, middlewares: res.middlewares.length, mcp: (res.mcp_servers ?? []).length }
       : null
-    const kbs: KBSettings | null = kb.status === 'fulfilled' ? kb.value : null
     const checks: Check[] = [modelCheck(profiles), scopeCheck(scope), sourcesCheck(scope ? counts : null)]
 
     // —— 建议 ——
-    const embedding: Check = {
-      id: 'embedding',
-      tier: 'suggested',
-      title: t('知识库向量模型'),
-      state: 'warn',
-      detail: t('没配置，只用关键词检索'),
-      action: { label: t('设定 › 模型'), target: { page: 'settings', section: 'model' } },
-    }
-    if (kbs?.active) Object.assign(embedding, { state: 'ok', detail: t('{model} · {dims} 维', { model: kbs.active.model, dims: kbs.active.dims }) })
-    else if (kbs?.building) Object.assign(embedding, { state: 'warn', detail: t('正在建向量（{done} / {total}）', { done: kbs.building.done, total: kbs.building.total }) })
-    else if (!kbs) Object.assign(embedding, { detail: t('读不到知识库设定') })
-    if (kbs?.building?.error) Object.assign(embedding, { state: 'error', detail: t('建向量出错：{error}', { error: kbs.building.error }) })
-    checks.push(embedding)
-
-    const docs = kbs?.stats.documents ?? 0
-    checks.push({
+    const kb: KnowledgeLink | null = link.status === 'fulfilled' ? link.value : null
+    const external = (res?.mcp_servers ?? []).filter((m) => m.knowledge_search_tool).length
+    const knowledge: Check = {
       id: 'knowledge',
       tier: 'suggested',
       title: t('知识库'),
-      state: docs ? 'ok' : 'warn',
-      detail: docs ? t('{docs} 篇文档（草稿 {drafts}）', { docs, drafts: kbs?.stats.drafts ?? 0 }) : t('还没有文档，回答只能靠现查'),
-      action: { label: t('知识库'), target: { page: 'knowledge' } },
-    })
+      state: 'warn',
+      detail: t('没接知识库，回答只能靠现查'),
+      action: { label: t('设定 › 知识库'), target: { page: 'settings', section: 'knowledge' }, adminOnly: true },
+    }
+    if (kb?.configured && kb.error) Object.assign(knowledge, { state: 'error', detail: t('知识库平台连不上：{error}', { error: kb.error }) })
+    else if (kb?.configured) Object.assign(knowledge, { state: 'ok', detail: external ? t('自家知识库平台 + {n} 个别人的知识库', { n: external }) : t('已接上自家知识库平台') })
+    else if (external) Object.assign(knowledge, { state: 'ok', detail: t('{n} 个别人的知识库（经 MCP）', { n: external }) })
+    checks.push(knowledge)
 
     const sources = res?.alert_sources ?? []
     checks.push({
@@ -190,12 +181,13 @@ export function useReadiness() {
     })
 
     // —— 可选 ——
+    const v: ChatVisionView | null = vision.status === 'fulfilled' ? vision.value : null
     checks.push({
-      id: 'rerank',
+      id: 'vision',
       tier: 'optional',
-      title: t('重排模型'),
-      state: kbs?.rerank?.url ? 'ok' : 'optional',
-      detail: kbs?.rerank?.url ? kbs.rerank.model : t('没配置'),
+      title: t('图片理解模型'),
+      state: v?.enabled ? 'ok' : 'optional',
+      detail: v?.enabled ? `${v.vendor} · ${v.model}` : t('没配置，对话里不能发图片'),
       action: { label: t('设定 › 模型'), target: { page: 'settings', section: 'model' } },
     })
     const userList = users.status === 'fulfilled' ? users.value.users : null

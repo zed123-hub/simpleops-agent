@@ -5,9 +5,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
 	"github.com/zed123-hub/simpleops-agent/internal/rag"
 )
 
@@ -38,18 +38,18 @@ type knowledgeProbe struct {
 	titleMatch bool // 有文档的标题和问题对得上（问题里的词出现在标题里）
 }
 
-// probeKnowledge 用问题在知识库里粗查一次（只用关键词，只查本地数据库：不调用向量模型、不记证据、不进来源）。
-// 知识库没启用、检索工具在资源管理里被停用、只发了附件、没查到或查询出错时返回 nil。
-func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, question string, switches tools.Switches) *knowledgeProbe {
-	if !s.knowledgeEnabled(switches) {
+// probeKnowledge 用问题在自家知识库里粗查一次（只用关键词：不调用向量模型、不记证据、不进来源；外部知识库不查，
+// 不能为了一句提示去调别人的服务）。本轮没有 search_knowledge（没接知识库或停用了）、只发了附件、没查到或出错时返回 nil。
+func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, question string, enabled bool) *knowledgeProbe {
+	if !enabled || s.toolDeps.Knowledge == nil {
 		return nil
 	}
 	question = strings.TrimSpace(question)
 	if question == "" || question == attachmentOnlyQuestion {
 		return nil
 	}
-	res, err := s.toolDeps.Knowledge.Search(ctx, rag.Query{
-		ProjectID: scope.ProjectID, Environment: scope.Environment, Text: question, TopK: 8, Mode: rag.ModeKeyword,
+	res, err := s.toolDeps.Knowledge.Search(ctx, knowledge.Query{
+		ProjectID: scope.ProjectID, Environment: scope.Environment, Text: question, TopK: 8, Mode: knowledge.ModeKeyword, OnlyOwn: true,
 	})
 	if err != nil || res == nil {
 		return nil
@@ -57,7 +57,11 @@ func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, que
 	probe := &knowledgeProbe{}
 	terms := questionTerms(question)
 	seen := map[uint]bool{}
-	for _, h := range res.Hits {
+	for _, k := range res.Hits {
+		if k.Own == nil {
+			continue
+		}
+		h := k.Own.Hit
 		if seen[h.DocumentID] || len(probe.docIDs) == maxHintDocuments {
 			continue
 		}
@@ -86,11 +90,6 @@ func (p *knowledgeProbe) hint() string {
 		"不相关就忽略，也不要在答复里提到这段提示。\n"
 }
 
-// knowledgeEnabled：知识库启用了，并且检索工具没有在资源管理里被停用。
-func (s *Service) knowledgeEnabled(switches tools.Switches) bool {
-	return s.toolDeps.Knowledge != nil && (switches == nil || !switches.BuiltinDisabled(tools.NameSearchKnowledge))
-}
-
 // noKnowledgePattern 匹配答复里“知识库里没有”一类的说法（英文界面时答复是英文，也认英文说法）。
 var noKnowledgePattern = regexp.MustCompile(`知识库(里|中|内)?(并)?(没有|没找到|未找到|找不到|查不到|未收录|没有收录)|没有(找到)?(任何)?相关(的)?(文档|资料|记录)` +
 	`|(?i)knowledge base (has|contains|includes) no\b|(?i)\bno (relevant|related|matching) (documents?|docs|records?|information|entries)\b` +
@@ -99,8 +98,9 @@ var noKnowledgePattern = regexp.MustCompile(`知识库(里|中|内)?(并)?(没�
 
 // answeredWithoutKnowledge 判断答复是不是没查知识库就下了结论：答复说了“知识库里没有”，
 // 但本轮没有用 search_knowledge 检索过（沿用的旧资料不算）。是的话页面提示一句、给“查知识库再答”按钮。
-func (s *Service) answeredWithoutKnowledge(answer string, items []evidence.Evidence, switches tools.Switches) bool {
-	if !s.knowledgeEnabled(switches) || !noKnowledgePattern.MatchString(answer) {
+// enabled 是本轮有没有 search_knowledge（没接知识库时不提示）。
+func (s *Service) answeredWithoutKnowledge(answer string, items []evidence.Evidence, enabled bool) bool {
+	if !enabled || !noKnowledgePattern.MatchString(answer) {
 		return false
 	}
 	for _, item := range items {

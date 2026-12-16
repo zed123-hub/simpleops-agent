@@ -12,7 +12,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/dbswitch"
 )
 
-// 更换数据库地址（设计见 docs/design/12 2.11 节）：整个库换地址，知识库跟着换。
+// 更换数据库地址（设计见 docs/design/12 2.11 节）：Agent 和知识库平台各换各的库，接口一样。
 //   GET  /database/switch  管理员：存储位置、上一个地址、最近一次结果、切换进度
 //   POST /database/test    根账号：用临时连接测试新地址（或上一个地址），只读
 //   POST /database/switch  根账号：再测一次 → 核对手输的库名和根账号密码 → 开始切换（等正在进行的工作，最多 1 分钟，然后重启）

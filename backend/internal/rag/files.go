@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 
 	"gorm.io/gorm"
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/filestore"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
 )
 
 // 原件的读取（见 docs/design/15）：点开来源时预览“被引用那一版”的原件，或下载原件。
@@ -77,46 +77,12 @@ func (s *Service) WriteFile(ctx context.Context, sum string, w io.Writer) error 
 
 // SheetView 读 Excel 原件里一个工作表的一屏（预览用），sheet 为空时取第一个可见的工作表。
 func (s *Service) SheetView(ctx context.Context, f *VersionFile, sheet string, firstRow, limit int) (*docparse.SheetView, error) {
-	return ReadSheet(ctx, s.files, f.SHA256, f.Kind, sheet, firstRow, limit)
-}
-
-// ReadSheet 是 SheetView 的实现，聊天附件也用它。
-func ReadSheet(ctx context.Context, files *filestore.Store, sum, kind, sheet string, firstRow, limit int) (*docparse.SheetView, error) {
-	if kind != docparse.KindXlsx {
-		return nil, errors.New("只有 Excel 文件能按工作表查看")
-	}
-	release, err := docparse.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	data, _, err := files.ReadAll(ctx, sum, MaxFileBytes)
-	if err != nil {
-		return nil, err
-	}
-	return docparse.ReadSheetView(data, strings.TrimSpace(sheet), firstRow, limit)
+	return fileview.ReadSheet(ctx, s.files, f.SHA256, f.Kind, sheet, firstRow, limit)
 }
 
 // DiagramView 读 draw.io / Visio 原件里一页的简图（预览用），page 从 1 开始。
 func (s *Service) DiagramView(ctx context.Context, f *VersionFile, page int) (*docparse.DiagramView, error) {
-	return ReadDiagram(ctx, s.files, f.SHA256, f.Kind, page)
-}
-
-// ReadDiagram 是 DiagramView 的实现，聊天附件也用它。
-func ReadDiagram(ctx context.Context, files *filestore.Store, sum, kind string, page int) (*docparse.DiagramView, error) {
-	if kind != docparse.KindDrawio && kind != docparse.KindVisio {
-		return nil, errors.New("只有 draw.io / Visio 文件能看简图")
-	}
-	release, err := docparse.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer release()
-	data, _, err := files.ReadAll(ctx, sum, MaxFileBytes)
-	if err != nil {
-		return nil, err
-	}
-	return docparse.ReadDiagramView(kind, data, page)
+	return fileview.ReadDiagram(ctx, s.files, f.SHA256, f.Kind, page)
 }
 
 // Files 返回原件存储（聊天附件和知识库共用一份，同一个文件只存一次）。

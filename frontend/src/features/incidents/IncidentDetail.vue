@@ -12,6 +12,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { draftIncident, getIncident, investigateIncident, splitIncident } from '../../api/endpoints'
 import { t } from '../../shared/i18n'
+import { knowledgeLink } from '../../shared/knowledgeLink'
 import { canOperate } from '../../shared/me'
 import type { Incident, IncidentAlert, IncidentDetail } from '../../api/types'
 import HelpTip from '../../shared/ui/HelpTip.vue'
@@ -231,11 +232,11 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
               <span class="badge" :class="investigationClass[inc.investigation]">{{ investigationText[inc.investigation] }}</span>
             </div>
           </div>
-          <div v-if="inc.status === 'resolved' && (inc.kb_document_id || canOperate)" class="actions">
+          <div v-if="inc.status === 'resolved' && (inc.kb_document_id || (canOperate && knowledgeLink.configured))" class="actions">
             <button v-if="inc.kb_document_id" class="plain" :title="t('在知识库里打开复盘文档')" @click="openDraft(inc.kb_document_id)">
               <Icon name="book" /> {{ t('复盘文档') }}
             </button>
-            <button v-else class="plain" :disabled="drafting" :title="t('生成故障复盘草稿，审核后进知识库')" @click="makeDraft">
+            <button v-else-if="knowledgeLink.configured" class="plain" :disabled="drafting" :title="t('生成故障复盘草稿，审核后进知识库')" @click="makeDraft">
               <Icon name="book" /> {{ drafting ? t('生成中…') : t('沉淀到知识库') }}
             </button>
           </div>

@@ -259,7 +259,7 @@ func validateMCPServer(server MCPServer, middlewareIDs map[string]bool) []string
 
 	// 允许的工具必须逐个列出：MCP 服务可能带有写操作，不能默认全部放开。
 	if len(server.AllowedTools) == 0 {
-		report("allowed_tools 不能为空，请逐个列出允许 Agent 调用的只读工具")
+		report("allowed_tools 不能为空：先点“连接并列出工具”勾选，或者逐个列出允许 Agent 调用的只读工具")
 	}
 	seenTools := map[string]bool{}
 	for _, name := range server.AllowedTools {
@@ -276,6 +276,19 @@ func validateMCPServer(server MCPServer, middlewareIDs map[string]bool) []string
 	}
 	if server.TimeoutSeconds < 0 || server.TimeoutSeconds > 300 {
 		report("timeout_seconds 应在 1 到 300 之间")
+	}
+	if k := server.Knowledge; k != nil {
+		switch {
+		case k.SearchTool == "":
+			report("knowledge.search_tool 没选：勾了“这是知识库”，要从允许的工具里选一个检索工具")
+		case !seenTools[k.SearchTool]:
+			report("knowledge.search_tool %q 要是 allowed_tools 里的一个工具", k.SearchTool)
+		}
+		for _, arg := range []string{k.QueryArg, k.TopKArg} {
+			if arg != "" && !mcpToolNamePattern.MatchString(arg) {
+				report("knowledge 里的参数名 %q 不对", arg)
+			}
+		}
 	}
 	return problems
 }

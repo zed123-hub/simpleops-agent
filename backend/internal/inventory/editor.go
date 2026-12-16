@@ -70,6 +70,9 @@ type Editor struct {
 	inv      *Inventory
 	path     string
 	onChange func() // 登记换上新内容后调用，例如关闭旧的 MCP 连接
+	// SingleProject：一套 SimpleOps Agent 只管一个项目——不能新增项目、不能删掉最后一个、项目 ID 不能改
+	// （改名字和描述可以）。要管别的项目就另装一套。知识库平台的“项目和库”不限（一个平台可以给几套 Agent 用）。
+	SingleProject bool
 }
 
 // NewEditor 创建编辑器。path 是登记文件路径，onChange 可以为 nil。
@@ -133,6 +136,11 @@ func (e *Editor) save(file File) error {
 	if problems := validate(file); len(problems) > 0 {
 		return &ValidationError{Problems: problems}
 	}
+	if e.SingleProject {
+		if problem := checkSingleProject(*e.inv.current(), file); problem != "" {
+			return &ValidationError{Problems: []string{problem}}
+		}
+	}
 	raw, err := encodeFile(file)
 	if err != nil {
 		return err
@@ -148,6 +156,36 @@ func (e *Editor) save(file File) error {
 		e.onChange()
 	}
 	return nil
+}
+
+// 一套 Agent 只管一个项目时拒绝修改的原因。
+const (
+	msgSecondProject = "一套 SimpleOps Agent 只管一个项目：要管别的项目，请另装一套（可以共用同一个数据库服务和知识库平台）"
+	msgNoProject     = "项目不能删：一套 SimpleOps Agent 管一个项目，至少要留一个"
+)
+
+// checkSingleProject 检查新登记是否守住“一个项目”：不能出现原来没有的项目 ID，至少留一个。
+// 原来就有几个项目的老登记（以前的版本允许多个）可以删到一个，不能再加。
+func checkSingleProject(old, next File) string {
+	if len(next.Projects) == 0 {
+		return msgNoProject
+	}
+	known := map[string]bool{}
+	for _, p := range old.Projects {
+		known[p.ID] = true
+	}
+	for _, p := range next.Projects {
+		if !known[p.ID] {
+			if len(old.Projects) == 1 && len(next.Projects) == 1 {
+				return fmt.Sprintf("项目 ID 建好后不能改（会话、任务、操作日志都用它指向项目）：现在是 %s。名字和描述可以改", old.Projects[0].ID)
+			}
+			return msgSecondProject
+		}
+	}
+	if len(old.Projects) <= 1 && len(next.Projects) > 1 {
+		return msgSecondProject
+	}
+	return ""
 }
 
 // backup 把当前文件复制到同目录的 inventory-backups/ 下，并只保留最近 maxBackups 份。

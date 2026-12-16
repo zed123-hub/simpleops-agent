@@ -87,6 +87,7 @@ function toolCount(c: Card): string {
           <strong>{{ c.server.name }}</strong>
           <code class="muted">{{ c.server.id }}</code>
           <span class="badge">{{ c.server.transport }}</span>
+          <span v-if="c.server.knowledge_search_tool" class="badge" :title="t('登记成了知识库：回答问题时和自家知识库一起查（检索工具 {tool}）', { tool: c.server.knowledge_search_tool })">{{ t('知识库') }}</span>
           <template v-if="c.sw?.probe">
             <span v-if="c.sw.probe.ok && !c.sw.probe.missing?.length" class="badge ok"><Icon name="check" :size="11" /> {{ t('连接正常') }}</span>
             <span v-else-if="c.sw.probe.ok" class="badge empty">{{ t('缺 {n} 个工具', { n: c.sw.probe.missing?.length }) }}</span>

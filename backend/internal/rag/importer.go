@@ -2,7 +2,6 @@ package rag
 
 import (
 	"archive/zip"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
+	"github.com/zed123-hub/simpleops-agent/internal/fileview"
 )
 
 // 导入文件：单个文件、批量文件、zip 压缩包（见 docs/design/12 3.3 节、docs/design/15）。
@@ -21,56 +21,16 @@ import (
 
 // 导入的限制。
 const (
-	MaxFileBytes       = 50 << 20  // 单个文件 50MB
-	MaxZipBytes        = 200 << 20 // 压缩包 200MB（也是一次上传的合计上限）
-	MaxZipFiles        = 1000      // 压缩包里最多 1000 个文件
-	maxZipUncompressed = 500 << 20 // 解压后合计 500MB（防“压缩炸弹”）
+	MaxFileBytes       = fileview.MaxFileBytes // 单个文件 50MB
+	MaxZipBytes        = 200 << 20             // 压缩包 200MB（也是一次上传的合计上限）
+	MaxZipFiles        = 1000                  // 压缩包里最多 1000 个文件
+	maxZipUncompressed = 500 << 20             // 解压后合计 500MB（防“压缩炸弹”）
 	// MaxContentBytes 是一个版本正文（解析出的文字）的上限。
-	MaxContentBytes = 5 << 20
+	MaxContentBytes = fileview.MaxContentBytes
 )
 
-// UploadedFile 是上传的一个文件。内容要么已经在 Data 里，要么从 Source 按需读取
-// （网页上传的大文件在临时文件里，zip 压缩包直接从临时文件里逐个解压，不整个读进内存）。
-type UploadedFile struct {
-	Name   string // 文件名（zip 里的文件带相对路径，例如 应急预案/磁盘满.md）
-	Data   []byte
-	Source io.ReaderAt
-	Size   int64 // Source 的大小
-	// RelPath 是整个文件夹上传时浏览器给的相对路径（例如 运维资料/应急预案/磁盘满.md），
-	// 按它建出知识库目录（最外层的“运维资料”不建，见 commonTopDir）；单独选的文件为空。
-	RelPath string
-}
-
-// size 返回文件大小。
-func (f UploadedFile) size() int64 {
-	if f.Source != nil {
-		return f.Size
-	}
-	return int64(len(f.Data))
-}
-
-// Bytes 把内容读进内存（单个文件最多 MaxFileBytes）。
-func (f UploadedFile) Bytes() ([]byte, error) {
-	if f.Source == nil {
-		return f.Data, nil
-	}
-	if f.Size > MaxFileBytes {
-		return nil, fmt.Errorf("文件超过 %dMB", MaxFileBytes>>20)
-	}
-	buf := make([]byte, f.Size)
-	if _, err := f.Source.ReadAt(buf, 0); err != nil && !errors.Is(err, io.EOF) {
-		return nil, errors.New("读取上传的文件失败")
-	}
-	return buf, nil
-}
-
-// readerAt 返回按位置读的接口（zip 用）。
-func (f UploadedFile) readerAt() (io.ReaderAt, int64) {
-	if f.Source != nil {
-		return f.Source, f.Size
-	}
-	return bytes.NewReader(f.Data), int64(len(f.Data))
-}
+// UploadedFile 是上传的一个文件（定义在 fileview，聊天附件也用）。
+type UploadedFile = fileview.UploadedFile
 
 // TitleFromName 用文件名作为文档标题：Word、PDF 这类文档去掉扩展名（“值班手册”），
 // 代码、脚本、配置文件保留扩展名（“deploy.sh”“nginx.conf”），一眼能看出是什么文件。

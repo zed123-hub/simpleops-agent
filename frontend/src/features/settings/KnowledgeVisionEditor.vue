@@ -1,23 +1,30 @@
 <!--
-  设定 › 模型 › 配置图片理解模型（弹窗，可选功能，docs/design/18）。
-  图片理解模型读知识库里的图片：单独的图片、Word / PPT / Excel / PDF 里的图片和扫描页。
+  配置图片理解模型（弹窗，可选功能，docs/design/18）。两处用它：
+    - 知识库平台 › 设定 › 模型：读知识库里的图片（单独的图片、Word / PPT / Excel / PDF 里的图片和扫描页）；
+    - Agent › 设定 › 模型（target="chat"）：读聊天里发的图片。两边各配各的，可以选同一家。
   弹窗上写明“图片会发送给 X”；“测试”发一张带随机数字的图片，模型认出数字才算能用；“保存”也会先测一次。
 -->
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { saveKBVision, testKBVision } from '../../api/endpoints'
-import type { KBSettings, KBVisionPreset } from '../../api/types'
+import { saveChatVision, saveKBVision, testChatVision, testKBVision } from '../../api/endpoints'
+import type { KBVisionPreset } from '../../api/types'
 import { t } from '../../shared/i18n'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Modal from '../../shared/ui/Modal.vue'
 import PresetChips from './PresetChips.vue'
 import { kbModelFormHelp } from './help'
 
-const props = defineProps<{ settings: KBSettings }>()
+/** saved 是已保存的设置，presets 是厂商预设；target="chat" 时存的是 Agent 的聊天图片理解模型 */
+const props = defineProps<{
+  saved: { enabled: boolean; provider: string; base_url: string; model: string; has_key: boolean }
+  presets: KBVisionPreset[]
+  target?: 'chat'
+}>()
 const emit = defineEmits<{ close: []; saved: [message: string] }>()
 
-const saved = props.settings.vision
-const presets = props.settings.vision_providers
+const saved = props.saved
+const presets = props.presets
+const chat = props.target === 'chat'
 const first = presets[0]
 const form = ref(
   saved.enabled
@@ -55,7 +62,7 @@ async function test() {
   busy.value = 'test'
   message.value = null
   try {
-    const r = await testKBVision(form.value)
+    const r = await (chat ? testChatVision(form.value) : testKBVision(form.value))
     message.value = { ok: true, text: t('可以用：测试图片里的数字 {code} 认对了（{seconds} 秒，{tokens} token）', { code: r.code, seconds: (r.latency_ms / 1000).toFixed(1), tokens: r.tokens }) }
   } catch (e) {
     message.value = { ok: false, text: (e as Error).message }
@@ -68,8 +75,10 @@ async function save() {
   busy.value = 'save'
   message.value = null
   try {
-    const v = await saveKBVision(form.value)
-    emit('saved', t('已保存图片理解模型，之后上传的图片会发送给 {vendor} 识别', { vendor: v.vendor }))
+    const v = await (chat ? saveChatVision(form.value) : saveKBVision(form.value))
+    emit('saved', chat
+      ? t('已保存图片理解模型，之后聊天里发的图片会发送给 {vendor} 识别', { vendor: v.vendor })
+      : t('已保存图片理解模型，之后上传的图片会发送给 {vendor} 识别', { vendor: v.vendor }))
   } catch (e) {
     message.value = { ok: false, text: (e as Error).message }
   } finally {
@@ -101,6 +110,7 @@ async function save() {
 
     <p class="banner send-to">
       <template v-if="local">{{ t('图片在这台服务器上识别，不会发给外部厂商。') }}</template>
+      <template v-else-if="chat">{{ t('聊天里发的图片会发送给') }} <b>{{ vendor }}</b> {{ t('识别。') }}</template>
       <template v-else>{{ t('知识库里的图片会发送给') }} <b>{{ vendor }}</b> {{ t('识别。') }}</template>
     </p>
     <p v-if="message" class="banner" :class="{ error: !message.ok }">{{ message.text }}</p>

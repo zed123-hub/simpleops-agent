@@ -62,7 +62,7 @@ func NewService(opts Options) *Service {
 	}
 	files := opts.Files
 	if files == nil {
-		files = filestore.New(opts.DB)
+		files = filestore.New(opts.DB, filestore.KBVersions)
 	}
 	return &Service{
 		db:       opts.DB,

@@ -46,6 +46,8 @@ type Switcher struct {
 	Restart func()
 	// MaxWait 是最多等正在进行的工作多久（默认 1 分钟）。
 	MaxWait time.Duration
+	// Program 是哪个程序的库（不填是 Agent；知识库平台填它自己的库名、迁移脚本，要 pgvector）。
+	Program Program
 
 	mu   sync.Mutex
 	prog Progress
@@ -99,7 +101,7 @@ func (s *Switcher) Candidate(use string, in Input) (string, Address, error) {
 // Test 用临时连接测试 conn（只读）。
 func (s *Switcher) Test(ctx context.Context, conn string) *Probe {
 	sealer, _ := s.Store.Sealer()
-	return RunProbe(ctx, conn, Current{DB: s.DB, Conn: s.Conn}, sealer)
+	return RunProbeFor(ctx, s.program(), conn, Current{DB: s.DB, Conn: s.Conn}, sealer)
 }
 
 // Begin 开始切换：等正在进行的回答和后台任务（最多 MaxWait），记下 trial，然后重启。

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -32,6 +33,17 @@ type Config struct {
 	ProductDocs ProductDocsConfig `yaml:"product_docs"`
 	// DevAssistant 是运维开发助手（网页上的“开发”，Beta）的开关。
 	DevAssistant DevAssistantConfig `yaml:"dev_assistant"`
+	// Knowledge 是自家知识库（SimpleOps Knowledge，单独安装的另一个程序）的地址和接口令牌，可以不写。
+	// 网页“设定 › 知识库”里保存过就以网页为准。知识库平台自己的配置文件不用这一段。
+	Knowledge KnowledgeConfig `yaml:"knowledge"`
+}
+
+// KnowledgeConfig 是 Agent 连接自家知识库平台的设置。
+type KnowledgeConfig struct {
+	// URL 是 Agent 能连到的知识库平台地址，例如 http://127.0.0.1:18900。
+	URL string `yaml:"url"`
+	// TokenRef 是知识库平台发的接口令牌（角色选“运维”）的凭据引用，例如 env:SIMPLEOPS_KNOWLEDGE_TOKEN。
+	TokenRef string `yaml:"token_ref"`
 }
 
 // DevAssistantConfig 是运维开发助手（Beta）的开关。默认开；写 enabled: false 后网页上不显示“开发”入口，
@@ -58,16 +70,20 @@ type ServerConfig struct {
 	// 只有从这些地址来的请求，才认请求头里的 X-Forwarded-For / X-Real-IP 当作用户的真实地址；
 	// 留空（默认）一律用 TCP 连接的地址——否则谁都能伪造这个头，绕过登录限速、让操作日志记错来源。
 	TrustedProxies []string `yaml:"trusted_proxies"`
+	// PublicURL 是用户浏览器打开网页的地址（知识库平台用：MCP 检索结果里的原文地址、Agent 侧栏“知识库”跳过去的地址），
+	// 例如 https://kb.example.com。不填时结果里给相对地址。Agent 的通知链接用 incidents.public_url。
+	PublicURL string `yaml:"public_url"`
 }
 
 // DatabaseConfig 是数据库设置。数据库只支持 PostgreSQL（需要 pgvector 扩展），
 // 设计见 docs/design/12-RAG知识库与数据库设计.md。
 type DatabaseConfig struct {
-	// Mode 是数据库的部署方式，只影响页面显示和备份信息，连接方式两者一样：
-	//   builtin  ：安装脚本在本机用容器跑的 PostgreSQL（单实例，每天自动备份）
-	//   external ：客户已有的 PostgreSQL（高可用和备份由客户负责）
+	// Mode 只影响页面显示和备份信息，连接方式都一样。程序和数据库是分开的，新装都是 external；
+	// builtin 是早期测试版（安装脚本在本机起数据库）留下的写法，还认，但不再用。
 	Mode string `yaml:"mode"`
-	// URLRef 是连接串的凭据引用（file: 或 env:）。连接串里有密码，不直接写在配置文件里。
+	// URLRef 是连接串的凭据引用（file: 或 env:），给自动部署（Docker、K8s、Ansible）用。
+	// 不填、或者引用的文件 / 环境变量还不存在时，程序启动后由管理员在网页上填数据库地址
+	// （存在 data_dir/database.json 里，加密），见 internal/dbsetup。
 	// 连接串可以是 postgres://用户:密码@主机:端口/库名?sslmode=disable，
 	// 也可以是 host=… port=… user=… password=… dbname=… 的写法。
 	URLRef string `yaml:"url_ref"`
@@ -289,9 +305,7 @@ func (c *Config) validate() error {
 
 // normalize 检查数据库设置，并补上默认值。
 func (d *DatabaseConfig) normalize() error {
-	if d.URL == "" && d.URLRef == "" {
-		return fmt.Errorf("database.url_ref 没有填：请填数据库连接串的引用，例如 file:/etc/simpleops-agent/credentials/db_url")
-	}
+	// 地址可以不填：没填（或引用的文件还不存在）时程序以“接数据库”模式启动，管理员在网页上填。
 	switch d.Mode {
 	case "":
 		d.Mode = DatabaseExternal
@@ -336,13 +350,35 @@ func (c *Config) CommandTimeout() time.Duration {
 // ConnString 返回数据库连接串（url_ref 优先于 url）。连接串里有密码，不要打印到日志。
 func (d DatabaseConfig) ConnString() (string, error) {
 	if d.URLRef != "" {
+		if !d.refPresent() {
+			return "", ErrNoDatabase
+		}
 		url, err := secretref.Resolve(d.URLRef)
 		if err != nil {
 			return "", fmt.Errorf("读取数据库连接串（%s）失败: %w", d.URLRef, err)
 		}
 		return strings.TrimSpace(url), nil
 	}
+	if strings.TrimSpace(d.URL) == "" {
+		return "", ErrNoDatabase
+	}
 	return d.URL, nil
+}
+
+// ErrNoDatabase 表示还没接数据库：配置里没写地址，或者引用的文件 / 环境变量还不存在。
+// 这时程序以“接数据库”模式启动，由管理员在网页上填地址（见 internal/dbsetup）。
+var ErrNoDatabase = errors.New("还没有接数据库")
+
+// refPresent 说明 url_ref 指向的东西在不在：文件不存在、环境变量没设都算“还没接”，不算出错。
+func (d DatabaseConfig) refPresent() bool {
+	switch {
+	case strings.HasPrefix(d.URLRef, "file:"):
+		info, err := os.Stat(strings.TrimPrefix(d.URLRef, "file:"))
+		return err == nil && info.Size() > 0
+	case strings.HasPrefix(d.URLRef, "env:"):
+		return os.Getenv(strings.TrimPrefix(d.URLRef, "env:")) != ""
+	}
+	return true
 }
 
 // validProxy 判断可信反向代理的写法：一个 IP 或一个网段。

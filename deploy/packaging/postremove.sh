@@ -10,12 +10,12 @@ case "$1" in
 
 SimpleOps Agent 的程序已卸载。下面这些没有删，重新安装后可以接着用：
 
-    /etc/simpleops-agent          配置 config.yaml 和凭据（安装令牌、数据库连接串、交给 Agent 的私钥）
-    /var/lib/simpleops-agent      数据（资源登记、加密的 Key、数据库备份）
-    /var/lib/simpleops-postgres   内置数据库的数据（选了内置数据库才有）
+    /etc/simpleops-agent          配置 config.yaml 和凭据（安装令牌、数据库地址、交给 Agent 的私钥）
+    /var/lib/simpleops-agent      数据（资源登记、加密的 Key）
+    数据库里的库 simpleops         会话、故障、任务等（数据库由数据库管理员管）
 
 确定不要了再手动删除：
-    rm -rf /etc/simpleops-agent /var/lib/simpleops-agent /var/lib/simpleops-postgres
+    rm -rf /etc/simpleops-agent /var/lib/simpleops-agent
     userdel simpleops-agent
 
 管理者在各台主机上为 Agent 建的只读账号不归 Agent 管，请自行删除。

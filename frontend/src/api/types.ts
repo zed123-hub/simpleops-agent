@@ -11,6 +11,12 @@ export interface Scope {
   color?: string
   /** 没有人提问时（自动调查、任务）答复用的语言：zh / en，没选为空（中文） */
   answer_language?: string
+  /** 环境的说明 */
+  description?: string
+  /** 项目的说明 */
+  project_description?: string
+  /** 不允许从别的环境来查这个环境 */
+  isolated?: boolean
 }
 
 /** 会话 */
@@ -44,6 +50,9 @@ export interface Evidence {
   title: string
   target: string // 例如 "demo/dev/vm-01"
   query: string
+  /** 查的是同一项目别的环境时才有（跨环境查询），页面上标“来自 XX 环境” */
+  environment?: string
+  environment_name?: string
   queried_at: string
   range_start?: string
   range_end?: string
@@ -252,6 +261,8 @@ export interface MCPServer {
   transport: 'stdio' | 'http'
   middleware_id?: string
   allowed_tools: string[]
+  /** 登记成了知识库：检索工具名 */
+  knowledge_search_tool?: string
 }
 
 // —— 知识库（设计见 docs/design/12 第 3 节） ——
@@ -1285,6 +1296,16 @@ export interface Credential {
   ref: string
   size: number
   updated_at: string
+  /** 哪些地方在用这个凭据（资源登记里的主机、中间件、MCP 接入、告警来源，或某项设定） */
+  used_by?: CredentialUse[]
+}
+
+/** 用到某个凭据的一处：scope 是“项目/环境”，kind 是 host、middleware、mcp_server、alert_source 或 setting */
+export interface CredentialUse {
+  scope: string
+  kind: string
+  id: string
+  name?: string
 }
 
 /**
@@ -1307,7 +1328,17 @@ export interface MCPServerItem {
   allowed_tools: string[]
   access?: string
   timeout_seconds?: number
+  /** 这是知识库：Agent 把它当知识库查（和自家知识库一起查、结果融合），不把检索工具直接给模型 */
+  knowledge?: MCPKnowledge
   [extra: string]: unknown
+}
+
+/** 登记成知识库的 MCP：哪个工具是检索、问题放哪个参数 */
+export interface MCPKnowledge {
+  search_tool: string
+  query_arg?: string
+  top_k_arg?: string
+  extra_args?: Record<string, unknown>
 }
 
 /**
@@ -1327,6 +1358,8 @@ export interface MCPProbe {
   server?: string
   tools: MCPProbedTool[]
   annotated: boolean
+  /** 给管理员的提醒代号：own_knowledge = 连的是 SimpleOps 自家知识库平台 */
+  notice?: string
 }
 
 // —— 故障 ——
@@ -1638,6 +1671,8 @@ export interface Task {
   max_iterations: number
   max_tokens: number
   timeout_minutes: number
+  /** 允许查同一项目别的环境（环境比对用） */
+  cross_env?: boolean
   notify_mode: TaskNotifyMode
   daily_limit: number
   status: TaskStatus
@@ -1723,6 +1758,8 @@ export interface TaskInput {
   max_iterations: number
   max_tokens: number
   timeout_minutes: number
+  /** 允许查同一项目别的环境（环境比对用） */
+  cross_env?: boolean
   notify_mode: TaskNotifyMode
   daily_limit: number
 }
@@ -1953,4 +1990,119 @@ export interface InventoryMove {
   middlewares: string[]
   mcp_servers: string[]
   alert_sources: string[]
+}
+
+// ---- 接知识库（Agent 侧） ----
+
+/** 侧栏“知识库”跳到哪 */
+export interface KnowledgeLink {
+  configured: boolean
+  public_url?: string
+  version?: string
+  error?: string
+}
+
+/** 设定 › 知识库：接自家知识库的设置（不含令牌） */
+export interface KnowledgePlatformView {
+  configured: boolean
+  url: string
+  has_token: boolean
+  token_hint?: string
+  /** 用的是 config.yaml 里写的（网页上没保存过） */
+  from_config: boolean
+  updated_by?: string
+  public_url?: string
+  version?: string
+  role?: string
+  error?: string
+  /** 选的知识库项目（空 = 自动） */
+  project?: string
+  /** 令牌能看到的项目 */
+  projects?: KBRemoteProject[]
+}
+
+export interface KnowledgePlatformInput {
+  url: string
+  token: string
+  /** 对应知识库平台的哪个项目（空 = 自动） */
+  project?: string
+  clear?: boolean
+}
+
+/** 知识库平台上的项目：一个通用库 + 每个环境一个环境库 */
+export interface KBRemoteProject {
+  id: string
+  name: string
+  description?: string
+  environments: { id: string; name: string; color?: string }[]
+}
+
+export interface KnowledgePlatformInfo {
+  product: string
+  version: string
+  public_url: string
+  principal: { name: string; role: string; projects?: string[] }
+  projects: KBRemoteProject[]
+}
+
+/** 一个 Agent 环境在知识库平台上对应的项目和环境库 */
+export interface KnowledgeTarget {
+  project: string
+  /** 环境库 ID；空 = 只查通用库 */
+  library: string
+  /** 管理员选过（不是按同 ID 自动对上的） */
+  chosen?: boolean
+  problem?: string
+}
+
+/** 侧栏“知识库”页：自家知识库的对应关系 + 各环境登记的别家知识库 */
+export interface KnowledgeBinding {
+  configured: boolean
+  public_url?: string
+  error?: string
+  project?: KBRemoteProject | null
+  targets: Record<string, KnowledgeTarget>
+  others: Record<string, { id: string; name: string; tool: string }[]>
+}
+
+/** 聊天图片理解模型 */
+export interface ChatVisionView {
+  enabled: boolean
+  provider: string
+  vendor: string
+  base_url: string
+  model: string
+  has_key: boolean
+  updated_by?: string
+  providers: KBVisionPreset[]
+}
+
+// ---- 知识库平台 ----
+
+export interface KBPlatformInfo {
+  product: string
+  version: string
+  public_url: string
+  principal: { name: string; role: string }
+  inventory_writable?: boolean
+}
+
+export interface KBProject {
+  id: string
+  name: string
+  description?: string
+  environments: { id: string; name: string; color?: string; timezone: string }[]
+}
+
+export interface APIToken {
+  id: number
+  name: string
+  role: 'viewer' | 'operator'
+  /** 只允许这些项目；空 = 所有项目 */
+  projects?: string[]
+  token_hint: string
+  created_by: string
+  created_at: string
+  last_used_at: string | null
+  revoked_at: string | null
 }

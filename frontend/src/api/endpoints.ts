@@ -3,6 +3,15 @@
 import { tb, tbFields } from '../shared/i18n'
 import { request, uploadWithProgress } from './http'
 import type {
+  APIToken,
+  ChatVisionView,
+  KBPlatformInfo,
+  KBProject,
+  KnowledgeLink,
+  KnowledgeBinding,
+  KnowledgePlatformInfo,
+  KnowledgePlatformInput,
+  KnowledgePlatformView,
   GeneratedKeypair,
   HostItem,
   HostProbeResponse,
@@ -874,3 +883,54 @@ export const saveVendorDocs = (body: VendorDocsSettingsValues) =>
   request<VendorDocsSettings>('/api/v1/settings/vendor-docs', { method: 'PUT', body: JSON.stringify(body) })
 export const testVendorDocs = (body: VendorRequest) =>
   request<VendorTestResponse>('/api/v1/settings/vendor-docs/test', { method: 'POST', body: JSON.stringify(body) })
+
+// ---- 接知识库（Agent 不自带知识库：自家知识库 SimpleOps Knowledge 是另一个程序） ----
+
+/** 侧栏“知识库”跳到哪：接了自家知识库才有地址 */
+export const getKnowledgeLink = () => request<KnowledgeLink>('/api/v1/knowledge/platform')
+
+/** 设定 › 知识库：接自家知识库的设置（管理员） */
+export const getKnowledgePlatform = () => request<KnowledgePlatformView>('/api/v1/settings/knowledge')
+
+export const testKnowledgePlatform = (input: KnowledgePlatformInput) =>
+  request<KnowledgePlatformInfo>('/api/v1/settings/knowledge/test', { method: 'POST', body: JSON.stringify(input) })
+
+export const saveKnowledgePlatform = (input: KnowledgePlatformInput) =>
+  request<KnowledgePlatformView>('/api/v1/settings/knowledge', { method: 'PUT', body: JSON.stringify(input) })
+
+/** 侧栏“知识库”页：每个环境查知识库平台的哪个环境库 */
+export const getKnowledgeBinding = () => request<KnowledgeBinding>('/api/v1/knowledge/binding')
+
+/** 管理员给一个环境选环境库：library 空 = 默认（同 ID），'-' = 只查通用库 */
+export const setKnowledgeLibrary = (environment: string, library: string) =>
+  request<{ ok: boolean }>('/api/v1/knowledge/binding/library', { method: 'PUT', body: JSON.stringify({ environment, library }) })
+
+// ---- 聊天图片理解模型（设定 › 模型） ----
+
+export const getChatVision = () => request<ChatVisionView>('/api/v1/settings/vision')
+
+export const testChatVision = (input: KBVisionInput) =>
+  request<KBVisionTestResult>('/api/v1/settings/vision/test', { method: 'POST', body: JSON.stringify(input) })
+
+export const saveChatVision = (input: KBVisionInput) =>
+  request<ChatVisionView>('/api/v1/settings/vision', { method: 'PUT', body: JSON.stringify(input) })
+
+// ---- 知识库平台自己的接口（knowledge.html 用） ----
+
+export const getKBInfo = () => request<KBPlatformInfo>('/api/v1/info')
+
+export const listKBProjects = () => request<{ projects: KBProject[] }>('/api/v1/projects')
+
+/** 项目和库的增删改：和 Agent 资源登记同一个接口（只有项目和环境两种） */
+export const changeKBLibraries = (change: Record<string, unknown>) =>
+  request<{ ok: boolean }>('/api/v1/inventory/changes', { method: 'POST', body: JSON.stringify(change) })
+
+export const listAPITokens = () => request<{ tokens: APIToken[] }>('/api/v1/tokens')
+
+/** projects：只允许这些项目（知识库平台被几套 SimpleOps Agent 共用时填；空 = 所有项目） */
+export const createAPIToken = (name: string, role: string, projects: string[] = []) =>
+  request<{ token: APIToken; raw: string }>('/api/v1/tokens', { method: 'POST', body: JSON.stringify({ name, role, projects }) })
+
+export const revokeAPIToken = (id: number) => request<APIToken>(`/api/v1/tokens/${id}`, { method: 'DELETE' })
+/** 删掉一个已作废的令牌记录（还能用的要先作废） */
+export const deleteAPITokenRecord = (id: number) => request<void>(`/api/v1/tokens/${id}/record`, { method: 'DELETE' })

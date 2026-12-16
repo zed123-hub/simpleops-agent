@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -254,5 +255,35 @@ func TestMoveEndpoint(t *testing.T) {
 	logs, _ := env.access.ListLogs(context.Background(), access.LogFilter{Action: "inventory.move"})
 	if len(logs) != 1 || !strings.Contains(logs[0].Summary, "default/default 搬到 shop/prod") {
 		t.Fatalf("搬迁要写操作日志：%+v", logs)
+	}
+}
+
+// 凭据列表带“谁在用”：MCP 接入引用了的显示出来，没人用的 used_by 是空数组。
+func TestCredentialListShowsUsers(t *testing.T) {
+	env := newOnboardingEnv(t)
+	tok := env.rootToken
+	code, kbTok := callAs(t, env.router, tok, http.MethodPut, "/api/v1/credentials/kb-token", `{"value":"sok_x"}`)
+	if code != http.StatusOK {
+		t.Fatalf("存凭据：%d %v", code, kbTok)
+	}
+	if code, out := callAs(t, env.router, tok, http.MethodPut, "/api/v1/credentials/spare", `{"value":"y"}`); code != http.StatusOK {
+		t.Fatalf("存凭据：%d %v", code, out)
+	}
+	item := fmt.Sprintf(`{"id":"kb","name":"知识库","transport":"http","url":"http://127.0.0.1:18900/mcp","secret_headers":{"Authorization":"Bearer %s"},"allowed_tools":["search"]}`, kbTok["ref"])
+	if code, out := callAs(t, env.router, tok, http.MethodPost, "/api/v1/inventory/changes",
+		`{"op":"add","kind":"mcp_server","project_id":"default","environment":"default","item":`+item+`}`); code != http.StatusOK {
+		t.Fatalf("登记 MCP 接入：%d %v", code, out)
+	}
+	_, out := callAs(t, env.router, tok, http.MethodGet, "/api/v1/credentials", "")
+	got := map[string][]any{}
+	for _, c := range out["credentials"].([]any) {
+		row := c.(map[string]any)
+		got[row["name"].(string)] = row["used_by"].([]any)
+	}
+	if u := got["kb-token"]; len(u) != 1 || u[0].(map[string]any)["id"] != "kb" || u[0].(map[string]any)["kind"] != "mcp_server" {
+		t.Fatalf("kb-token 应显示被 MCP 接入 kb 在用：%v", got)
+	}
+	if u, ok := got["spare"]; !ok || len(u) != 0 {
+		t.Fatalf("spare 没人用，used_by 应是空数组：%v", got)
 	}
 }

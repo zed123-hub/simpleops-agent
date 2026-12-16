@@ -19,6 +19,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/zed123-hub/simpleops-agent/internal/kbstore"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
@@ -33,6 +34,20 @@ func Open(t testing.TB) *storage.Database {
 
 // OpenAt 返回只执行到第 version 个迁移脚本的空数据库（0 表示全部），测试新迁移脚本怎么转换旧数据时用。
 func OpenAt(t testing.TB, version int) *storage.Database {
+	t.Helper()
+	return openSet(t, storage.AgentSet, version)
+}
+
+// OpenKnowledge 返回一个建好知识库平台全部表的空数据库（知识库平台和 Agent 各用各的库）。
+func OpenKnowledge(t testing.TB) *storage.Database {
+	t.Helper()
+	return openSet(t, kbstore.Migrations, 0)
+}
+
+// GormKnowledge 是 OpenKnowledge 的简写。
+func GormKnowledge(t testing.TB) *gorm.DB { return OpenKnowledge(t).Gorm }
+
+func openSet(t testing.TB, set storage.Set, version int) *storage.Database {
 	t.Helper()
 	url := os.Getenv(EnvURL)
 	if url == "" {
@@ -57,7 +72,7 @@ func OpenAt(t testing.TB, version int) *storage.Database {
 	if err != nil {
 		t.Fatalf("连接测试 schema 失败: %v", err)
 	}
-	if _, err := storage.MigrateTo(ctx, db, version); err != nil {
+	if _, err := set.MigrateTo(ctx, db, version); err != nil {
 		t.Fatalf("执行迁移脚本失败: %v", err)
 	}
 	t.Cleanup(func() {

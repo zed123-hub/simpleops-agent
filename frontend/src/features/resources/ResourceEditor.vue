@@ -5,6 +5,7 @@
     - 凭据只能写引用（file: 或 env:），私钥、令牌请先在“凭据”里交给 Agent。
   MCP 服务默认用表单（McpServerForm）：选模板、选凭据、连接后勾选工具；“JSON（高级）”切回编辑框，两边可以来回切。
   服务器也默认用表单（HostForm）：生成钥匙、给出建只读账号的命令、测试连接（先核对主机指纹）。
+  项目和环境也默认用表单（ScopeForm）：名字、ID、时区、色点、说明，表单不管的字段原样保留。
   Prometheus 在 JSON 编辑框下面有“测试连接”（查一次 up，看有多少监控对象、几个 down）。
   没有统一的“新增资源”：资源管理每一栏有自己的“新增…”按钮，打开时种类已经定好，不再显示种类切换。
 -->
@@ -20,6 +21,7 @@ import { kinds, pretty } from './examples'
 import HostForm from './HostForm.vue'
 import McpServerForm from './McpServerForm.vue'
 import { promProblemText } from './probeText'
+import ScopeForm from './ScopeForm.vue'
 
 const props = defineProps<{
   mode: 'add' | 'update' | 'document'
@@ -29,6 +31,8 @@ const props = defineProps<{
   id?: string // update 时：要修改的资源 ID
   initial?: string // update / document 时：现有的 JSON
   middlewares?: { id: string; name: string }[] // MCP 表单里“对应的中间件”下拉框用
+  timezone?: string // 新增环境时默认的时区（当前环境的）
+  envIds?: string[] // 项目里已有的环境 ID（新增环境时查重）
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 
@@ -44,17 +48,20 @@ const info = computed(() => kinds[kind.value])
 // —— MCP 服务、服务器：表单 / JSON 两种编辑方式 ——
 const isMcp = computed(() => kind.value === 'mcp_server' && props.mode !== 'document')
 const isHost = computed(() => kind.value === 'host' && props.mode !== 'document')
-const hasForm = computed(() => isMcp.value || isHost.value)
+const isScope = computed(() => (kind.value === 'project' || kind.value === 'environment') && props.mode !== 'document')
+const hasForm = computed(() => isMcp.value || isHost.value || isScope.value)
 const view = ref<'form' | 'json'>('form')
 const useForm = computed(() => hasForm.value && view.value === 'form')
 const mcpForm = ref<InstanceType<typeof McpServerForm> | null>(null)
 const hostForm = ref<InstanceType<typeof HostForm> | null>(null)
+const scopeForm = ref<InstanceType<typeof ScopeForm> | null>(null)
 const formKey = ref(0)
 const formInitial = ref<(MCPServerItem & HostItem) | undefined>(props.mode === 'update' && props.initial ? JSON.parse(props.initial) : undefined)
 
 /** 表单里现在的登记 JSON */
 function formItem(): unknown {
   if (isMcp.value) return mcpForm.value?.build()
+  if (isScope.value) return scopeForm.value?.build()
   return hostForm.value?.build()
 }
 
@@ -148,6 +155,10 @@ async function save() {
     return
   }
   if (useForm.value && isHost.value && !hostForm.value?.tested && !window.confirm(t('还没有测试连接成功，仍然保存？'))) return
+  if (useForm.value && isScope.value && scopeForm.value?.problems.length) {
+    error.value = scopeForm.value.problems[0]
+    return
+  }
   saving.value = true
   try {
     if (props.mode === 'document') {
@@ -189,6 +200,16 @@ async function save() {
       :key="`host-${formKey}`"
       :mode="mode === 'update' ? 'update' : 'add'"
       :initial="formInitial"
+    />
+    <ScopeForm
+      v-if="useForm && isScope"
+      ref="scopeForm"
+      :key="`scope-${formKey}`"
+      :kind="kind === 'project' ? 'project' : 'environment'"
+      :mode="mode === 'update' ? 'update' : 'add'"
+      :initial="formInitial as Record<string, unknown> | undefined"
+      :default-timezone="timezone"
+      :taken-ids="envIds"
     />
     <McpServerForm
       v-if="useForm && isMcp"
