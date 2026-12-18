@@ -152,18 +152,26 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	}
 	// 有迹象要先查知识库 / 官方手册时，前几次调用必须调用指定的工具（forced.go）。
 	agentModel = newForcedToolModel(agentModel, in.ForceTools)
-	agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
-		Name:          "simpleops_assistant",
-		Description:   "只读的运维助手，能查资源登记、Prometheus、日志、主机只读命令和知识库",
-		Instruction:   instruction,
-		Model:         agentModel,
-		ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: in.Tools.Tools}},
-		GenModelInput: plainModelInput,
-		MaxIterations: maxIterations,
-		Handlers:      handlers,
-	})
+	// newAgent 创建本轮的 Agent。模型输出中断、接着问时（stream_resume.go）再创建一次，轮数上限扣掉已经用掉的。
+	newAgent := func(iterations int) (adk.Agent, error) {
+		agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
+			Name:          "simpleops_assistant",
+			Description:   "只读的运维助手，能查资源登记、Prometheus、日志、主机只读命令和知识库",
+			Instruction:   instruction,
+			Model:         agentModel,
+			ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: in.Tools.Tools}},
+			GenModelInput: plainModelInput,
+			MaxIterations: iterations,
+			Handlers:      handlers,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("创建 Agent 失败: %w", err)
+		}
+		return agent, nil
+	}
+	agent, err := newAgent(maxIterations)
 	if err != nil {
-		return nil, fmt.Errorf("创建 Agent 失败: %w", err)
+		return nil, err
 	}
 
 	// 模型被限流、自动重试时推送提醒（llm 包在重试前调用），页面显示“模型繁忙，几秒后重试”。
@@ -175,13 +183,52 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
-	runner := adk.NewRunner(runCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: r.streaming})
 	messages := append(append([]*schema.Message{}, in.History...), schema.UserMessage(in.Question))
-	events := runner.Run(runCtx, messages)
+	// 每次 Agent 运行用自己的 context：模型输出中断、接着问时取消上一次运行（Eino 里还在跑的部分随之结束）。
+	attemptCtx, cancelAttempt := context.WithCancel(runCtx)
+	defer func() { cancelAttempt() }()
+	runner := adk.NewRunner(attemptCtx, adk.RunnerConfig{Agent: agent, EnableStreaming: r.streaming})
+	events := runner.Run(attemptCtx, messages)
 
 	result := &TurnResult{Model: choice}
 	stepIndex := map[string]int{} // 工具调用 ID → result.Steps 里的下标
 	var records []toolRecord      // 本轮每次工具调用的原始结果
+	// transcript 是本轮已经完成的“带工具调用的模型输出”和对应的工具结果，接着问时接在 messages 后面（stream_resume.go）
+	var transcript []*schema.Message
+	iterations := 0 // 已经完成的“模型 → 一批工具调用”轮数
+	resumes := 0    // 模型输出中断后接着问了几次
+
+	// resume 在模型输出中断时调用：清掉断掉的半段，等一会儿，带着已经查到的结果重新开始一次 Agent 运行。
+	// 返回 false 表示不再重试（次数用完、被停止、轮数用完）。
+	resume := func(reason string, streamed bool) bool {
+		if resumes >= int(streamRetryLimit.Load()) || iterations >= maxIterations {
+			return false
+		}
+		resumes++
+		wait := streamRetryWaits[resumes-1]
+		cancelAttempt()
+		// 先复制一份：下面会把 events 换成新一次运行的，后台排空的必须是旧的那个。
+		old := events
+		drainEvents(func() bool { _, ok := old.Next(); return ok })
+		if streamed {
+			sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
+		}
+		log.Printf("模型输出中断（%s），%s 后带着已有的 %d 次查询结果接着问（第 %d 次）", reason, wait, len(records), resumes)
+		sink(event.Event{Type: event.TypeRetrying, Data: event.Retrying{
+			Attempt: resumes, WaitSeconds: int(wait / time.Second), Reason: "模型输出中断（" + reason + "）"}})
+		if !waitBeforeResume(runCtx, wait) {
+			return false
+		}
+		next, err := newAgent(maxIterations - iterations)
+		if err != nil {
+			return false
+		}
+		attemptCtx, cancelAttempt = context.WithCancel(runCtx)
+		runner := adk.NewRunner(attemptCtx, adk.RunnerConfig{Agent: next, EnableStreaming: r.streaming})
+		input := append(append([]*schema.Message{}, messages...), transcript...)
+		events = runner.Run(attemptCtx, input)
+		return true
+	}
 
 	// stopAtLimit 在达到上限时调用：让模型根据已有结果给出阶段性答复。
 	stopAtLimit := func(reason string) (*TurnResult, error) {
@@ -220,6 +267,15 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 			// 模型的输出：可能是“要调用工具”，也可能是最终答复。
 			msg, streamed, err := readAssistantMessage(output, sink)
 			if err != nil {
+				if reason := resumableReason(ctx, err); reason != "" {
+					if resume(reason, streamed) {
+						continue
+					}
+					// 接着问了几次还是断：有查询结果就整理阶段性答复，再不行保留已经写出的文字
+					return r.giveUpAfterBreak(ctx, chatModel, instruction, messages, records, reason, contentOf(msg), err,
+						sink, result, guard, in.Limits.MaxTokens)
+				}
+				result.Answer = brokenAnswer(contentOf(msg), err)
 				return result, err
 			}
 			result.Usage.Add(msg)
@@ -227,6 +283,8 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 				result.Answer = msg.Content
 				continue
 			}
+			transcript = append(transcript, msg)
+			iterations++
 			// 带工具调用的那段文字只是中间想法，不是最终答复，通知前端清空草稿。
 			if streamed {
 				sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
@@ -251,6 +309,7 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 			if err != nil {
 				return result, fmt.Errorf("读取工具结果失败: %w", err)
 			}
+			transcript = append(transcript, msg)
 			var out tools.Output
 			_ = json.Unmarshal([]byte(msg.Content), &out) // 解析失败时字段为空，不影响主流程
 
@@ -297,17 +356,26 @@ const (
 func (r *Runner) partialAnswer(ctx context.Context, chatModel model.BaseChatModel, instruction string,
 	messages []*schema.Message, records []toolRecord, reason string, sink event.Sink, usage *Usage,
 	guard *budgetGuard, maxTokens int) (string, error) {
+	notice := fmt.Sprintf(PartialPrefix+"%s，下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
+		"需要的话可以接着追问。\n\n", reason)
+	return r.answerFromRecords(ctx, chatModel, instruction, messages, records, notice, "本轮查询已经达到"+reason,
+		sink, usage, guard, maxTokens)
+}
+
+// answerFromRecords 是 partialAnswer 的实现，模型输出多次中断时也用它（giveUpAfterBreak）：
+// notice 是答复开头给人看的说明，situation 是告诉模型“为什么不能再查了”的那半句话。
+func (r *Runner) answerFromRecords(ctx context.Context, chatModel model.BaseChatModel, instruction string,
+	messages []*schema.Message, records []toolRecord, notice, situation string, sink event.Sink, usage *Usage,
+	guard *budgetGuard, maxTokens int) (string, error) {
 
 	// 之前推给前端的文字只是中间想法，先清空。
 	sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
-	notice := fmt.Sprintf(PartialPrefix+"%s，下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
-		"需要的话可以接着追问。\n\n", reason)
 	sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: notice}})
 
 	input := make([]*schema.Message, 0, len(messages)+2)
 	input = append(input, schema.SystemMessage(instruction))
 	input = append(input, messages...)
-	input = append(input, schema.UserMessage(partialPrompt(reason, records)))
+	input = append(input, schema.UserMessage(partialPrompt(situation, records)))
 
 	var opts []model.Option
 	if guard != nil {
@@ -348,6 +416,27 @@ func (r *Runner) partialAnswer(ctx context.Context, chatModel model.BaseChatMode
 	return notice + text, nil
 }
 
+// giveUpAfterBreak 在模型输出中断、接着问了几次还是断时调用，不让整轮白跑：
+// 本轮有查询结果就让模型只根据这些结果整理一份阶段性答复（不再给工具，输出短得多）；
+// 没有查询结果、或者整理也失败，就保存已经写出的文字（brokenAnswer）。两种情况都照常报错，页面上能看到断过。
+func (r *Runner) giveUpAfterBreak(ctx context.Context, chatModel model.BaseChatModel, instruction string,
+	messages []*schema.Message, records []toolRecord, reason, partial string, cause error, sink event.Sink,
+	result *TurnResult, guard *budgetGuard, maxTokens int) (*TurnResult, error) {
+	if len(records) > 0 {
+		notice := fmt.Sprintf("> 模型输出多次中断（%s），下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
+			"需要的话可以接着追问。\n\n", reason)
+		answer, err := r.answerFromRecords(ctx, chatModel, instruction, messages, records, notice,
+			"模型输出多次中断（"+reason+"）", sink, &result.Usage, guard, maxTokens)
+		if err == nil {
+			result.Answer, result.Partial = answer, true
+			return result, fmt.Errorf("模型输出多次中断，已根据查到的结果给出阶段性答复: %w", cause)
+		}
+		log.Printf("模型输出中断后整理阶段性答复也失败：%v", err)
+	}
+	result.Answer = brokenAnswer(partial, cause)
+	return result, cause
+}
+
 // listedAnswer 是剩下的 token 不够让模型整理答复时，程序直接写的答复：列出本轮每次查询的证据编号和摘要。
 // 不调用模型，所以不花 token；事实和编号都来自工具结果本身。
 func listedAnswer(records []toolRecord) string {
@@ -378,13 +467,14 @@ func listedAnswer(records []toolRecord) string {
 }
 
 // partialPrompt 把本轮的工具结果写成一段提示，要求模型只根据这些结果作答。
-func partialPrompt(reason string, records []toolRecord) string {
+// situation 是“为什么不能再查了”，例如“本轮查询已经达到步数上限（20 轮）”。
+func partialPrompt(situation string, records []toolRecord) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "本轮查询已经达到%s，不能再调用任何工具。"+
+	fmt.Fprintf(&b, "%s，不能再调用任何工具。"+
 		"下面是本轮已经执行过的查询和返回结果（过长的已截断）。请只根据这些结果回答我上面的问题：\n"+
 		"1. 先写已经查明的结论，事实后面照常用 [E编号] 注明来源，编号只能用结果里出现过的 evidence_ids；\n"+
 		"2. 再写还没查清的部分，以及建议人工补查的只读命令（放在代码块里）；\n"+
-		"3. 不要编造结果里没有的数据，也不要说你会继续查询。\n\n", reason)
+		"3. 不要编造结果里没有的数据，也不要说你会继续查询。\n\n", situation)
 	if len(records) == 0 {
 		b.WriteString("（本轮还没有拿到任何查询结果。）\n")
 	}
@@ -411,7 +501,7 @@ func truncateRunes(text string, n int) string {
 }
 
 // readAssistantMessage 读取模型的一次输出。流式输出时边读边把文字推给前端。
-// 第二个返回值表示是否已经向前端推送过文字。
+// 第二个返回值表示是否已经向前端推送过文字。出错时第一个返回值是已经收到的部分（可能为 nil）。
 func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.Message, bool, error) {
 	if !output.IsStreaming {
 		msg := output.Message
@@ -430,15 +520,26 @@ func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.
 
 	var chunks []*schema.Message
 	streamed := false
+	thinking := false
 	for {
 		chunk, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, streamed, fmt.Errorf("读取模型输出失败: %w", err)
+			// 断了也把已经收到的部分交回去：调用方据此保留已经写出的文字（stream_resume.go）
+			var partial *schema.Message
+			if len(chunks) > 0 {
+				partial, _ = schema.ConcatMessages(chunks)
+			}
+			return partial, streamed, fmt.Errorf("读取模型输出失败: %w", err)
 		}
 		chunks = append(chunks, chunk)
+		// 思考型模型先输出思考过程（不显示），告诉页面“模型在思考”，页面显示已经想了多少秒
+		if !thinking && chunk.ReasoningContent != "" {
+			thinking = true
+			sink(event.Event{Type: event.TypeThinking, Data: struct{}{}})
+		}
 		if chunk.Content != "" {
 			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: chunk.Content}})
 			streamed = true

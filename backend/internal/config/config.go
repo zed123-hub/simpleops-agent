@@ -124,8 +124,14 @@ type ModelConfig struct {
 	APIKeyRef string `yaml:"api_key_ref"`
 	// Streaming 为 true 时逐字输出答复。
 	Streaming bool `yaml:"streaming"`
-	// TimeoutSeconds 是单次调用模型的超时时间（秒）。
+	// TimeoutSeconds 是等模型开始回应的上限（秒）：从发出请求到收到第一段输出（思考过程也算）。
+	// 不逐字输出（streaming: false）时，整个答复要写完才会返回，它就是整次调用的上限。
+	// 逐字输出时，开始回应以后不再限制总时长，改由 StreamIdleTimeoutSeconds 判断是不是卡住了。
 	TimeoutSeconds int `yaml:"timeout_seconds"`
+	// StreamIdleTimeoutSeconds 是逐字输出开始以后，连续多久没有任何新输出（思考过程也算）才算断了（秒）。
+	// 只要模型还在输出就一直等：查了很多资料、要写很长的答复也不会因为总时长被掐断。
+	// 断了先自动重试（重试次数在“设定 › 并发与重试”里），见 internal/llm/stream_timeout.go。
+	StreamIdleTimeoutSeconds int `yaml:"stream_idle_timeout_seconds"`
 	// ExtraFields 会原样加进每次请求的 JSON 里，用来设置某家模型特有的参数。
 	// 例如 DeepSeek 默认开启“思考模式”，带工具调用时要求回传思考内容，
 	// 我们的多轮历史不保存思考内容，所以用 {"thinking": {"type": "disabled"}} 关掉它。
@@ -233,9 +239,10 @@ func defaults() *Config {
 		Database:  DatabaseConfig{Mode: DatabaseExternal, MaxOpenConns: 10, MaxIdleConns: 2},
 		Inventory: InventoryConfig{Path: "configs/inventory.json"},
 		Model: ModelConfig{
-			Provider:       "demo",
-			Streaming:      true,
-			TimeoutSeconds: 120,
+			Provider:                 "demo",
+			Streaming:                true,
+			TimeoutSeconds:           120,
+			StreamIdleTimeoutSeconds: defaultStreamIdleSeconds,
 		},
 		Agent: AgentConfig{MaxConcurrentTurns: 3,
 			Memory: MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000}},
@@ -300,8 +307,20 @@ func (c *Config) validate() error {
 	if c.ProductDocs.TimeoutSeconds <= 0 {
 		c.ProductDocs.TimeoutSeconds = 5
 	}
+	// 以前装的 config.yaml 没有 stream_idle_timeout_seconds：用默认值。写成 0 或负数也按默认值算（不能“不限”：
+	// 连接真的断了没有任何报错时，靠它发现并重试）。
+	if c.Model.StreamIdleTimeoutSeconds <= 0 {
+		c.Model.StreamIdleTimeoutSeconds = defaultStreamIdleSeconds
+	}
+	if c.Model.TimeoutSeconds <= 0 {
+		c.Model.TimeoutSeconds = 120
+	}
 	return nil
 }
+
+// defaultStreamIdleSeconds 是逐字输出时“连续多久没有新输出算断了”的默认值。
+// 思考型模型思考时也在一直输出思考过程，本地模型用 CPU 跑也是一个字一个字地出，正常情况下不会停这么久。
+const defaultStreamIdleSeconds = 300
 
 // normalize 检查数据库设置，并补上默认值。
 func (d *DatabaseConfig) normalize() error {
@@ -322,9 +341,14 @@ func (d *DatabaseConfig) normalize() error {
 	return nil
 }
 
-// ModelTimeout 返回模型调用超时时间。
+// ModelTimeout 返回等模型开始回应的上限（不逐字输出时是整次调用的上限），见 ModelConfig.TimeoutSeconds。
 func (c *Config) ModelTimeout() time.Duration {
 	return time.Duration(c.Model.TimeoutSeconds) * time.Second
+}
+
+// ModelStreamIdleTimeout 返回逐字输出时“连续多久没有新输出算断了”，见 ModelConfig.StreamIdleTimeoutSeconds。
+func (c *Config) ModelStreamIdleTimeout() time.Duration {
+	return time.Duration(c.Model.StreamIdleTimeoutSeconds) * time.Second
 }
 
 // RefireCooldown 返回告警恢复后又发生时重新调查的最短间隔，0 表示不自动重新调查。

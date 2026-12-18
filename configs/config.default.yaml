@@ -34,7 +34,10 @@ model:
     thinking:
       type: "disabled"
   streaming: true
+  # 等模型开始回应最多多少秒：从发出请求到第一段输出（思考过程也算输出）。本地模型至少等 15 分钟（要加载模型）。
   timeout_seconds: 120
+  # 开始输出以后不限总时长：连续多少秒没有任何新输出才算断了，断了自动接着问（次数见“设定 › 并发与重试”）。
+  stream_idle_timeout_seconds: 300
 
 agent:
   max_concurrent_turns: 2      # 小机器：同时最多 2 个回答，多出来的排队

@@ -2,11 +2,11 @@
   一条消息。
     用户：右侧的灰色圆角块；故障调查会话全队共用，块上方标出是谁问的（show-asker）；块下方是提问时间和“复制”。
     助手：不加气泡，依次是 工作步骤 → 正文 → 来源 → 左下角的“复制”按钮、答完的时间、这一轮用的模型和 token。
-          回答进行中时显示“排队中”“正在思考”，以及模型繁忙重试、正在停止、重新连接等状态提示。
+          回答进行中时显示“排队中”“正在思考”“等待模型回应 N 秒”“模型正在思考 N 秒”，以及模型繁忙重试、正在停止、重新连接等状态提示。
   正文里的链接点击后在右侧内置浏览器打开，右键可以选择用系统浏览器打开或复制；代码块右上角有“复制”。
 -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { ChatAttachment, Message } from '../../api/types'
 import { openLink, openPage } from '../../shared/browser'
 import { copyText } from '../../shared/clipboard'
@@ -27,6 +27,34 @@ const props = defineProps<{ message: Message; running: boolean; timezone: string
 const emit = defineEmits<{ recheck: [messageId: number] }>()
 
 const html = computed(() => renderMarkdown(props.message.content, props.message.id))
+
+// —— 等模型时的计时（“等待模型回应 N 秒”“模型正在思考 N 秒”）——
+// 思考型模型（例如 GLM-5.3、本地 Qwen3）会先想很久再写，页面一直只写“正在思考……”看起来像卡住了。
+// 回答进行中、还没出正文时每秒走一次；工具在跑时 wait_since 为空，显示原来的“正在思考……”。
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | undefined
+watch(
+  () => props.running && !props.message.content && props.message.wait_since != null,
+  (ticking) => {
+    if (ticking && !clock) {
+      now.value = Date.now()
+      clock = setInterval(() => (now.value = Date.now()), 1000)
+    } else if (!ticking && clock) {
+      clearInterval(clock)
+      clock = undefined
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clock && clearInterval(clock))
+const waitLabel = computed(() => {
+  const since = props.message.wait_since
+  if (since == null) return t('正在思考……')
+  const seconds = Math.max(0, Math.floor((now.value - since) / 1000))
+  if (props.message.thinking) return t('模型正在思考…… {seconds} 秒', { seconds })
+  // 头几秒照旧写“正在思考”，免得每次调用模型都闪一下秒数
+  return seconds < 5 ? t('正在思考……') : t('等待模型回应…… {seconds} 秒', { seconds })
+})
 const tokenTitle = computed(() =>
   props.message.input_tokens || props.message.output_tokens
     ? t('这一轮用 {model_name}，输入 {input}、输出 {output} tokens', { model_name: props.message.model_name, input: (props.message.input_tokens ?? 0).toLocaleString(), output: (props.message.output_tokens ?? 0).toLocaleString() })
@@ -153,7 +181,9 @@ async function copyAndMark(text: string) {
       <div v-else-if="running && message.queue_position" class="thinking" :title="t('同时进行的回答数量有上限（agent.max_concurrent_turns），轮到时自动开始')">
         <span class="dot waiting"></span> {{ t('排队中，前面还有 {queue_position} 个回答……', { queue_position: message.queue_position }) }}
       </div>
-      <div v-else-if="running" class="thinking"><span class="dot"></span> {{ t('正在思考……') }}</div>
+      <div v-else-if="running" class="thinking" :title="message.wait_since != null ? t('只要模型还在输出（思考也算）就一直等；连续很久没有任何输出才算断开并自动重试。不想等可以点“停止”。') : undefined">
+        <span class="dot"></span> {{ waitLabel }}
+      </div>
       <div v-if="running && message.status_note" class="status-note muted small">{{ message.status_note }}</div>
       <div v-if="message.error" class="error-text">{{ t('本轮出错：{error}', { error: message.error }) }}</div>
       <SourceList v-if="message.sources" ref="sourceList" :report="message.sources" :answer="message.content" :message-id="message.id" :timezone="timezone" />

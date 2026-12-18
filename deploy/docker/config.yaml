@@ -28,7 +28,8 @@ model:
     thinking:
       type: "disabled"
   streaming: true
-  timeout_seconds: 120
+  timeout_seconds: 120              # 等模型开始回应的上限（思考过程也算输出）
+  stream_idle_timeout_seconds: 300  # 开始输出以后，连续多久没有新输出才算断了（不限总时长）
 
 incidents:
   # 通知里“打开故障页面”的链接前缀，例如 http://ops.example.com:18800。

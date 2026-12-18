@@ -2,6 +2,7 @@ package llm
 
 import (
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestResponsesInputForToolLoop(t *testing.T) {
 		assistant,
 		schema.ToolMessage("vm-01", "call_1"),
 	}
-	m := newResponsesModel("http://x/v1", "k", "gpt-6.2-sol", 0, map[string]any{"reasoning_effort": "low"})
+	m := newResponsesModel("http://x/v1", "k", "gpt-6.2-sol", http.DefaultClient, map[string]any{"reasoning_effort": "low"})
 	payload, err := m.buildRequest(msgs, model.GetCommonOptions(&model.Options{}, someTools), true)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +123,7 @@ func TestResponsesStreamErrorEvent(t *testing.T) {
 
 // tool_choice 指定一个工具（第一步强制查知识库）写成 Responses 的 {"type":"function","name":…}；没指定时不写。
 func TestResponsesToolChoice(t *testing.T) {
-	m := newResponsesModel("https://api.example.com/v1", "k", "gpt", 0, nil)
+	m := newResponsesModel("https://api.example.com/v1", "k", "gpt", http.DefaultClient, nil)
 	tools := model.WithTools([]*schema.ToolInfo{{Name: "search_knowledge"}, {Name: "list_resources"}})
 	payload, err := m.buildRequest(nil, model.GetCommonOptions(&model.Options{}, tools,
 		model.WithToolChoice(schema.ToolChoiceForced, "search_knowledge")), false)

@@ -6,7 +6,8 @@
 // 一次提问时，页面上的变化依次是：
 //   1. 立刻显示用户的问题，并放一条“草稿”助手消息；
 //   2. 收到 queued：名额满了在排队，草稿显示“排队中，前面还有 N 个”；
-//   3. 收到 started：开始回答；收到 retrying：模型繁忙（例如 429 限流），显示“几秒后重试”；
+//   3. 收到 started：开始回答；收到 retrying：模型繁忙（例如 429 限流）或输出中断，显示“几秒后重试”；
+//      等模型时显示“等待模型回应 N 秒”，收到 thinking（思考型模型开始思考）后改成“模型正在思考 N 秒”；
 //   4. 收到 tool_start / tool_end：在草稿里更新“工作步骤”；
 //   5. 收到 answer_delta：把文字追加到草稿正文（逐字出现）；收到 draft_reset：刚才的文字只是中间想法，清空正文；
 //   6. 收到 done：用最终答复和来源替换草稿（被停止的答复带“已手动停止”的说明）。
@@ -265,6 +266,14 @@ function resetDraft(draft: Message) {
   draft.error = undefined
   draft.status_note = undefined
   draft.queue_position = undefined
+  draft.wait_since = undefined
+  draft.thinking = undefined
+}
+
+/** 开始等模型（重新计时）：开始回答、工具都跑完、清空中间想法、自动重试之后，下一步都是等模型 */
+function startWaiting(draft: Message) {
+  draft.wait_since = Date.now()
+  draft.thinking = undefined
 }
 
 /** 根据一条事件更新草稿消息 */
@@ -277,25 +286,37 @@ function applyEvent(draft: Message, event: StreamEvent) {
     case 'started':
       draft.queue_position = undefined
       draft.model_name = event.data.model
+      startWaiting(draft)
       break
     case 'retrying':
       draft.status_note = t('{reason}，{wait_seconds} 秒后自动重试（第 {attempt} 次）', { reason: event.data.reason, wait_seconds: event.data.wait_seconds, attempt: event.data.attempt })
+      startWaiting(draft)
+      break
+    case 'thinking':
+      // 思考内容不显示，只提示“模型正在思考”；接着等第一个字时的计时，不从 0 重来
+      draft.thinking = true
+      draft.wait_since ??= Date.now()
       break
     case 'tool_start':
       draft.status_note = undefined
+      draft.wait_since = undefined
+      draft.thinking = undefined
       steps.push({ ...(event.data as Step), status: 'running' })
       break
     case 'tool_end': {
       const step = steps.find((s) => s.call_id === event.data.call_id)
       if (step) Object.assign(step, event.data)
+      if (!steps.some((s) => s.status === 'running')) startWaiting(draft)
       break
     }
     case 'answer_delta':
       draft.status_note = undefined
+      draft.thinking = undefined
       draft.content += event.data.text
       break
     case 'draft_reset':
       draft.content = ''
+      startWaiting(draft)
       break
     case 'error':
       draft.error = event.data.message
@@ -313,6 +334,8 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.output_tokens = event.data.output_tokens
       draft.queue_position = undefined
       draft.status_note = undefined
+      draft.wait_since = undefined
+      draft.thinking = undefined
       if (draft.stopped) {
         for (const step of steps) {
           if (step.status === 'running') {

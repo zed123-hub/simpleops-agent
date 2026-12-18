@@ -77,7 +77,8 @@ type Service struct {
 	db      *gorm.DB
 	cfg     *config.Config
 	sealer  *secretbox.Sealer
-	timeout time.Duration
+	timeout time.Duration // 等模型开始回应的上限（config model.timeout_seconds），见 stream_timeout.go
+	idle    time.Duration // 输出开始以后两段输出之间的上限（config model.stream_idle_timeout_seconds）
 
 	mu       sync.RWMutex
 	profiles []*active // 按 ID 从小到大
@@ -88,7 +89,7 @@ type Service struct {
 // NewService 读取模型配置并创建客户端。第一次启动（表为空）时导入配置文件里的模型。
 // 个别模型读不出来（例如密钥文件丢了）不阻止启动：页面上标出原因，等人重新填 key。
 func NewService(ctx context.Context, db *gorm.DB, cfg *config.Config) (*Service, error) {
-	s := &Service{db: db, cfg: cfg, timeout: cfg.ModelTimeout()}
+	s := &Service{db: db, cfg: cfg, timeout: cfg.ModelTimeout(), idle: cfg.ModelStreamIdleTimeout()}
 	seal, err := secretbox.New(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("准备 API Key 加密密钥失败: %w", err)
@@ -593,15 +594,17 @@ func (s *Service) build(ctx context.Context, a *active) (model.ToolCallingChatMo
 	if key == "" {
 		key = "not-needed" // 本机 Ollama 等服务不校验 key，但客户端要求非空
 	}
-	timeout := s.timeout
+	// 不限总时长：等第一段输出、两段输出之间各有上限（stream_timeout.go）。
+	firstOutput := s.timeout
 	if a.provider.Local {
-		timeout = max(timeout, localCallTimeout) // 本地模型第一次调用要加载进内存，用 CPU 跑时输出也慢
+		firstOutput = max(firstOutput, localCallTimeout) // 本地模型第一次调用要加载进内存，读长上下文也慢
 	}
+	httpClient := newModelHTTPClient(firstOutput, s.idle)
 	if a.api == APIResponses {
-		return newResponsesModel(a.baseURL, key, a.modelID, timeout, a.extraFields), nil
+		return newResponsesModel(a.baseURL, key, a.modelID, httpClient, a.extraFields), nil
 	}
 	chatModel, err := openai.NewChatModel(ctx, &openai.ChatModelConfig{
-		BaseURL: a.baseURL, APIKey: key, Model: a.modelID, Timeout: timeout, ExtraFields: a.extraFields,
+		BaseURL: a.baseURL, APIKey: key, Model: a.modelID, HTTPClient: httpClient, ExtraFields: a.extraFields,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("创建模型客户端失败: %w", err)

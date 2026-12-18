@@ -27,7 +27,7 @@ func (s *Service) Complete(ctx context.Context, scope inventory.Scope, system, u
 	if choice.Model == nil {
 		return "", errors.New("没有可用的模型，先在 设定 › 模型 里添加")
 	}
-	out, err := choice.Model.Generate(ctx, []*schema.Message{schema.SystemMessage(system), schema.UserMessage(user)})
+	out, err := s.runner.Generate(ctx, choice.Model, []*schema.Message{schema.SystemMessage(system), schema.UserMessage(user)})
 	if err != nil {
 		return "", fmt.Errorf("调用模型失败: %w", err)
 	}

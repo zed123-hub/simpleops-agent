@@ -7,8 +7,8 @@
 //
 //	[queued*] → started → (tool_start → tool_end)* → answer_delta* → done
 //
-// 全局同时回答的数量满了时先发 queued（排队位置变了就再发一次）；模型被限流、自动重试时发 retrying；
-// 中途出错会发 error。
+// 全局同时回答的数量满了时先发 queued（排队位置变了就再发一次）；模型被限流、输出中断、自动重试时发 retrying；
+// 思考型模型开始思考时发 thinking（每次调用模型最多一次）；中途出错会发 error。
 package event
 
 import "github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -25,7 +25,8 @@ const (
 	TypeDraftReset  Type = "draft_reset"  // 刚才输出的文字只是中间想法，前端应清空草稿
 	TypeDone        Type = "done"         // 本轮结束，带最终答复和来源
 	TypeError       Type = "error"        // 出错
-	TypeRetrying    Type = "retrying"     // 模型繁忙（例如 HTTP 429 限流），等一会儿自动重试
+	TypeRetrying    Type = "retrying"     // 模型繁忙（例如 HTTP 429 限流）或输出中断，等一会儿自动重试
+	TypeThinking    Type = "thinking"     // 模型开始输出思考过程（不显示内容），页面显示“模型正在思考 N 秒”
 )
 
 // Event 是一条事件。Data 的具体类型由 Type 决定，见下面各个结构。

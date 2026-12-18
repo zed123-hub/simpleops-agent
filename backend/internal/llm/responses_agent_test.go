@@ -80,7 +80,7 @@ func TestResponsesModelInAgentToolLoop(t *testing.T) {
 			ctx := context.Background()
 			agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 				Name: "t", Description: "t", Instruction: "你是运维助手",
-				Model:       newResponsesModel(server.URL+"/v1", "k", "gpt-6.2-sol", 0, nil),
+				Model:       newResponsesModel(server.URL+"/v1", "k", "gpt-6.2-sol", http.DefaultClient, nil),
 				ToolsConfig: adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: []tool.BaseTool{lookupTool{}}}},
 			})
 			if err != nil {

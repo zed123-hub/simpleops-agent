@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -11,7 +12,8 @@ import (
 
 // 模型服务暂时忙不过来时自动等一会儿再试，不让一次限流就把整个回答搞失败。
 //
-// 什么算“暂时”：HTTP 429（限流、额度用得太快），以及 502 / 503 / 504 / 529（服务过载、网关超时）。
+// 什么算“暂时”：HTTP 429（限流、额度用得太快），502 / 503 / 504 / 529（服务过载、网关超时），
+// 以及等模型开始回应超时（ErrModelIdle，见 stream_timeout.go）。
 // 其它错误（地址、key、参数不对）重试也没用，交给兼容适配（compat.go）或直接报给用户。
 // 只有“建立请求时就报错”的才重试；流式输出到一半出错不重试（已经推给页面的文字没法收回）。
 //
@@ -28,15 +30,21 @@ var maxRetries atomic.Int32
 func init() { maxRetries.Store(int32(len(retryWaits))) }
 
 // SetMaxRetries 设置模型暂时出错时最多重试几次，超出范围的按边界算。立即生效。
+// 模型输出到一半断了、Agent 接着问的次数用同一个设置（agent.SetStreamRetries）。
 func SetMaxRetries(n int) {
 	n = max(0, min(n, len(retryWaits)))
 	maxRetries.Store(int32(n))
+	agent.SetStreamRetries(n)
 }
 
 // transientReason 判断一个错误是不是“暂时的”，是就返回给人看的原因，不是返回空。
 func transientReason(err error) string {
 	if err == nil {
 		return ""
+	}
+	// 等模型开始回应超时（stream_timeout.go）：多半是服务那边排队或卡住，重新发一次通常就好了
+	if errors.Is(err, ErrModelIdle) {
+		return "模型长时间没有回应"
 	}
 	lower := strings.ToLower(err.Error())
 	switch {

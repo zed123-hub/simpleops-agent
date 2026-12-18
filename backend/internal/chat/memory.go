@@ -195,7 +195,7 @@ func (s *Service) foldMemory(ctx context.Context, conversationID uint) error {
 		schema.SystemMessage("你是运维对话的记录员，负责把一段较早的对话压缩成摘要，供之后继续这个对话时参考。只输出摘要本身。"),
 		schema.UserMessage(foldPrompt(conv.MemorySummary, fold, s.memory.SummaryChars, loc)),
 	}
-	out, err := choice.Model.Generate(ctx, input)
+	out, err := s.runner.Generate(ctx, choice.Model, input)
 	if err != nil {
 		return fmt.Errorf("调用模型生成摘要失败: %w", err)
 	}

@@ -37,8 +37,9 @@ const (
 	recommendedContextWindow = 32768
 )
 
-// localCallTimeout 是本地模型单次调用的最短超时：第一次调用要把模型加载进内存，用 CPU 跑时输出也慢。
-const localCallTimeout = 5 * time.Minute
+// localCallTimeout 是本地模型“等第一段输出”的最短上限：第一次调用要把模型加载进内存，
+// 用 CPU 读完几万字的日志、查询结果（预处理）也要好几分钟。开始输出以后按 stream_idle_timeout_seconds 判断，不限总时长。
+const localCallTimeout = 15 * time.Minute
 
 // localPingTimeout 是本地模型“测试连接”的超时（同样要算上加载模型的时间）。
 const localPingTimeout = 2 * time.Minute

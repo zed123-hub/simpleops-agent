@@ -23,7 +23,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
@@ -46,9 +45,10 @@ type responsesModel struct {
 	tools []*schema.ToolInfo // 用 WithTools 方法绑定的工具（Agent 一般用调用参数传）
 }
 
-func newResponsesModel(baseURL, apiKey, modelID string, timeout time.Duration, extra map[string]any) *responsesModel {
+// client 由 Service.build 传入（newModelHTTPClient：按“多久没有输出”判断超时，不限总时长）。
+func newResponsesModel(baseURL, apiKey, modelID string, client *http.Client, extra map[string]any) *responsesModel {
 	return &responsesModel{
-		client: &http.Client{Timeout: timeout}, baseURL: baseURL, apiKey: apiKey, model: modelID, extra: extra,
+		client: client, baseURL: baseURL, apiKey: apiKey, model: modelID, extra: extra,
 	}
 }
 
