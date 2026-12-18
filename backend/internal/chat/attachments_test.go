@@ -139,6 +139,8 @@ func TestChatAttachments(t *testing.T) {
 	if strings.Contains(m.user, "Sup3rSecret99") {
 		t.Fatal("发给模型的附件内容应该已经打码")
 	}
+	goldenAttachments(t, "attachments-turn1-question", m.user)
+	goldenAttachments(t, "attachments-turn1-listing", promptSection(m.system, "\n## 本会话的附件\n"))
 	if !strings.Contains(m.system, "## 本会话的附件") || !strings.Contains(m.system, keyScript+"：deploy.sh（bash 代码，5 行") ||
 		!strings.Contains(m.system, "规则") || !containsString(m.tools, tools.NameReadAttachment) {
 		t.Fatalf("系统提示词应该列出附件、提供 read_attachment：tools=%v\n%s", m.tools, m.system)
@@ -325,6 +327,8 @@ func TestChatImageAttachment(t *testing.T) {
 	if strings.Contains(m.user, "Sup3rSecret99") {
 		t.Fatal("发给模型的识别结果应该已经打码")
 	}
+	goldenAttachments(t, "attachments-image-question", m.user)
+	goldenAttachments(t, "attachments-image-hint", describer.reqs[0].Hint)
 	if !strings.Contains(m.system, key+"：报错截图.png（图片的识别结果") {
 		t.Fatalf("系统提示词的附件清单应该写明是图片的识别结果：\n%s", m.system)
 	}
@@ -367,6 +371,7 @@ func TestChatImageAttachment(t *testing.T) {
 	if !strings.Contains(m.user, "图片识别失败：模型服务 503") || !strings.Contains(m.user, "不要猜图里有什么") {
 		t.Fatalf("识别失败要如实告诉模型：\n%s", m.user)
 	}
+	goldenAttachments(t, "attachments-image-failed", m.user)
 	last := lastAssistant(t, env, conv.ID)
 	if last.Error != "" || len(last.Steps) == 0 || last.Steps[0].Status != "error" {
 		t.Fatalf("识别失败不让整轮失败，步骤里标出错：%+v", last)

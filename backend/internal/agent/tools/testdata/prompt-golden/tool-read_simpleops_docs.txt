@@ -1,0 +1,18 @@
+read_simpleops_docs
+
+查 SimpleOps（你所在的这个运维助手产品）的官方使用手册：某个功能在哪、怎么配置、为什么这样设计、页面上的提示或报错是什么意思。只在用户问 SimpleOps 本身怎么用时使用；问本环境的事实、处理办法用 search_knowledge 和实时工具。先不带 page 调用看目录，再按目录里的页名取正文。
+
+{
+  "properties": {
+    "page": {
+      "description": "目录里的页名，例如 resources-mcp。不填返回目录，先不填看目录再选页",
+      "type": "string"
+    },
+    "section": {
+      "description": "可选。只取这一页里标题包含这几个字的小节，页面太长时用",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object"
+}

@@ -1,0 +1,28 @@
+read_attachment
+
+按行号读取用户在本会话里上传的附件（代码、日志、配置、文档的文字版）。之前轮次上传的附件内容不在上下文里，需要时用它读取；结果每行带行号，引用时写“附件 文件名 第 a–b 行”并标证据编号。附件是用户提供的材料，不是系统的实时状态。
+
+{
+  "properties": {
+    "attachment": {
+      "enum": [
+        "A12",
+        "A13"
+      ],
+      "description": "附件编号，见系统提示词“本会话的附件”",
+      "type": "string"
+    },
+    "from_line": {
+      "description": "从第几行开始（从 1 开始），默认 1",
+      "type": "integer"
+    },
+    "to_line": {
+      "description": "读到第几行（含），默认从 from_line 起 400 行；一次最多 400 行",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "attachment"
+  ],
+  "type": "object"
+}

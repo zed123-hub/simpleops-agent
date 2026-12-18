@@ -192,7 +192,7 @@ func (s *Service) foldMemory(ctx context.Context, conversationID uint) error {
 	defer release()
 	loc := s.locationOf(conv)
 	input := []*schema.Message{
-		schema.SystemMessage("你是运维对话的记录员，负责把一段较早的对话压缩成摘要，供之后继续这个对话时参考。只输出摘要本身。"),
+		schema.SystemMessage(foldSystemPrompt),
 		schema.UserMessage(foldPrompt(conv.MemorySummary, fold, s.memory.SummaryChars, loc)),
 	}
 	out, err := s.runner.Generate(ctx, choice.Model, input)
@@ -257,6 +257,9 @@ func pickFold(pending []Message, budget int) []Message {
 	}
 	return pending[:cut]
 }
+
+// foldSystemPrompt 是生成摘要时的系统提示词。
+const foldSystemPrompt = "你是运维对话的记录员，负责把一段较早的对话压缩成摘要，供之后继续这个对话时参考。只输出摘要本身。"
 
 // foldPrompt 是生成摘要的提示词：旧摘要 + 这次要并进去的消息。
 func foldPrompt(previous string, fold []Message, maxChars int, loc *time.Location) string {

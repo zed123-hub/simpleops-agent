@@ -1,0 +1,56 @@
+query_logs
+
+查询当前环境登记的日志系统（只读）。按标签、关键字、级别和时间段筛选，返回按相似行归并后的模式（次数、级别、首末时间、最新一行）、各级别行数和最近的若干行原文（最多取最新的 500 行）；mode=count 时按时间统计行数。不填 start 默认查最近 1 小时。查不到时会附上这段时间有哪些标签和值，照着改条件再查。
+
+{
+  "properties": {
+    "labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "按标签筛选日志，例如 {\"host\":\"web-01\"} 或 {\"app\":\"api\"}，值要完全一致。主机的日志标签见资源清单（log_labels）。不写 query 时至少要给一个",
+      "type": "object"
+    },
+    "contains": {
+      "items": {
+        "type": "string"
+      },
+      "description": "日志行里必须都出现的关键字，不区分大小写，例如 [\"timeout\"]",
+      "type": "array"
+    },
+    "level": {
+      "description": "只看错误填 error，看警告和错误填 warn，不限就不填",
+      "type": "string"
+    },
+    "mode": {
+      "description": "lines（默认）：看日志内容；count：按时间统计行数，看什么时候开始变多",
+      "type": "string"
+    },
+    "query": {
+      "description": "可选：直接写日志系统自己的查询语句（Loki 用 LogQL），用来写上面几项表达不了的条件，例如 JSON 字段过滤。填了就忽略 labels、contains、level、mode",
+      "type": "string"
+    },
+    "start": {
+      "description": "开始时间。支持 RFC3339（如 2026-12-07T15:00:00+09:00）或相对时间（如 now-1h）。留空表示结束时间往前 1 小时，最长查 7 天",
+      "type": "string"
+    },
+    "end": {
+      "description": "结束时间，写法同 start，留空表示现在",
+      "type": "string"
+    },
+    "source_id": {
+      "description": "要查的日志来源的 ID。环境里只有一个日志来源时可以不填",
+      "type": "string"
+    },
+    "title": {
+      "description": "用一句话说明这次查的是什么（和答复用同一种语言），例如：web-01 最近一小时的错误日志。会显示在来源列表里",
+      "type": "string"
+    },
+    "environment": {
+      "description": "可选。查同一项目别的环境的日志时填那个环境的 ID，不填就是当前环境",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "type": "object"
+}

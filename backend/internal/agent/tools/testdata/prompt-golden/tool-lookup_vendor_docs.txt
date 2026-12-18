@@ -1,0 +1,38 @@
+lookup_vendor_docs
+
+按版本查软件的官方发布资料：两个版本之间的发布说明和变更、某个版本的已知漏洞、最新版本是多少。用于中间件升级前的评估、版本差异、已知问题和漏洞（内部资料可能过时）。先用实时工具查清环境里的实际版本再调用；只从官方来源按固定地址读（GitHub Releases、变更记录、发布说明页、OSV.dev 漏洞库），发出去的只有软件名和版本号。可以查的软件：web。
+
+{
+  "properties": {
+    "product": {
+      "description": "软件，写来源目录里的编号（见工具说明里的列表），例如 nginx、redis、postgresql",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "releases",
+        "security",
+        "versions"
+      ],
+      "description": "releases：from_version 之后到 to_version 之间每个版本的发布说明（默认）；security：影响 from_version 的已知漏洞；versions：最近的正式版本列表",
+      "type": "string"
+    },
+    "from_version": {
+      "description": "环境里实际在跑的版本（先用命令或指标查清楚，例如 nginx -v 显示 1.24.0 就写 1.24.0）。只写版本号",
+      "type": "string"
+    },
+    "to_version": {
+      "description": "要升级到的目标版本，不填是最新正式版。只写版本号",
+      "type": "string"
+    },
+    "keyword": {
+      "description": "可选。只看发布说明里提到这些词的段落（空格分开几个词），例如 TLS 或 breaking deprecated。只在本地筛选，不会发出去",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "product"
+  ],
+  "type": "object"
+}
