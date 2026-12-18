@@ -7,20 +7,22 @@
   服务器也默认用表单（HostForm）：生成钥匙、给出建只读账号的命令、测试连接（先核对主机指纹）。
   项目和环境也默认用表单（ScopeForm）：名字、ID、时区、色点、说明，表单不管的字段原样保留。
   Prometheus 在 JSON 编辑框下面有“测试连接”（查一次 up，看有多少监控对象、几个 down）。
+  Prometheus 和日志来源（loki）下面还有“证据链接”：点常见写法把 link_template 填进编辑框，
+  “试打开”用编辑框里的登记生成一条示例链接，让管理员用只读账号点开确认（设计见 docs/design/03“证据链接”）。
   没有统一的“新增资源”：资源管理每一栏有自己的“新增…”按钮，打开时种类已经定好，不再显示种类切换。
 -->
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { changeInventory, probeMiddleware, replaceInventory } from '../../api/endpoints'
+import { changeInventory, previewMiddlewareLink, probeMiddleware, replaceInventory } from '../../api/endpoints'
 import { ApiError } from '../../api/http'
-import type { HostItem, MCPServerItem, MiddlewareProbeResponse, ResourceKind } from '../../api/types'
+import type { HostItem, MCPServerItem, MiddlewareLinkPreview, MiddlewareProbeResponse, ResourceKind } from '../../api/types'
 import { t } from '../../shared/i18n'
 import Icon from '../../shared/ui/Icon.vue'
 import Modal from '../../shared/ui/Modal.vue'
 import { kinds, pretty } from './examples'
 import HostForm from './HostForm.vue'
 import McpServerForm from './McpServerForm.vue'
-import { promProblemText } from './probeText'
+import { linkProblemText, promProblemText } from './probeText'
 import ScopeForm from './ScopeForm.vue'
 
 const props = defineProps<{
@@ -30,7 +32,8 @@ const props = defineProps<{
   environment: string
   id?: string // update 时：要修改的资源 ID
   initial?: string // update / document 时：现有的 JSON
-  middlewares?: { id: string; name: string }[] // MCP 表单里“对应的中间件”下拉框用
+  // MCP 表单里“对应的中间件”下拉框用；type、url（给人打开的地址）给“证据链接”的常见写法填 Grafana 地址
+  middlewares?: { id: string; name: string; type?: string; url?: string }[]
   timezone?: string // 新增环境时默认的时区（当前环境的）
   envIds?: string[] // 项目里已有的环境 ID（新增环境时查重）
 }>()
@@ -132,6 +135,69 @@ async function testPrometheus() {
     promResult.value = { ok: false, problem: { code: 'request', message: (e as Error).message } }
   } finally {
     promTesting.value = false
+  }
+}
+
+// —— Prometheus、日志来源：证据链接（link_template 的常见写法 + 试打开）——
+/** 有证据链接的中间件类型：prometheus 和日志来源（和后端 BuiltinQuery 一致） */
+const linkTypes = ['prometheus', 'loki']
+const linkItem = computed(() => {
+  if (kind.value !== 'middleware' || props.mode === 'document' || parseError.value) return null
+  const item = JSON.parse(text.value)
+  return item && typeof item === 'object' && linkTypes.includes(item.type) ? (item as Record<string, unknown>) : null
+})
+
+/** 去掉末尾的斜杠 */
+const trimSlash = (url: string) => url.replace(/\/+$/, '')
+
+/** Grafana 给人打开的地址：grafana_link 指向的那个，没有就用本环境第一个 Grafana，都没登记就用示例地址 */
+function grafanaBase(item: Record<string, unknown>): string {
+  const linked = (item.grafana_link as { grafana_id?: string } | undefined)?.grafana_id
+  const list = props.middlewares ?? []
+  const grafana = list.find((m) => m.id === linked && m.type === 'grafana') ?? list.find((m) => m.type === 'grafana')
+  return trimSlash(grafana?.url || 'https://grafana.example.com')
+}
+
+/**
+ * link_template 的常见写法：
+ *   - Grafana 查询看板：SimpleOps 附带的看板（examples/grafana/，uid simpleops-query / simpleops-logs），只读角色能看；
+ *   - Prometheus 自带页面（3.x 的 /query；2.x 把 /query 换成 /graph），Prometheus 本身只读。
+ */
+const linkPresets = computed(() => {
+  const item = linkItem.value
+  if (!item) return []
+  const isProm = item.type === 'prometheus'
+  const uid = isProm ? 'simpleops-query' : 'simpleops-logs'
+  const presets = [
+    { label: t('Grafana 查询看板（只读角色能看）'), value: `${grafanaBase(item)}/d/${uid}/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}` },
+  ]
+  if (isProm) {
+    const base = trimSlash(String(item.browser_url || item.url || 'http://prometheus.example.com:9090'))
+    presets.push({ label: t('Prometheus 自带页面'), value: `${base}/query?g0.expr={query}&g0.tab=graph&g0.range_input={range_s}s&g0.end_input={to}` })
+  }
+  return presets
+})
+
+/** 把一种写法填进编辑框的 link_template（其它字段不动） */
+function useLinkPreset(value: string) {
+  if (!linkItem.value) return
+  text.value = pretty({ ...linkItem.value, link_template: value })
+  dirty.value = true
+}
+
+const linkTesting = ref(false)
+const linkResult = ref<MiddlewareLinkPreview | null>(null)
+watch(text, () => (linkResult.value = null))
+async function tryLink() {
+  if (!linkItem.value) return
+  linkTesting.value = true
+  linkResult.value = null
+  try {
+    linkResult.value = await previewMiddlewareLink(linkItem.value, props.projectId, props.environment)
+  } catch (e) {
+    linkResult.value = { ok: false, problem: { code: 'request', message: (e as Error).message } }
+  } finally {
+    linkTesting.value = false
   }
 }
 
@@ -249,6 +315,24 @@ async function save() {
         {{ promProblemText(promResult.problem).message }}<template v-if="promProblemText(promResult.problem).hint"> — {{ promProblemText(promResult.problem).hint }}</template>
       </span>
     </div>
+    <div v-if="linkItem" class="link-box">
+      <p class="small">
+        <strong>{{ t('证据链接') }}</strong>
+        <span class="muted">{{ t('：证据旁边“在…中打开”的地址。要让只读的人也能看，就填 link_template，指向只读角色能打开的页面（Grafana 12 起 Explore 要 Editor 角色）。') }}</span>
+      </p>
+      <div class="examples">
+        <span class="muted small">{{ t('常见写法：') }}</span>
+        <button v-for="p in linkPresets" :key="p.label" class="small chip" @click="useLinkPreset(p.value)">{{ p.label }}</button>
+        <span class="spacer"></span>
+        <button class="small" :disabled="linkTesting" @click="tryLink"><Icon name="refresh" :size="13" /> {{ linkTesting ? t('生成中…') : t('试打开') }}</button>
+      </div>
+      <div v-if="linkResult?.ok" class="small link-result">
+        <span class="ok">{{ t('用示例查询 {query}、最近 1 小时生成了链接，请用只读账号点开，看得到图表就对了：', { query: linkResult.query }) }}</span>
+        <a :href="linkResult.link" target="_blank" rel="noopener noreferrer" class="link-url">{{ linkResult.link }}</a>
+        <span v-if="linkResult.mode === 'explore'" class="error-text">{{ t('这是 Grafana Explore 链接：Grafana 12 起只有 Editor、Admin 能打开，只读角色（Viewer、匿名）会被转回首页。要让只读的人也能看，请用上面的“Grafana 查询看板”写法。') }}</span>
+      </div>
+      <p v-else-if="linkResult?.problem" class="error-text small">{{ linkProblemText(linkResult.problem) }}</p>
+    </div>
     <p class="muted small tip">
       {{ t('凭据只写引用：') }}<code>file:/{{ t('路径') }}</code> {{ t('或') }} <code>env:{{ t('变量名') }}</code>{{ t('，不能写明文密码。私钥、令牌可以先在“凭据”里交给 Agent，再复制引用粘贴到这里。') }}
     </p>
@@ -281,4 +365,8 @@ async function save() {
 .tip { margin: 6px 0 10px; }
 .banner ul { margin: 6px 0 0; padding-left: 20px; }
 .prom-test { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.link-box { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
+.link-box p { margin: 0 0 4px; }
+.link-result { display: flex; flex-direction: column; gap: 4px; }
+.link-url { word-break: break-all; }
 </style>

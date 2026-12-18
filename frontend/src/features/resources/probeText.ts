@@ -66,3 +66,17 @@ export function promProblemText(p: ProbeProblem): { message: string; hint: strin
       return { message: tb(p.message) || t('连不上 Prometheus'), hint: tb(p.hint ?? '') }
   }
 }
+
+/** Prometheus、日志来源“试打开链接”生成不了的原因 */
+export function linkProblemText(p: ProbeProblem): string {
+  switch (p.code) {
+    case 'template':
+      return t('link_template 写得不对：{detail}', { detail: tb(p.detail ?? '') })
+    case 'grafana_missing':
+      return t('grafana_link 指向的 Grafana（{id}）在这个环境里还没登记，证据不会带查看链接', { id: p.detail ?? '' })
+    case 'none':
+      return t('没有填 link_template，也没有 grafana_link，证据不会带查看链接')
+    default:
+      return tb(p.message)
+  }
+}

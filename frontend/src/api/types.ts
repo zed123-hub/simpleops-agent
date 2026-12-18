@@ -1725,6 +1725,19 @@ export interface HostProbeResponse {
   problem?: ProbeProblem
 }
 
+/** 资源管理里 Prometheus、日志来源的“试打开链接”：按示例查询和最近 1 小时生成的证据链接 */
+export interface MiddlewareLinkPreview {
+  ok: boolean
+  link?: string
+  label?: string
+  /** 示例查询（Prometheus 是 up） */
+  query?: string
+  /** template：按链接模板生成；explore：没有模板，用 Grafana Explore（只读角色打不开） */
+  mode?: 'template' | 'explore'
+  /** 生成不了的原因：code 为 template（模板写错，detail 是原因）、grafana_missing（detail 是 Grafana 的 ID）、none（什么都没配） */
+  problem?: ProbeProblem
+}
+
 export interface MiddlewareProbeResponse {
   ok: boolean
   targets?: number

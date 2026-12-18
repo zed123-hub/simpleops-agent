@@ -86,6 +86,7 @@ export const kinds: Record<ResourceKind, KindInfo> = {
           description: t('项目的 Prometheus，Agent 用内置的只读查询访问。'),
           auth: { method: 'basic', username: 'simpleops_ro', credential_ref: 'file:/var/lib/simpleops-agent/credentials/prometheus_password' },
           grafana_link: { grafana_id: 'grafana', datasource_uid: t('Grafana 里这个数据源的 UID') },
+          link_template: 'https://grafana.example.com/d/simpleops-query/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}',
         },
       },
       {
@@ -99,6 +100,7 @@ export const kinds: Record<ResourceKind, KindInfo> = {
           auth: { method: 'basic', username: 'simpleops_ro', credential_ref: 'file:/var/lib/simpleops-agent/credentials/loki_password' },
           tenant_id: '',
           grafana_link: { grafana_id: 'grafana', datasource_uid: t('Grafana 里这个数据源的 UID') },
+          link_template: 'https://grafana.example.com/d/simpleops-logs/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}',
         },
       },
       {
@@ -129,7 +131,8 @@ export const kinds: Record<ResourceKind, KindInfo> = {
       ['browser_url', t('给人在浏览器打开的地址，后端地址和人用的地址不同时填写')],
       ['auth', t('只读账号：method 为 none / basic / bearer，credential_ref 写引用')],
       ['tenant_id', t('仅 Loki：多租户时的租户名（X-Scope-OrgID），单租户留空')],
-      ['grafana_link', t('仅 Prometheus 和 Loki：对应项目 Grafana 里哪个数据源，用来生成带时间段的链接')],
+      ['grafana_link', t('仅 Prometheus 和 Loki：对应项目 Grafana 里哪个数据源。没填 link_template 时用它生成 Explore 链接（Grafana 12 起要 Editor 角色）')],
+      ['link_template', t('仅 Prometheus 和 Loki：证据链接的模板，指向只读角色能打开的页面。占位符 {query}（查询语句）、{from_ms} {to_ms}（毫秒）、{from} {to}（UTC 时间）、{range_s}（秒）、{datasource_uid}。SimpleOps 附带的 Grafana 查询看板见 examples/grafana/')],
     ],
   },
   mcp_server: {

@@ -1,0 +1,151 @@
+{
+  "uid": "simpleops-logs",
+  "title": "SimpleOps 查询（日志 LogQL）",
+  "description": "SimpleOps 日志证据链接打开的只读查询页：LogQL 在变量 expr 里，时间段在 from、to 里。只读角色（Viewer、匿名）也能看。",
+  "tags": [
+    "simpleops"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "graphTooltip": 1,
+  "templating": {
+    "list": [
+      {
+        "type": "datasource",
+        "name": "ds",
+        "label": "数据源",
+        "query": "loki",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "regex": "",
+        "includeAll": false,
+        "multi": false,
+        "options": []
+      },
+      {
+        "type": "textbox",
+        "name": "expr",
+        "label": "查询语句（LogQL）",
+        "query": "{job=~\".+\"}",
+        "current": {
+          "selected": false,
+          "text": "{job=~\".+\"}",
+          "value": "{job=~\".+\"}"
+        },
+        "hide": 0,
+        "options": [
+          {
+            "selected": true,
+            "text": "{job=~\".+\"}",
+            "value": "{job=~\".+\"}"
+          }
+        ]
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "type": "text",
+      "title": "",
+      "id": 1,
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "transparent": true,
+      "options": {
+        "mode": "markdown",
+        "content": "SimpleOps 日志证据旁边的“在 … 中打开”会打开这个看板。查的是日志行时看“日志”，查的是 count_over_time 这类统计时看“统计”（另一个面板没有数据是正常的）。可以改查询语句和时间段，但不能保存。"
+      }
+    },
+    {
+      "type": "logs",
+      "title": "日志",
+      "id": 2,
+      "gridPos": {
+        "h": 15,
+        "w": 24,
+        "x": 0,
+        "y": 3
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${ds}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${ds}"
+          },
+          "expr": "${expr:raw}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending",
+        "enableLogDetails": true
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "统计（count_over_time 等）",
+      "id": 3,
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${ds}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${ds}"
+          },
+          "expr": "${expr:raw}",
+          "queryType": "range",
+          "legendFormat": "__auto",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    }
+  ]
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,6 +79,12 @@ func (f *fakeLoki) handler(t *testing.T) http.Handler {
 // buildLogsToolset 登记一个 Loki（bearer 令牌、租户、Grafana 链接）并组装工具。
 func buildLogsToolset(t *testing.T, fake *fakeLoki) (*Toolset, *evidence.Recorder) {
 	t.Helper()
+	return buildLogsToolsetWith(t, fake, "")
+}
+
+// buildLogsToolsetWith 和 buildLogsToolset 一样，extra 是加在 Loki 登记里的字段（例如 link_template）。
+func buildLogsToolsetWith(t *testing.T, fake *fakeLoki, extra string) (*Toolset, *evidence.Recorder) {
+	t.Helper()
 	srv := httptest.NewServer(fake.handler(t))
 	t.Cleanup(srv.Close)
 	t.Setenv("SIMPLEOPS_TEST_LOKI_TOKEN", "loki-test-token")
@@ -90,10 +97,10 @@ func buildLogsToolset(t *testing.T, fake *fakeLoki) (*Toolset, *evidence.Recorde
       {"id": "grafana", "type": "grafana", "name": "Grafana", "url": "http://grafana.example:3000"},
       {"id": "loki", "type": "loki", "name": "Loki", "url": %q, "tenant_id": "team-a",
        "auth": {"method": "bearer", "credential_ref": "env:SIMPLEOPS_TEST_LOKI_TOKEN"},
-       "grafana_link": {"grafana_id": "grafana", "datasource_uid": "loki-uid"}}
+       "grafana_link": {"grafana_id": "grafana", "datasource_uid": "loki-uid"}%s}
     ]
   }]}]
-}`, srv.URL)))
+}`, srv.URL, extra)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,5 +276,24 @@ func TestLogPatternOf(t *testing.T) {
 	}
 	if logLevelOf(nil, "panic: runtime error") != "error" || logLevelOf(nil, "WARN disk 91%") != "warn" {
 		t.Error("关键字判断级别不对")
+	}
+}
+
+// 登记了 link_template 时，证据链接按模板指向只读看板，不再是 Explore。
+func TestQueryLogsLinkTemplate(t *testing.T) {
+	fake := &fakeLoki{lines: []string{"ERROR boom"}}
+	ts, recorder := buildLogsToolsetWith(t, fake,
+		`, "link_template": "http://grafana.example:3000/d/simpleops-logs/?orgId=1&var-ds={datasource_uid}&var-expr={query}&from={from_ms}&to={to_ms}"`)
+	out := callLogs(t, ts, `{"labels":{"host":"web-01"},"title":"web-01 日志"}`)
+	if out.Status != "ok" {
+		t.Fatalf("应查到日志：%+v", out)
+	}
+	ev := recorder.All()[0]
+	want := "http://grafana.example:3000/d/simpleops-logs/?orgId=1&var-ds=loki-uid&var-expr=" + url.QueryEscape(fake.queries[0])
+	if !strings.HasPrefix(ev.Link, strings.ReplaceAll(want, "+", "%20")+"&from=") || strings.Contains(ev.Link, "/explore") {
+		t.Fatalf("应按模板生成看板链接：%s", ev.Link)
+	}
+	if ev.LinkLabel != "在 Grafana 中打开（已选好时间段）" {
+		t.Fatalf("显示文字应带上 Grafana 的名字：%q", ev.LinkLabel)
 	}
 }

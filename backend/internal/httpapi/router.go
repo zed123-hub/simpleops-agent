@@ -126,9 +126,10 @@ func NewRouter(h *Handlers) *gin.Engine {
 		admin.POST("/inventory/changes", h.changeInventory)
 		admin.POST("/inventory/move", h.moveInventory) // 搬服务器（连同勾选的中间件、MCP、告警来源）
 		admin.POST("/mcp/probe", h.probeMCP)
-		admin.POST("/hosts/probe", h.probeHost)             // 服务器测试连接：先拿指纹核对，再用只读账号跑查看命令
-		admin.POST("/middlewares/probe", h.probeMiddleware) // Prometheus 测试连接
-		admin.POST("/credentials/keypair", h.createKeypair) // Agent 生成 SSH 钥匙，只返回公钥
+		admin.POST("/hosts/probe", h.probeHost)                          // 服务器测试连接：先拿指纹核对，再用只读账号跑查看命令
+		admin.POST("/middlewares/probe", h.probeMiddleware)              // Prometheus 测试连接
+		admin.POST("/middlewares/link-preview", h.previewMiddlewareLink) // Prometheus、日志来源“试打开链接”（只拼地址）
+		admin.POST("/credentials/keypair", h.createKeypair)              // Agent 生成 SSH 钥匙，只返回公钥
 		admin.GET("/credentials", h.listCredentials)
 		admin.PUT("/credentials/:name", h.putCredential)
 		admin.DELETE("/credentials/:name", h.deleteCredential)

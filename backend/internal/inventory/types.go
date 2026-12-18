@@ -162,8 +162,13 @@ type Middleware struct {
 	// OrgID 只对 Grafana 有意义，生成链接时使用，默认 1。
 	OrgID int `json:"org_id,omitempty"`
 	// GrafanaLink 只对 Prometheus 和 Loki 有意义：说明项目的 Grafana 里哪个数据源对应它，
-	// 用来给证据生成带时间段的 Explore 链接。不填就不生成链接。
+	// 没填 link_template 时用来给证据生成带时间段的 Explore 链接（Grafana 12 起 Explore 要 Editor 或 Admin 角色）。
 	GrafanaLink *GrafanaLink `json:"grafana_link,omitempty"`
+	// LinkTemplate 只对 Prometheus 和日志来源有意义：证据旁边“在 … 中打开”的链接模板，
+	// 指向只读角色也能打开的查看页面（例如带“查询语句”变量的 Grafana 看板、Prometheus 自带页面）。
+	// Agent 把查询语句和时间段填进占位符（{query}、{from_ms}、{to_ms} 等，见 linktemplate 包）。
+	// 填了就优先用它；不填时有 grafana_link 就生成 Explore 链接，都没有就不附链接。
+	LinkTemplate string `json:"link_template,omitempty"`
 }
 
 // WebAuth 是访问网页类中间件的认证方式。

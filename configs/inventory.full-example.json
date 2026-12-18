@@ -55,7 +55,8 @@
                 "username": "simpleops_ro",
                 "credential_ref": "file:/etc/simpleops-agent/credentials/prometheus_password"
               },
-              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "prometheus-prod" }
+              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "prometheus-prod" },
+              "link_template": "https://grafana.shop.example.com/d/simpleops-query/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}"
             },
             {
               "id": "loki",
@@ -68,7 +69,8 @@
                 "username": "simpleops_ro",
                 "credential_ref": "file:/etc/simpleops-agent/credentials/loki_password"
               },
-              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "loki-prod" }
+              "grafana_link": { "grafana_id": "grafana", "datasource_uid": "loki-prod" },
+              "link_template": "https://grafana.shop.example.com/d/simpleops-logs/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}"
             },
             {
               "id": "grafana",

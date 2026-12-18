@@ -42,11 +42,12 @@
               "type": "prometheus",
               "name": "Prometheus（演示项目自己的）",
               "url": "http://127.0.0.1:9190",
-              "description": "项目自己的 Prometheus（容器 demo-prometheus），采集本机 node_exporter、storefront 的 /metrics 和 blackbox 对 storefront 的探测（probe_success）。告警规则：应用端口挂、CPU/内存/磁盘超过 90%、网卡流量超过 10 MB/s，可以用 ALERTS 指标查看正在发生的告警。证据里的图表链接通过项目的 Grafana（Explore）打开。",
+              "description": "项目自己的 Prometheus（容器 demo-prometheus），采集本机 node_exporter、storefront 的 /metrics 和 blackbox 对 storefront 的探测（probe_success）。告警规则：应用端口挂、CPU/内存/磁盘超过 90%、网卡流量超过 10 MB/s，可以用 ALERTS 指标查看正在发生的告警。证据里的图表链接打开项目 Grafana 的只读查询看板（simpleops-query，匿名只读也能看）。",
               "grafana_link": {
                 "grafana_id": "grafana",
                 "datasource_uid": "demo-prometheus"
-              }
+              },
+              "link_template": "http://192.0.2.10:3000/d/simpleops-query/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}"
             },
             {
               "id": "grafana",

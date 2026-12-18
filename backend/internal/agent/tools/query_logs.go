@@ -115,7 +115,7 @@ func (rc *runContext) queryLogs(ctx context.Context, in queryLogsInput) Output {
 	result, err := source.Search(ctx, q)
 	if result.Executed != "" {
 		item.Query = result.Executed // 来源里写实际执行的原生语句，人可以拿去日志系统核对
-		item.Link, item.LinkLabel = rc.logGrafanaLink(mw, source, result.Executed, start, end)
+		item.Link, item.LinkLabel = rc.logSourceLink(mw, source, result.Executed, start, end)
 	}
 	if err != nil {
 		return fail(evidence.StatusError, err)
@@ -275,20 +275,8 @@ func (rc *runContext) logSource(mw *inventory.Middleware) (logsource.Source, err
 	return logsource.New(cfg)
 }
 
-// logGrafanaLink 生成“在 Grafana 中打开”的链接（Explore，已选好时间段）。
-// 登记了 grafana_link、且这种日志系统在 Grafana 里有对应的数据源类型时才有。
-func (rc *runContext) logGrafanaLink(mw *inventory.Middleware, source logsource.Source, native string, start, end time.Time) (string, string) {
-	dsType := source.ExploreType()
-	if dsType == "" {
-		return "", ""
-	}
-	grafana, datasourceUID := rc.deps.Inventory.GrafanaFor(rc.scope, mw)
-	if grafana == nil {
-		return "", ""
-	}
-	link, err := evidence.GrafanaExploreLinkFor(dsType, grafana.LinkBaseURL(), grafana.GrafanaOrgID(), datasourceUID, native, start, end)
-	if err != nil {
-		return "", ""
-	}
-	return link, "在 Grafana 中打开（已选好时间段）"
+// logSourceLink 生成证据旁边“在 … 中打开”的链接（已选好时间段）：
+// 登记了 link_template 就按模板生成；否则登记了 grafana_link、且这种日志系统在 Grafana 里有对应的数据源类型时用 Explore。
+func (rc *runContext) logSourceLink(mw *inventory.Middleware, source logsource.Source, native string, start, end time.Time) (string, string) {
+	return rc.deps.Inventory.SourceLink(rc.scope, mw, source.ExploreType(), native, start, end)
 }

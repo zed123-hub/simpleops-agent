@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/zed123-hub/simpleops-agent/internal/alerting"
+	"github.com/zed123-hub/simpleops-agent/internal/linktemplate"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
 )
 
@@ -208,6 +209,14 @@ func validateEnvironment(scope Scope, env Environment) []string {
 			}
 			if mw.GrafanaLink.DatasourceUID == "" {
 				report(mw.ID, "grafana_link.datasource_uid 不能为空")
+			}
+		}
+		if mw.LinkTemplate != "" {
+			if !mw.BuiltinQuery() {
+				report(mw.ID, "只有 prometheus、loki 类型可以填写 link_template")
+			}
+			if err := linktemplate.Validate(mw.LinkTemplate, mw.GrafanaLink != nil); err != nil {
+				report(mw.ID, "link_template：%v", err)
 			}
 		}
 	}

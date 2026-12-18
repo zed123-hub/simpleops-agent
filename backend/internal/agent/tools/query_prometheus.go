@@ -117,8 +117,8 @@ func (rc *runContext) queryPrometheus(ctx context.Context, in queryPrometheusInp
 		item.RangeEnd = &end
 	}
 
-	// 第三步：生成 Grafana 链接（有配置才生成）。即使查询失败也附上，方便人工核对。
-	item.Link, item.LinkLabel = rc.grafanaLink(source, in.PromQL, start, end, isRange)
+	// 第三步：生成查看链接（有配置才生成）。即使查询失败也附上，方便人工核对。
+	item.Link, item.LinkLabel = rc.sourceLink(source, in.PromQL, start, end, isRange)
 
 	// 第四步：真正查询。
 	client, err := rc.prometheusClient(source)
@@ -182,22 +182,14 @@ func (rc *runContext) prometheusClient(source *inventory.Middleware) (*prometheu
 	return prometheus.NewClient(source.URL, auth, rc.deps.PrometheusTimeout), nil
 }
 
-// grafanaLink 生成“在 Grafana 中打开”的链接（Explore 页面，已选好时间段）。
-// 只有项目登记了自己的 Grafana 和对应数据源（grafana_link）时才生成，否则不附链接。
-// 瞬时查询显示该时间点之前 1 小时的图表。
-func (rc *runContext) grafanaLink(source *inventory.Middleware, promQL string, start, end time.Time, isRange bool) (string, string) {
-	grafana, datasourceUID := rc.deps.Inventory.GrafanaFor(rc.scope, source)
-	if grafana == nil {
-		return "", ""
-	}
+// sourceLink 生成证据旁边“在 … 中打开”的链接（已选好时间段）：
+// 登记了 link_template 就按模板指向项目方准备的只读查看页面，否则有 grafana_link 时用 Grafana Explore，都没有就不附链接。
+// 瞬时查询显示该时间点之前 1 小时。
+func (rc *runContext) sourceLink(source *inventory.Middleware, promQL string, start, end time.Time, isRange bool) (string, string) {
 	if !isRange {
 		start = end.Add(-time.Hour)
 	}
-	link, err := evidence.GrafanaExploreLink(grafana.LinkBaseURL(), grafana.GrafanaOrgID(), datasourceUID, promQL, start, end)
-	if err != nil {
-		return "", ""
-	}
-	return link, "在 Grafana 中打开（已选好时间段）"
+	return rc.deps.Inventory.SourceLink(rc.scope, source, "prometheus", promQL, start, end)
 }
 
 // summarizeSeries 把每条序列压缩成统计摘要，按最新值从大到小排序。

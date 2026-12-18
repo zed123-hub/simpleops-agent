@@ -524,7 +524,7 @@ const count = (id: ResourceSection) =>
       :initial="editor.initial"
       :project-id="scope.project_id"
       :environment="scope.environment"
-      :middlewares="middlewares.map((m) => ({ id: m.id, name: m.name }))"
+      :middlewares="middlewares.map((m) => ({ id: m.id, name: m.name, type: m.type, url: m.url }))"
       :timezone="scope.timezone"
       :env-ids="envList.map((e) => e.id)"
       @close="editor = null"

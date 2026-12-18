@@ -113,7 +113,7 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 不装它 Agent 也能完整使用；也可以接你们已有的知识库（在“资源管理”里登记成 MCP、勾“这是知识库”）。知识库平台是另一个程序，自己的网页、账号和数据库（库 `simpleops_knowledge`，要 pgvector），可以和 Agent 装在同一台机器，也可以分开。
 
-- **安装包**在它自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge/releases) 的 Releases 里（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），请装和 Agent 同一个版本（某个版本只改了一边时，[更新说明](../../../CHANGELOG.md)里会写另一边继续用哪个版本，例如 Agent v1.0.0-rc.5 配知识库平台 v1.0.0-rc.4）。v1.0.0-rc.3 及以前在本仓库的 Releases 里，从 v1.0.0-rc.4 起搬了过去，包名、服务名都没变。
+- **安装包**在它自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge/releases) 的 Releases 里（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），请装和 Agent 同一个版本（某个版本只改了一边时，[更新说明](../../../CHANGELOG.md)里会写另一边继续用哪个版本，例如 Agent v1.0.0-rc.6 配知识库平台 v1.0.0-rc.5）。v1.0.0-rc.3 及以前在本仓库的 Releases 里，从 v1.0.0-rc.4 起搬了过去，包名、服务名都没变。
 - **怎么装**：和 Agent 一样，装完运行 `sudo simpleops-knowledge-setup`，打开网页（默认端口 18900）先“连接数据库”，再用 `SimpleOps` / `SimpleOps` 登录。详细步骤见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。
 - **接到 Agent**：在知识库平台“设定 › 接口令牌”发一个“运维”角色的令牌，再到 Agent“设定 › 知识库”填平台的地址和这个令牌，测试通过后选对应平台上的哪个项目（见[知识库](knowledge.md)）。第一次安装时就接了数据库、Agent 也装在同一台机器上时，`simpleops-knowledge-setup` 会自动接好；升级时不动 Agent 的设置。
 - 知识库平台没有容器镜像；Agent 用容器方式跑时，知识库平台照样用安装包装在宿主机或别的机器上。

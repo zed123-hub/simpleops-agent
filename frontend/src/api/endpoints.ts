@@ -13,6 +13,7 @@ import type {
   HostItem,
   HostProbeResponse,
   InventoryMove,
+  MiddlewareLinkPreview,
   MiddlewareProbeResponse,
   OnboardingInfo,
   OnboardingState,
@@ -340,6 +341,12 @@ export const probeHost = (host: HostItem) =>
 /** Prometheus 测试连接 */
 export const probeMiddleware = (middleware: Record<string, unknown>) =>
   request<MiddlewareProbeResponse>('/api/v1/middlewares/probe', { method: 'POST', body: JSON.stringify({ middleware }) })
+/** Prometheus、日志来源的“试打开链接”：用编辑框里的登记生成一条示例证据链接（只拼地址，不访问任何系统） */
+export const previewMiddlewareLink = (middleware: Record<string, unknown>, projectId: string, environment: string) =>
+  request<MiddlewareLinkPreview>('/api/v1/middlewares/link-preview', {
+    method: 'POST',
+    body: JSON.stringify({ middleware, project_id: projectId, environment }),
+  })
 /** 搬服务器（连同勾选的中间件、MCP、告警来源） */
 export const moveInventory = (move: InventoryMove) =>
   request<{ ok: true; moved: string[]; alert_source_url: Record<string, string> }>('/api/v1/inventory/move', { method: 'POST', body: JSON.stringify(move) })

@@ -64,6 +64,7 @@ SimpleOps 不安装中间件、不建账号。项目管理者做三件事：
 - **Prometheus**：内置只读查询，只需要地址（只填到端口，例如 `http://127.0.0.1:9090`，不用加 `/graph`）；开了认证时登记只读账号或令牌。“测试连接”查一次 `up`，告诉你有几个监控对象、哪几个是 down。
 - **Loki（日志）**：内置只读查询，见下一节“日志来源”。
 - **Grafana**：登记 `browser_url` 后，Prometheus 和日志证据能带上点开就是对应时间段的 Grafana 链接（用看的人自己的 Grafana 登录）。要让 Agent 查看看板、告警规则，接 Grafana 的 MCP 服务。
+- **证据链接给只读的人看**：Grafana 12 起 Explore 只有 Editor、Admin 能进。要让只读角色（Viewer、匿名）也能点开，把 SimpleOps 附带的查询看板（`examples/grafana/simpleops-query.json`，Loki 用 `simpleops-logs.json`）导入 Grafana，再在 Prometheus（或 Loki）的登记里填 `link_template`。编辑框下面“证据链接”里点“Grafana 查询看板”会自动填好，再点“试打开”用只读账号确认。模板也可以指向 Prometheus 自带页面等别的查看页面，占位符见[资源登记格式](../../design/02-资源登记格式.md)。
 - **其他中间件**：有 MCP 服务就用 MCP 接入；暂时没有的也可以只登记名字和说明，Agent 被问到时会如实说“查不了”，并建议提供接入方式。
 
 ## 日志来源
@@ -80,14 +81,15 @@ SimpleOps 不安装中间件、不建账号。项目管理者做三件事：
   "url": "http://192.0.2.5:3100",
   "auth": {"method": "basic", "username": "simpleops_ro", "credential_ref": "file:/var/lib/simpleops-agent/credentials/loki_password"},
   "tenant_id": "",
-  "grafana_link": {"grafana_id": "grafana", "datasource_uid": "loki-prod"}
+  "grafana_link": {"grafana_id": "grafana", "datasource_uid": "loki-prod"},
+  "link_template": "https://grafana.example.com/d/simpleops-logs/?orgId=1&var-expr={query}&from={from_ms}&to={to_ms}"
 }
 ```
 
 - `url` 必填，是 SimpleOps 这台服务器访问 Loki 的地址；
 - Loki 没开认证就不写 `auth`；Grafana Cloud 的 Loki 用户名是实例 ID、密码是令牌；
 - 多租户 Loki 填 `tenant_id`（查询时放进 `X-Scope-OrgID` 头），单租户留空；
-- `grafana_link` 写 Grafana 里 Loki 数据源的 UID，来源里就能点开 Grafana Explore 看同样的查询。
+- `grafana_link` 写 Grafana 里 Loki 数据源的 UID；`link_template` 指向只读角色也能看的日志查询看板（`examples/grafana/simpleops-logs.json`）。只填 `grafana_link` 时链接是 Grafana Explore，要 Editor 角色才能打开。
 
 再给服务器写上 `log_labels`。登记了日志来源之后，内置工具里才出现“查询日志”。
 
