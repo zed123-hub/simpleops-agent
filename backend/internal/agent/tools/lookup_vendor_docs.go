@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/vendordocs"
@@ -23,28 +22,24 @@ const vendorDocNotice = "这是软件官方发布的资料（发布说明 / 变�
 
 // vendorDocsInput 是 lookup_vendor_docs 的参数。只有 product 和版本号会用来拼官方网站的地址，keyword 只在本地筛选。
 type vendorDocsInput struct {
-	Product     string `json:"product" jsonschema:"required" jsonschema_description:"软件，写来源目录里的编号（见工具说明里的列表），例如 nginx、redis、postgresql"`
-	Kind        string `json:"kind,omitempty" jsonschema:"enum=releases,enum=security,enum=versions" jsonschema_description:"releases：from_version 之后到 to_version 之间每个版本的发布说明（默认）；security：影响 from_version 的已知漏洞；versions：最近的正式版本列表"`
-	FromVersion string `json:"from_version,omitempty" jsonschema_description:"环境里实际在跑的版本（先用命令或指标查清楚，例如 nginx -v 显示 1.24.0 就写 1.24.0）。只写版本号"`
-	ToVersion   string `json:"to_version,omitempty" jsonschema_description:"要升级到的目标版本，不填是最新正式版。只写版本号"`
-	Keyword     string `json:"keyword,omitempty" jsonschema_description:"可选。只看发布说明里提到这些词的段落（空格分开几个词），例如 TLS 或 breaking deprecated。只在本地筛选，不会发出去"`
+	Product     string `json:"product" jsonschema:"required"`
+	Kind        string `json:"kind,omitempty" jsonschema:"enum=releases,enum=security,enum=versions"`
+	FromVersion string `json:"from_version,omitempty"`
+	ToVersion   string `json:"to_version,omitempty"`
+	Keyword     string `json:"keyword,omitempty"`
 }
 
 // newLookupVendorDocsTool 创建“查外部官方资料”工具。工具说明里列出可以查的软件。
 func newLookupVendorDocsTool(rc *runContext) (tool.BaseTool, error) {
-	var names []string
-	for _, src := range rc.deps.VendorDocs.Enabled() {
-		item := src.ID
-		if !strings.EqualFold(src.Name, src.ID) {
-			item += "（" + src.Name + "）"
-		}
-		names = append(names, item)
+	type product struct {
+		ID, Name string
+		ShowName bool // 名字和编号只差大小写时不重复写
 	}
-	desc := "按版本查软件的官方发布资料：两个版本之间的发布说明和变更、某个版本的已知漏洞、最新版本是多少。" +
-		"用于中间件升级前的评估、版本差异、已知问题和漏洞（内部资料可能过时）。先用实时工具查清环境里的实际版本再调用；" +
-		"只从官方来源按固定地址读（GitHub Releases、变更记录、发布说明页、OSV.dev 漏洞库），发出去的只有软件名和版本号。" +
-		"可以查的软件：" + strings.Join(names, "、") + "。"
-	return utils.InferTool(NameLookupVendorDocs, desc, func(ctx context.Context, in vendorDocsInput) (Output, error) {
+	var products []product
+	for _, src := range rc.deps.VendorDocs.Enabled() {
+		products = append(products, product{ID: src.ID, Name: src.Name, ShowName: !strings.EqualFold(src.Name, src.ID)})
+	}
+	return inferTool(NameLookupVendorDocs, map[string]any{"Products": products}, func(ctx context.Context, in vendorDocsInput) (Output, error) {
 		return rc.lookupVendorDocs(ctx, in), nil
 	})
 }

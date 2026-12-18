@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/prometheus"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -27,13 +26,13 @@ const (
 
 // queryPrometheusInput 是 query_prometheus 的参数（字段说明会原样告诉模型）。
 type queryPrometheusInput struct {
-	PromQL       string `json:"promql" jsonschema_description:"要执行的 PromQL 表达式"`
-	Start        string `json:"start,omitempty" jsonschema_description:"区间查询的开始时间。支持 RFC3339（如 2026-12-07T15:00:00+09:00）或相对时间（如 now-1h）。留空表示只查一个时间点"`
-	End          string `json:"end,omitempty" jsonschema_description:"区间查询的结束时间，或瞬时查询的时间点。写法同 start，留空表示现在"`
-	Step         string `json:"step,omitempty" jsonschema_description:"区间查询的采样间隔，如 60s、5m。留空时自动选择"`
-	DatasourceID string `json:"datasource_id,omitempty" jsonschema_description:"要查询的 Prometheus 的 ID。环境里只有一个 Prometheus 时可以不填"`
-	Title        string `json:"title,omitempty" jsonschema_description:"用一句话说明这次查的是什么（和答复用同一种语言），例如：vm-01 的 CPU 使用率。会显示在来源列表里"`
-	Environment  string `json:"environment,omitempty" jsonschema_description:"可选。查同一项目别的环境的 Prometheus 时填那个环境的 ID，不填就是当前环境"`
+	PromQL       string `json:"promql"`
+	Start        string `json:"start,omitempty"`
+	End          string `json:"end,omitempty"`
+	Step         string `json:"step,omitempty"`
+	DatasourceID string `json:"datasource_id,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Environment  string `json:"environment,omitempty"`
 }
 
 // seriesSummary 是一条时间序列的统计摘要。模型读摘要比读几百个原始点更准确。
@@ -50,9 +49,7 @@ type seriesSummary struct {
 
 // newQueryPrometheusTool 创建“查询 Prometheus”工具。
 func newQueryPrometheusTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameQueryPrometheus,
-		"在当前环境登记的 Prometheus 上执行只读 PromQL 查询。只填 end（或都不填）是瞬时查询；"+
-			"填了 start 是区间查询，返回每条序列的最新值、最小值、最大值（及出现时间）和平均值。",
+	return inferTool(NameQueryPrometheus, nil,
 		func(ctx context.Context, in queryPrometheusInput) (Output, error) {
 			there, denied := rc.enter(ctx, in.Environment, NameQueryPrometheus, evidence.Evidence{
 				Kind: evidence.KindPrometheus, Title: firstNonEmpty(in.Title, "Prometheus 查询"), Query: in.PromQL})

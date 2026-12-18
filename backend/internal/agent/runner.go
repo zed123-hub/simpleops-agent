@@ -19,6 +19,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // Runner 负责运行一轮对话。服务启动时创建一个，所有对话共用（它本身不保存对话状态）。
@@ -156,7 +157,7 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	newAgent := func(iterations int) (adk.Agent, error) {
 		agent, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 			Name:          "simpleops_assistant",
-			Description:   "只读的运维助手，能查资源登记、Prometheus、日志、主机只读命令和知识库",
+			Description:   prompts.Text("agent/description.md"),
 			Instruction:   instruction,
 			Model:         agentModel,
 			ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: in.Tools.Tools}},
@@ -466,29 +467,30 @@ func listedAnswer(records []toolRecord) string {
 	return b.String()
 }
 
-// partialPrompt 把本轮的工具结果写成一段提示，要求模型只根据这些结果作答。
+// partialPrompt 把本轮的工具结果写成一段提示，要求模型只根据这些结果作答（文字在 prompts/agent/partial-answer.tmpl）。
 // situation 是“为什么不能再查了”，例如“本轮查询已经达到步数上限（20 轮）”。
+// 每次结果最多 partialRecordChars 个字符，合计超过 partialTotalChars 时后面的省略。
 func partialPrompt(situation string, records []toolRecord) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s，不能再调用任何工具。"+
-		"下面是本轮已经执行过的查询和返回结果（过长的已截断）。请只根据这些结果回答我上面的问题：\n"+
-		"1. 先写已经查明的结论，事实后面照常用 [E编号] 注明来源，编号只能用结果里出现过的 evidence_ids；\n"+
-		"2. 再写还没查清的部分，以及建议人工补查的只读命令（放在代码块里）；\n"+
-		"3. 不要编造结果里没有的数据，也不要说你会继续查询。\n\n", situation)
-	if len(records) == 0 {
-		b.WriteString("（本轮还没有拿到任何查询结果。）\n")
+	type record struct {
+		N                         int
+		Label, Arguments, Content string
 	}
+	data := struct {
+		Situation string
+		Records   []record
+		Omitted   int
+	}{Situation: situation}
 	total := 0
 	for i, rec := range records {
 		content := truncateRunes(rec.content, partialRecordChars)
 		if total+len(content) > partialTotalChars {
-			fmt.Fprintf(&b, "（后面还有 %d 次查询的结果，因为太长省略了。）\n", len(records)-i)
+			data.Omitted = len(records) - i
 			break
 		}
 		total += len(content)
-		fmt.Fprintf(&b, "### 第 %d 次：%s\n参数：%s\n结果：%s\n\n", i+1, rec.label, rec.arguments, content)
+		data.Records = append(data.Records, record{N: i + 1, Label: rec.label, Arguments: rec.arguments, Content: content})
 	}
-	return b.String()
+	return prompts.Render("agent/partial-answer.tmpl", data)
 }
 
 // truncateRunes 把文字截到最多 n 个字符（按字符而不是字节，避免截断半个汉字）。

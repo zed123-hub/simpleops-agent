@@ -1,0 +1,17 @@
+## 其他环境（同一项目）
+{{- if .CrossEnvOff}}
+这次是没有人看着的任务或自动调查，只查当前环境，不要去查别的环境。
+{{- else}}
+{{- range .OtherEnvs}}
+- {{.ID}}「{{.Name}}」{{if .Description}}：{{.Description}}{{end}}
+{{- end}}
+{{- range .Isolated}}
+- {{.ID}}「{{.Name}}」：设置了不允许别的环境来查，从这里查不了，要查请用户切换到那个环境再问
+{{- end}}
+{{- if .OtherEnvs}}
+{{text "agent/rule-cross-env.md"}}
+{{- if .Compare}}
+{{text "agent/rule-compare.md"}}
+{{- end}}
+{{- end}}
+{{- end}}

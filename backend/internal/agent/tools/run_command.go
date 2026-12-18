@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/sshexec"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -23,11 +22,11 @@ const (
 
 // runCommandInput 是 run_readonly_command 的参数。
 type runCommandInput struct {
-	HostID  string `json:"host_id" jsonschema_description:"要执行命令的主机 ID（来自 list_resources）"`
-	Command string `json:"command" jsonschema_description:"要执行的只读命令。可以用管道 | 连接多个查看命令；不能用 ; && > < $() 等写法。正则等特殊字符请放在单引号里"`
-	Title   string `json:"title,omitempty" jsonschema_description:"用一句话说明执行目的（和答复用同一种语言），例如：查看 vm-01 的磁盘使用情况。会显示在来源列表里"`
+	HostID  string `json:"host_id"`
+	Command string `json:"command"`
+	Title   string `json:"title,omitempty"`
 	// Environment 为空是当前环境；填了别的环境就在那个环境登记的主机上执行（crossenv.go）
-	Environment string `json:"environment,omitempty" jsonschema_description:"可选。主机在同一项目别的环境时填那个环境的 ID，不填就是当前环境"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // commandResult 是返回给模型的命令结果。
@@ -41,11 +40,7 @@ type commandResult struct {
 
 // newRunCommandTool 创建“执行只读命令”工具。
 func newRunCommandTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameRunCommand,
-		"通过 SSH 在已登记的主机上执行一条只读命令（查看系统状态、进程、磁盘、服务、日志等）。"+
-			"只有白名单里的查看类命令会被执行，例如 uptime、df -h、free -m、top -bn1、ps aux、"+
-			"systemctl status 服务名、journalctl -u 服务名 --since \"1 hour ago\" --no-pager、tail -n 100 文件、grep。"+
-			"命令被拒绝时会返回原因，请换一种只读写法。",
+	return inferTool(NameRunCommand, nil,
 		func(ctx context.Context, in runCommandInput) (Output, error) {
 			there, denied := rc.enter(ctx, in.Environment, NameRunCommand, evidence.Evidence{
 				Kind: evidence.KindCommand, Title: firstNonEmpty(in.Title, "执行只读命令"), Query: in.Command})

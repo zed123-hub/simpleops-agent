@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/productdocs"
@@ -25,8 +24,8 @@ const maxDocRunes = 12000
 
 // readDocsInput 是 read_simpleops_docs 的参数。
 type readDocsInput struct {
-	Page    string `json:"page,omitempty" jsonschema_description:"目录里的页名，例如 resources-mcp。不填返回目录，先不填看目录再选页"`
-	Section string `json:"section,omitempty" jsonschema_description:"可选。只取这一页里标题包含这几个字的小节，页面太长时用"`
+	Page    string `json:"page,omitempty"`
+	Section string `json:"section,omitempty"`
 }
 
 // productDocResult 是返回给模型的结果。
@@ -46,10 +45,7 @@ type productDocResult struct {
 
 // newReadSimpleOpsDocsTool 创建“查 SimpleOps 官方文档”工具。只在配置了来源时提供（见 Build）。
 func newReadSimpleOpsDocsTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameReadSimpleOpsDocs,
-		"查 SimpleOps（你所在的这个运维助手产品）的官方使用手册：某个功能在哪、怎么配置、"+
-			"为什么这样设计、页面上的提示或报错是什么意思。只在用户问 SimpleOps 本身怎么用时使用；"+
-			"问本环境的事实、处理办法用 search_knowledge 和实时工具。先不带 page 调用看目录，再按目录里的页名取正文。",
+	return inferTool(NameReadSimpleOpsDocs, nil,
 		func(ctx context.Context, in readDocsInput) (Output, error) {
 			return rc.readSimpleOpsDocs(ctx, in), nil
 		})

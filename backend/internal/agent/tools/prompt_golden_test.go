@@ -3,13 +3,16 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/eino-contrib/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts/prompttest"
 	"github.com/zed123-hub/simpleops-agent/internal/vendordocs"
 )
@@ -54,5 +57,42 @@ func TestToolInfoGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		prompttest.Golden(t, "tool-"+info.Name, info.Name+"\n\n"+info.Desc+"\n\n"+string(schemaJSON)+"\n")
+		if strings.HasPrefix(info.Name, "mcp_") {
+			continue
+		}
+		// 说明文件里写的参数和工具真正的参数一一对应（手写参数格式的工具也要核对）
+		var data any
+		switch info.Name {
+		case NameReadAttachment:
+			data = map[string]int{"MaxLines": readAttachmentMaxLines}
+		case NameLookupVendorDocs:
+			data = map[string]any{"Products": []struct {
+				ID, Name string
+				ShowName bool
+			}{}}
+		}
+		text := prompts.Tool(info.Name, data)
+		var names []string
+		collectPropertyNames(params, &names)
+		sort.Strings(names)
+		want := append([]string{}, text.Order...)
+		sort.Strings(want)
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Errorf("工具 %s 的参数 %v 和说明文件里的 %v 对不上", info.Name, names, want)
+		}
 	}
+}
+
+// collectPropertyNames 列出 JSON Schema 里全部参数名（包括数组里每一项的字段）。
+func collectPropertyNames(s *jsonschema.Schema, out *[]string) {
+	if s == nil {
+		return
+	}
+	if s.Properties != nil {
+		for pair := s.Properties.Oldest(); pair != nil; pair = pair.Next() {
+			*out = append(*out, pair.Key)
+			collectPropertyNames(pair.Value, out)
+		}
+	}
+	collectPropertyNames(s.Items, out)
 }

@@ -43,7 +43,7 @@ func TestChatPromptGolden(t *testing.T) {
 	carried := carryEvidence([]Message{reply, {ID: 3, Role: RoleUser}, older}, evidence.NewRecorder(), loc)
 	prompttest.Golden(t, "carried-evidence", carried.Prompt)
 
-	probe := &knowledgeProbe{titles: []string{"- 《值班手册》", "- 《主机清单》"}}
+	probe := &knowledgeProbe{titles: []string{"值班手册", "主机清单"}}
 	prompttest.Golden(t, "knowledge-hint", probe.hint())
 	prompttest.Golden(t, "attachment-only-note", attachmentOnlyNote)
 }

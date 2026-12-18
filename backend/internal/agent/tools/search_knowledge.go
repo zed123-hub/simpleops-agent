@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -16,11 +15,11 @@ import (
 
 // searchKnowledgeInput 是 search_knowledge 的参数。
 type searchKnowledgeInput struct {
-	Query   string `json:"query" jsonschema_description:"检索词或问题，例如：磁盘满了怎么处理、crond.service、OOMKilled"`
-	Service string `json:"service,omitempty" jsonschema_description:"可选。只看适用于某个服务的文档，例如 order、nginx；不确定时不要填"`
-	TopK    int    `json:"top_k,omitempty" jsonschema_description:"最多返回几段，默认按知识库设置（一般 5 段），最大 8"`
+	Query   string `json:"query"`
+	Service string `json:"service,omitempty"`
+	TopK    int    `json:"top_k,omitempty"`
 	// Environment 为空是当前环境；填了别的环境就查那个环境的环境库 + 项目通用库（crossenv.go）
-	Environment string `json:"environment,omitempty" jsonschema_description:"可选。要查同一项目别的环境的资料（例如那个环境的参数、设定）时填那个环境的 ID，不填就是当前环境"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // knowledgeHit 是返回给模型的一个命中片段。自家知识库的字段最全；外部知识库（MCP）只有来源、标题、地址和正文。
@@ -51,11 +50,7 @@ const outdatedWarning = "这篇文档已超过核实周期没有核实，内容�
 
 // newSearchKnowledgeTool 创建“检索知识库”工具。
 func newSearchKnowledgeTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameSearchKnowledge,
-		"在本项目的知识库（运维手册、架构说明、已审核的故障复盘等）里检索相关段落。"+
-			"问到处理步骤、项目约定、架构、历史经验时使用。每个命中段落都有自己的证据编号。"+
-			"默认查当前环境的环境库和项目通用库（library 字段说明来自哪个库）；要查别的环境的资料，用 environment 参数。"+
-			"环境库和通用库说法不一致时以环境库为准。接了几个知识库时会一起查，source 字段说明来自哪个知识库。",
+	return inferTool(NameSearchKnowledge, nil,
 		func(ctx context.Context, in searchKnowledgeInput) (Output, error) {
 			there, denied := rc.enter(ctx, in.Environment, NameSearchKnowledge, evidence.Evidence{
 				Kind: evidence.KindKnowledge, Title: "知识库检索", Query: in.Query})

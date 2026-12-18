@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件是 load_skill 工具：让 Agent 按适用场景自己加载技能。
@@ -48,21 +49,21 @@ func (t *loadSkillTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	for _, s := range t.skills {
 		names = append(names, s.Name)
 	}
+	text := prompts.Tool(NameLoadSkill, nil)
 	params := map[string]any{
 		"type":     "object",
 		"required": []string{"name"},
 		"properties": map[string]any{
 			"name": map[string]any{
 				"type":        "string",
-				"description": "要加载的技能名，必须是系统提示词“可按需加载的技能”里列出的名字",
+				"description": text.Param("name"),
 				"enum":        names,
 			},
 		},
 	}
 	return &schema.ToolInfo{
-		Name: NameLoadSkill,
-		Desc: "加载一个技能：运维人员写好的某类问题的排查步骤。用户的问题和系统提示词“可按需加载的技能”里某个技能的适用场景相关时，" +
-			"在调用其它工具之前先调用它取回全文，再按步骤用其它工具查证。技能本身不是证据，不能用来证明系统状态。",
+		Name:        NameLoadSkill,
+		Desc:        text.Desc,
 		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(inputSchema(params)),
 	}, nil
 }

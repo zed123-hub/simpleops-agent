@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/connector/prometheus"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -31,25 +30,22 @@ const NameQueryLogs = "query_logs"
 
 // queryLogsInput 是 query_logs 的参数（字段说明会原样告诉模型）。
 type queryLogsInput struct {
-	Labels   map[string]string `json:"labels,omitempty" jsonschema_description:"按标签筛选日志，例如 {\"host\":\"web-01\"} 或 {\"app\":\"api\"}，值要完全一致。主机的日志标签见资源清单（log_labels）。不写 query 时至少要给一个"`
-	Contains []string          `json:"contains,omitempty" jsonschema_description:"日志行里必须都出现的关键字，不区分大小写，例如 [\"timeout\"]"`
-	Level    string            `json:"level,omitempty" jsonschema_description:"只看错误填 error，看警告和错误填 warn，不限就不填"`
-	Mode     string            `json:"mode,omitempty" jsonschema_description:"lines（默认）：看日志内容；count：按时间统计行数，看什么时候开始变多"`
-	Query    string            `json:"query,omitempty" jsonschema_description:"可选：直接写日志系统自己的查询语句（Loki 用 LogQL），用来写上面几项表达不了的条件，例如 JSON 字段过滤。填了就忽略 labels、contains、level、mode"`
-	Start    string            `json:"start,omitempty" jsonschema_description:"开始时间。支持 RFC3339（如 2026-12-07T15:00:00+09:00）或相对时间（如 now-1h）。留空表示结束时间往前 1 小时，最长查 7 天"`
-	End      string            `json:"end,omitempty" jsonschema_description:"结束时间，写法同 start，留空表示现在"`
-	SourceID string            `json:"source_id,omitempty" jsonschema_description:"要查的日志来源的 ID。环境里只有一个日志来源时可以不填"`
-	Title    string            `json:"title,omitempty" jsonschema_description:"用一句话说明这次查的是什么（和答复用同一种语言），例如：web-01 最近一小时的错误日志。会显示在来源列表里"`
+	Labels   map[string]string `json:"labels,omitempty"`
+	Contains []string          `json:"contains,omitempty"`
+	Level    string            `json:"level,omitempty"`
+	Mode     string            `json:"mode,omitempty"`
+	Query    string            `json:"query,omitempty"`
+	Start    string            `json:"start,omitempty"`
+	End      string            `json:"end,omitempty"`
+	SourceID string            `json:"source_id,omitempty"`
+	Title    string            `json:"title,omitempty"`
 	// Environment 为空是当前环境（crossenv.go）
-	Environment string `json:"environment,omitempty" jsonschema_description:"可选。查同一项目别的环境的日志时填那个环境的 ID，不填就是当前环境"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // newQueryLogsTool 创建“查询日志”工具。
 func newQueryLogsTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameQueryLogs,
-		"查询当前环境登记的日志系统（只读）。按标签、关键字、级别和时间段筛选，返回按相似行归并后的模式"+
-			"（次数、级别、首末时间、最新一行）、各级别行数和最近的若干行原文（最多取最新的 500 行）；"+
-			"mode=count 时按时间统计行数。不填 start 默认查最近 1 小时。查不到时会附上这段时间有哪些标签和值，照着改条件再查。",
+	return inferTool(NameQueryLogs, nil,
 		func(ctx context.Context, in queryLogsInput) (Output, error) {
 			there, denied := rc.enter(ctx, in.Environment, NameQueryLogs, evidence.Evidence{
 				Kind: evidence.KindLogs, Title: firstNonEmpty(in.Title, "查询日志"), Query: in.Query})

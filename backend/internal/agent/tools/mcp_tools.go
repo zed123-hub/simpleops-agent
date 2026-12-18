@@ -16,6 +16,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 	"github.com/zed123-hub/simpleops-agent/internal/textclean"
 )
@@ -102,7 +103,8 @@ func linkMiddleware(rc *runContext, server inventory.MCPServer) *inventory.Middl
 
 // Info 把 MCP 工具的说明和参数格式转换成 Eino 的工具信息。
 func (t *mcpTool) Info(_ context.Context) (*schema.ToolInfo, error) {
-	desc := fmt.Sprintf("【%s 提供的 MCP 工具 %s】%s", t.server.Name, t.tool.Name, truncate(t.tool.Description, 1000))
+	desc := prompts.Render("tools/mcp-tool.tmpl", map[string]string{
+		"Server": t.server.Name, "Tool": t.tool.Name, "Desc": truncate(t.tool.Description, 1000)})
 	return &schema.ToolInfo{
 		Name:        t.name,
 		Desc:        desc,

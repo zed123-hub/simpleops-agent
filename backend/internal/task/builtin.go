@@ -14,6 +14,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件是内置任务“新故障自动调查”：以前写死在故障服务里的自动调查，现在每个环境显示成一个任务。
@@ -34,11 +35,8 @@ const builtinDailyLimit = 50
 
 const investigationName = "新故障自动调查"
 
-const investigationInstructions = "环境里出现新故障时（告警归并之后，同一根因只算一次），等同一批告警到齐，" +
-	"自动用只读工具调查一次：查告警对象的现状、可能的原因、影响范围，给出建议，结论按环境通知规则里的“调查完成”发给负责人。\n\n" +
-	"故障恢复后又发生时，同一故障隔一段时间（默认 4 小时）最多再自动调查一次。\n" +
-	"在故障页面点“开始调查”“重新调查”不受“每天最多”限制，也不算次数。\n" +
-	"维护静默期间的告警不调查。"
+// investigationInstructions 是内置任务“新故障自动调查”的说明（prompts/task/builtin-investigation.md）。
+var investigationInstructions = prompts.Text("task/builtin-investigation.md")
 
 // ensureBuiltin 返回环境的内置任务，还没有就建一个（启用，上限取故障调查的设置）。
 // 多个请求同时建时靠唯一索引 tasks_builtin 只留一个。

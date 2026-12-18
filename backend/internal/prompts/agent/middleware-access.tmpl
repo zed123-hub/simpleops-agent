@@ -1,0 +1,5 @@
+{{- /* 中间件后面“——”之后的说明：Agent 能不能查、怎么查。几种办法用“，或”连起来。 */ -}}
+{{- $none := true -}}
+{{- if .Prometheus}}用 query_prometheus 查询{{$none = false}}{{else if .LogSource}}用 query_logs 查日志{{$none = false}}{{end -}}
+{{- range .MCPServers}}{{if not $none}}，或{{end}}通过 MCP 接入 {{.}} 查询{{$none = false}}{{end -}}
+{{- if $none}}{{if .Grafana}}只用于给证据生成链接，Agent 无法直接查询{{else}}只登记了名字，Agent 无法直接查询{{end}}{{end -}}

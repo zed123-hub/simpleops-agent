@@ -1,6 +1,7 @@
 # SimpleOps Agent 常用命令。在项目根目录执行 make <目标>。
 #
 #   make test      运行后端测试（需要 PostgreSQL：设置 SIMPLEOPS_TEST_DATABASE_URL，见 internal/storage/storagetest）
+#   make prompts-update   改了 backend/internal/prompts 里的提示词后，重新生成提示词快照（见那里的 README.md）
 #   make build     打包前端并编译后端（当前系统）：simpleops-server（网页编在里面）和 simpleops-check
 #   make dev       本机开发：启动 Agent 后端（演示模型）；前端另开终端执行 make web-dev
 #   make package   试打 Linux 安装包（tar.gz、rpm、deb）到 dist/，需要先装 GoReleaser
@@ -8,10 +9,17 @@
 #
 # 知识库平台 SimpleOps Knowledge 在自己的仓库（zed123-hub/simpleops-knowledge）里开发。
 
-.PHONY: test build backend web web-dev dev package tar clean
+.PHONY: test prompts-update build backend web web-dev dev package tar clean
 
 test:
 	cd backend && go vet ./... && go test ./...
+
+# 提示词快照在用到提示词的各个包的 testdata/prompt-golden/ 下。只有这些包认 -update-prompts 参数，所以按包列出来。
+# chat 包的附件快照要连数据库才会跑，和 make test 一样要设 SIMPLEOPS_TEST_DATABASE_URL。
+PROMPT_PKGS = ./internal/agent/... ./internal/chat ./internal/devwork ./internal/incident ./internal/skill ./internal/task ./internal/vision
+
+prompts-update:
+	cd backend && go test -count=1 $(PROMPT_PKGS) -update-prompts && go test -count=1 ./internal/prompts $(PROMPT_PKGS)
 
 backend:
 	cd backend && go build -o ../bin/simpleops-server ./cmd/simpleops-server && go build -o ../bin/simpleops-check ./cmd/simpleops-check

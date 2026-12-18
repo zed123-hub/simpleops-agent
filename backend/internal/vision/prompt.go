@@ -3,24 +3,17 @@ package vision
 import (
 	"strings"
 	"unicode/utf8"
+
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
-// systemPrompt 让模型按固定格式输出。格式用加粗的小标题而不是 Markdown 标题：
+// systemPrompt 让模型按固定格式输出（prompts/vision/system.md）。格式用加粗的小标题而不是 Markdown 标题：
 // 识别结果要插进文档中间，用 # 标题会打乱文档原来的目录和切块。
-const systemPrompt = `你是运维知识库的“图片理解”助手。把用户给的一张图片转成可以检索的文字。
-严格按下面的格式输出，没有内容的部分整段省略，不要输出格式以外的任何话：
+var systemPrompt = prompts.Text("vision/system.md")
 
-**图片类型**：从“截图、照片、架构图、流程图、拓扑图、时序图、表格、监控图表、文档扫描页、其他”里选一个，可以补充几个字。
-**描述**：用 2～5 句话说明图片表达了什么：关键对象、数值、状态、趋势、异常。只写图里看得到的，不要猜测图外的信息。
-**图里的文字**：按阅读顺序原样抄下图里的所有文字，保留原来的语言，不要翻译、不要改写；表格用 Markdown 表格；看不清的地方写“[看不清]”。文档扫描页要完整抄下全部正文。
-**流程图**：只有流程图、架构图、拓扑图、时序图才写这一部分：用一个 mermaid 代码块（` + "```mermaid" + `）画出节点和连线，节点文字和图里一致。`
-
-// userPrompt 是随图片一起发的说明：图片从哪来、原文里的说明文字，帮模型理解上下文。
+// userPrompt 是随图片一起发的说明（prompts/vision/user.tmpl）：图片从哪来、原文里的说明文字，帮模型理解上下文。
 func userPrompt(hint string) string {
-	if strings.TrimSpace(hint) == "" {
-		return "请按格式识别这张图片。"
-	}
-	return "请按格式识别这张图片。" + strings.TrimSpace(hint)
+	return prompts.Render("vision/user.tmpl", map[string]string{"Hint": strings.TrimSpace(hint)})
 }
 
 // maxTextRunes 是一张图的识别结果最多保留多少字（扫描页正文较长，留得宽一些）。

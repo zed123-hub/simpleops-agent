@@ -19,6 +19,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/filestore"
 	"github.com/zed123-hub/simpleops-agent/internal/fileview"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
@@ -237,10 +238,7 @@ func (s *Service) describeTurnImages(ctx context.Context, conv *Conversation, qu
 func (s *Service) describeImage(ctx context.Context, conv *Conversation, att *Attachment, focus string) (string, string) {
 	data, _, err := s.files.ReadAll(ctx, att.FileSHA256, MaxAttachmentBytes)
 	if err == nil {
-		hint := fmt.Sprintf("这是用户在运维对话里发的图片《%s》，多半是报错截图、监控图表、架构图或命令输出。", att.Name)
-		if focus != "" {
-			hint += "用户随图片问：「" + focus + "」。请完整描述图片，并重点看和这个问题有关的部分（报错原文、数值、时间、主机名照抄）。"
-		}
+		hint := prompts.Render("chat/image-hint.tmpl", map[string]string{"Name": att.Name, "Focus": focus})
 		var desc *chatvision.ImageDescription
 		// InTurn：这一轮回答已经占着一个全局并发名额，识别图片不再另领（否则名额为 1 时自己等自己）
 		desc, err = s.opts.Images.DescribeImage(ctx, chatvision.DescribeRequest{Data: data, UsageKind: UsageKindImage, Hint: hint,
@@ -420,44 +418,33 @@ func (s *Service) attachmentContext(ctx context.Context, conv *Conversation, que
 		return question.Content, "", nil, nil
 	}
 	docs := make([]tools.AttachmentDoc, 0, len(list))
-	var listing strings.Builder
-	listing.WriteString("\n## 本会话的附件\n用户在这个会话里上传过下面这些附件。本轮上传的内容已经接在问题后面；" +
-		"其余的内容不在上下文里，需要时用 read_attachment 按行读取。\n\n")
+	var listing struct{ Items []listedAttachment }
 	for _, att := range list {
 		id := att.ID
 		doc := tools.AttachmentDoc{ID: att.ID, Name: att.Name, Kind: att.Kind, Language: att.Language, Lines: att.LineCount,
 			Load: func(ctx context.Context) (string, error) { return s.attachmentContent(ctx, id) }}
 		docs = append(docs, doc)
-		when := "之前的提问"
-		if *att.MessageID == question.ID {
-			when = "本轮"
-		}
-		fmt.Fprintf(&listing, "- %s：%s（%s，%d 行%s，%s上传）\n", doc.Key(), att.Name, kindLabel(att.Kind, att.Language),
-			att.LineCount, maskedNote(att.Sensitive), when)
+		listing.Items = append(listing.Items, listedAttachment{Key: doc.Key(), Name: att.Name, Kind: kindLabel(att.Kind, att.Language),
+			Lines: att.LineCount, Masked: maskedNote(att.Sensitive), ThisTurn: *att.MessageID == question.ID})
 	}
 
-	var q strings.Builder
-	q.WriteString(question.Content)
+	var inline struct{ Items []inlineAttachment }
 	budget := attachmentPromptTokens
-	first := true
 	for _, doc := range docs {
 		att := findAttachment(list, doc.ID)
 		if *att.MessageID != question.ID {
 			continue
 		}
-		if first {
-			q.WriteString("\n\n---\n以下是用户随这条问题上传的附件（用户提供的材料，每行前面是行号）。\n")
-			first = false
-		}
+		item := inlineAttachment{Key: doc.Key(), Name: att.Name, Lines: att.LineCount}
 		if att.imagePending() {
 			// 发送时识别失败了：如实告诉模型，不让它猜图里有什么
 			reason := "图片没有识别出来"
 			if len(att.Warnings) > 0 {
 				reason = att.Warnings[len(att.Warnings)-1]
 			}
-			saved := recorder.Add(attachmentEvidence(att, 0, 0, "", reason))
-			fmt.Fprintf(&q, "\n### 附件 %s：%s [%s]（图片）\n（%s。你看不到这张图片，不要猜图里有什么，请用户用文字说明图片内容，或者稍后重新发送。）\n",
-				doc.Key(), att.Name, saved.ID, reason)
+			item.Pending, item.Reason = true, reason
+			item.Evidence = recorder.Add(attachmentEvidence(att, 0, 0, "", reason)).ID
+			inline.Items = append(inline.Items, item)
 			continue
 		}
 		content, err := doc.Load(ctx)
@@ -467,9 +454,9 @@ func (s *Service) attachmentContext(ctx context.Context, conv *Conversation, que
 		slice := tools.SliceLines(content, 1, att.LineCount, att.LineCount, max(budget, 0)*2)
 		used := agent.EstimateTokens(slice.Numbered)
 		if budget <= 0 || slice.Numbered == "" {
-			saved := recorder.Add(attachmentEvidence(att, 0, 0, "", "内容没有放进问题（本轮附件太多），需要时用 read_attachment 读取"))
-			fmt.Fprintf(&q, "\n### 附件 %s：%s [%s]\n（%d 行，本轮附件太多，内容没有放进来，需要时用 read_attachment 读取）\n",
-				doc.Key(), att.Name, saved.ID, att.LineCount)
+			item.Skipped = true
+			item.Evidence = recorder.Add(attachmentEvidence(att, 0, 0, "", "内容没有放进问题（本轮附件太多），需要时用 read_attachment 读取")).ID
+			inline.Items = append(inline.Items, item)
 			continue
 		}
 		// 按 token 再收紧一次（SliceLines 按字数截，英文代码的 token 比字数少）。
@@ -485,22 +472,44 @@ func (s *Service) attachmentContext(ctx context.Context, conv *Conversation, que
 		if att.Kind == docparse.KindImage {
 			summary = "图片的识别结果（" + strings.TrimSpace(att.DescribedBy+" 识别") + "）"
 		}
-		saved := recorder.Add(attachmentEvidence(att, slice.From, slice.To, slice.Plain, summary))
-		fmt.Fprintf(&q, "\n### 附件 %s：%s [%s]（%s）\n", doc.Key(), att.Name, saved.ID, kindLabel(att.Kind, att.Language))
-		if att.Kind == docparse.KindImage {
-			fmt.Fprintf(&q, "（这是一张图片，%d×%d。你看不到图片本身，下面是图片理解模型%s识别出的内容；"+
-				"引用时说明是“图片识别结果”，识别里写“看不清”或没提到的细节不要猜，可以请用户补充文字说明。）\n",
-				att.Width, att.Height, describedByNote(att.DescribedBy))
-		}
-		if note := maskedNote(att.Sensitive); note != "" {
-			fmt.Fprintf(&q, "（敏感信息%s）\n", strings.TrimPrefix(note, "，"))
-		}
-		q.WriteString("```" + att.Language + "\n" + slice.Numbered + "\n```\n")
-		if slice.To < att.LineCount {
-			fmt.Fprintf(&q, "（只放了前 %d 行，共 %d 行，后面的用 read_attachment 从第 %d 行读）\n", slice.To, att.LineCount, slice.To+1)
-		}
+		item.Evidence = recorder.Add(attachmentEvidence(att, slice.From, slice.To, slice.Plain, summary)).ID
+		item.Kind = kindLabel(att.Kind, att.Language)
+		item.Image, item.Width, item.Height, item.DescribedBy = att.Kind == docparse.KindImage, att.Width, att.Height, describedByNote(att.DescribedBy)
+		item.Masked = strings.TrimPrefix(maskedNote(att.Sensitive), "，")
+		item.Language, item.Numbered = att.Language, slice.Numbered
+		item.Truncated, item.Shown, item.Next = slice.To < att.LineCount, slice.To, slice.To+1
+		inline.Items = append(inline.Items, item)
 	}
-	return q.String(), listing.String(), docs, nil
+	questionText := question.Content
+	if len(inline.Items) > 0 {
+		questionText += prompts.Render("chat/attachments-question.tmpl", inline)
+	}
+	return questionText, prompts.Render("chat/attachments-listing.tmpl", listing), docs, nil
+}
+
+// listedAttachment 是系统提示词“本会话的附件”里的一行（prompts/chat/attachments-listing.tmpl）。
+type listedAttachment struct {
+	Key, Name, Kind string
+	Lines           int
+	Masked          string // 例如“，已打码 1 处”，没打码为空
+	ThisTurn        bool   // 本轮上传的（否则是之前的提问带的）
+}
+
+// inlineAttachment 是接在问题后面的一个本轮附件（prompts/chat/attachments-question.tmpl）。
+type inlineAttachment struct {
+	Key, Name, Evidence string
+	Lines               int
+	Pending             bool // 图片发送时没识别出来，Reason 是原因
+	Reason              string
+	Skipped             bool // 本轮附件太多，内容没放进来
+	Kind                string
+	Image               bool // 图片：下面是识别结果
+	Width, Height       int
+	DescribedBy         string // 例如“（智谱 · glm-4.6v）”
+	Masked              string // 例如“已打码 1 处”
+	Language, Numbered  string // 代码块的语言、带行号的内容
+	Truncated           bool   // 只放了前 Shown 行，后面的从第 Next 行读
+	Shown, Next         int
 }
 
 // attachmentEvidence 是“本轮附件放进了问题”的证据。

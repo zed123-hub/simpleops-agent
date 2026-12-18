@@ -16,6 +16,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // Notice 是一次故障通知要用到的信息，由 buildMessage 按事件排成 notify.Message，再按环境的通知规则发出去。
@@ -148,61 +149,55 @@ func sourceLines(report *evidence.SourceReport, loc *time.Location, siteLink str
 	return lines
 }
 
-// buildQuestion 生成自动调查时交给 Agent 的问题：告警的全部信息 + 调查要求。
+// buildQuestion 生成自动调查时交给 Agent 的问题（prompts/incident/investigation.tmpl）：告警的全部信息 + 调查要求。
 // 重新调查时（run.Round > 1）同一个调查会话里已经有上次的问答，要求 Agent 重新查现在的状态再和上次对比，不能照抄上次的结论。
 func buildQuestion(inc *Incident, alerts []RelatedAlert, run investigationRun, loc *time.Location) string {
-	var b strings.Builder
+	type alert struct {
+		N                                  int
+		Line, SourceID, Start, Description string
+		Labels                             string
+	}
+	data := struct {
+		Kind                                      string // grouped / new（第一次调查）、escalated / refire / manual（重新调查）
+		AlertCount, Round, FiredCount             int
+		ID                                        uint
+		AlertName, Severity, SourceID             string
+		Title, Description, Target, Start, Labels string  // Title 和告警名一样时为空
+		Alerts                                    []alert // 只有一条告警时为空
+	}{AlertCount: len(alerts), Round: run.Round, FiredCount: inc.FiredCount, ID: inc.ID,
+		AlertName: inc.AlertName, Severity: inc.Severity, SourceID: inc.SourceID,
+		Description: inc.Description, Target: inc.Target, Start: inc.FirstSeenAt.In(loc).Format("2006-01-02 15:04:05 MST")}
 	switch {
 	case run.Round <= 1 && len(alerts) > 1:
-		fmt.Fprintf(&b, "【告警自动调查】刚收到 %d 条告警，按规则归在同一条故障下（同一对象、前后几分钟内），可能是同一个原因，请一起调查。\n\n", len(alerts))
+		data.Kind = "grouped"
 	case run.Round <= 1:
-		b.WriteString("【告警自动调查】刚收到一条告警，请调查。\n\n")
+		data.Kind = "new"
 	case run.Reason == ReasonEscalated:
-		fmt.Fprintf(&b, "【告警自动调查 · 第 %d 次】这条故障之前调查过（见上面的对话），之后又归并进了级别更高的告警（见下面的告警列表）。"+
-			"请重新查现在的情况，不要直接沿用上次的结论；查完和上次对比，说明新告警和原来的是不是同一个原因。\n\n", run.Round)
+		data.Kind = "escalated"
 	case run.Reason == ReasonRefire:
-		fmt.Fprintf(&b, "【告警自动调查 · 第 %d 次】这条告警之前调查过（见上面的对话），之后告警恢复，现在又发生了（累计报了 %d 次）。"+
-			"请重新查现在的情况，不要直接沿用上次的结论；查完和上次对比，指出哪些变了、哪些没变，是不是同一个原因。\n\n", run.Round, inc.FiredCount)
+		data.Kind = "refire"
 	default:
-		fmt.Fprintf(&b, "【告警自动调查 · 第 %d 次】这条告警之前调查过（见上面的对话），现在要求重新调查。"+
-			"请重新查现在的情况，不要直接沿用上次的结论；查完和上次对比，指出哪些变了、哪些没变。\n\n", run.Round)
+		data.Kind = "manual"
 	}
-	fmt.Fprintf(&b, "- 故障编号：#%d\n", inc.ID)
-	fmt.Fprintf(&b, "- 告警：%s（级别 %s，来源 %s）\n", inc.AlertName, inc.Severity, inc.SourceID)
 	if inc.Title != inc.AlertName {
-		fmt.Fprintf(&b, "- 说明：%s\n", inc.Title)
+		data.Title = inc.Title
 	}
-	if inc.Description != "" {
-		fmt.Fprintf(&b, "- 详细：%s\n", inc.Description)
-	}
-	if inc.Target != "" {
-		fmt.Fprintf(&b, "- 对象：%s\n", inc.Target)
-	}
-	fmt.Fprintf(&b, "- 开始时间：%s\n", inc.FirstSeenAt.In(loc).Format("2006-01-02 15:04:05 MST"))
 	if len(inc.Labels) > 0 {
-		b.WriteString("- 标签：" + formatMap(inc.Labels) + "\n")
+		data.Labels = formatMap(inc.Labels)
 	}
 	if len(alerts) > 1 {
-		fmt.Fprintf(&b, "\n这条故障下的全部 %d 条告警（归并规则只是按对象和时间猜的，也可能不是同一个原因，请核实）：\n", len(alerts))
 		for i, a := range alerts {
-			fmt.Fprintf(&b, "%d. %s，来源 %s，开始 %s", i+1, alertLine(a), a.SourceID, a.FirstSeenAt.In(loc).Format("01-02 15:04:05"))
+			item := alert{N: i + 1, Line: alertLine(a), SourceID: a.SourceID, Start: a.FirstSeenAt.In(loc).Format("01-02 15:04:05")}
 			if a.Description != "" && a.Description != a.Title {
-				b.WriteString("；详细：" + truncate(a.Description, 300))
+				item.Description = truncate(a.Description, 300)
 			}
 			if len(a.Labels) > 0 {
-				b.WriteString("；标签：" + formatMap(a.Labels))
+				item.Labels = formatMap(a.Labels)
 			}
-			b.WriteString("\n")
+			data.Alerts = append(data.Alerts, item)
 		}
 	}
-	b.WriteString(`
-请按下面的顺序调查，只依据查到的证据下结论：
-1. 先确认告警现在是否仍然存在、当前数值是多少；
-2. 找出最可能的原因（可以看指标趋势、相关主机和 Kubernetes 的状态、日志）；有多条告警时说明它们是不是同一个原因；
-3. 说明影响范围；
-4. 给出建议的处理步骤（你只有只读权限，需要执行的命令写成建议，由人来执行）。
-答复最前面用一两句话写结论。查不到的写“未能确认”，并说明还需要查什么。`)
-	return b.String()
+	return prompts.Render("incident/investigation.tmpl", data)
 }
 
 // formatMap 把标签排序后写成 k=v, k=v。

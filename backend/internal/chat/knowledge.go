@@ -9,6 +9,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/kbapi"
 	"github.com/zed123-hub/simpleops-agent/internal/knowledge"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 模型什么时候查知识库（由模型按需检索，先决定查不查再答，不答完再推翻，见 docs/design/12）：
@@ -22,18 +23,16 @@ import (
 // attachmentOnlyQuestion 是只发了附件、没写问题时记下的问题。
 const attachmentOnlyQuestion = "请看附件。"
 
-// attachmentOnlyNote 是只发了附件时交给模型的话（代替“请看附件。”）：
+// attachmentOnlyNote 是只发了附件时交给模型的话（代替“请看附件。”，prompts/chat/attachment-only.md）：
 // 当成新话题，说清楚附件是什么、问用户要做什么，不要接着上一轮的问题自己猜。
-const attachmentOnlyNote = "（用户这次只发了附件，没有写问题。）请把它当成一个新话题：先用几句话说清楚附件是什么、有哪些要点，" +
-	"然后问用户想用它做什么。不要猜用户的意图，不要接着回答之前的问题，也不要调用工具去查。" +
-	"如果上一轮还有没答完、没查完的问题，最后问一句要不要接着处理那个问题。"
+var attachmentOnlyNote = prompts.Text("chat/attachment-only.md")
 
 // 知识库提示最多列几篇文档。
 const maxHintDocuments = 3
 
 // knowledgeProbe 是按问题的关键词在知识库里粗查一次的结果。
 type knowledgeProbe struct {
-	titles     []string // 显示名，最多 maxHintDocuments 篇
+	titles     []string // 文档的显示名，最多 maxHintDocuments 篇
 	docIDs     []uint
 	titleMatch bool // 有文档的标题和问题对得上（问题里的词出现在标题里）
 }
@@ -67,7 +66,7 @@ func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, que
 		}
 		seen[h.DocumentID] = true
 		name := kbapi.DisplayName(h.Title, h.FileName)
-		probe.titles = append(probe.titles, "- 《"+name+"》")
+		probe.titles = append(probe.titles, name)
 		probe.docIDs = append(probe.docIDs, h.DocumentID)
 		if titleHasTerm(name, terms) {
 			probe.titleMatch = true
@@ -79,15 +78,12 @@ func (s *Service) probeKnowledge(ctx context.Context, scope inventory.Scope, que
 	return probe
 }
 
-// hint 是系统提示词里“知识库里可能相关的文档”那一段，提醒模型检索、读原文后再回答。
+// hint 是系统提示词里“知识库里可能相关的文档”那一段（prompts/chat/knowledge-hint.tmpl），提醒模型检索、读原文后再回答。
 func (p *knowledgeProbe) hint() string {
 	if p == nil || len(p.titles) == 0 {
 		return ""
 	}
-	return "\n## 知识库里可能相关的文档\n" +
-		"按问题的关键词粗略匹配到下面这些文档（只是标题，还没有读原文）：\n" + strings.Join(p.titles, "\n") + "\n" +
-		"“本会话之前查到的资料”里已经有答案时直接引用它；没有就先用 search_knowledge 检索并阅读原文，相关的以文档为准并标注 [E编号]。" +
-		"不相关就忽略，也不要在答复里提到这段提示。\n"
+	return prompts.Render("chat/knowledge-hint.tmpl", map[string][]string{"Titles": p.titles})
 }
 
 // noKnowledgePattern 匹配答复里“知识库里没有”一类的说法（英文界面时答复是英文，也认英文说法）。

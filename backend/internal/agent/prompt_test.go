@@ -7,6 +7,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 官方文档的规则只在本轮提供了 read_simpleops_docs 时出现；没有这个工具时提示词和以前一模一样。
@@ -30,7 +31,7 @@ func TestProductDocsRuleOnlyWithTool(t *testing.T) {
 			t.Fatalf("有官方文档工具时提示词里应有 %q", want)
 		}
 	}
-	if len(with)-len(without) != len(productDocsRule) {
+	if len(with)-len(without) != len(prompts.Text("agent/rule-product-docs.md"))+1 {
 		t.Fatal("有工具时只多出规则 18，别的都不变")
 	}
 }
@@ -104,6 +105,18 @@ func TestLogsGuideOnlyWithTool(t *testing.T) {
 			t.Fatalf("有 query_logs 时提示词里应有 %q", want)
 		}
 	}
+}
+
+// otherEnvironments 取出系统提示词里“其他环境”一节（没有这一节时返回空字符串）。
+func otherEnvironments(ts *tools.Toolset) string {
+	full := buildInstruction(&inventory.Project{ID: "demo", Name: "演示项目"},
+		&inventory.Environment{ID: "dev", Name: "开发环境", Timezone: "Asia/Tokyo"},
+		inventory.Scope{ProjectID: "demo", Environment: "dev"}, ts, AnswerLanguage{}, time.Now())
+	i := strings.Index(full, "\n## 其他环境（同一项目）\n")
+	if i < 0 {
+		return ""
+	}
+	return full[i:strings.Index(full, "\n## 工作规则\n")]
 }
 
 // “其他环境”一节：只有一个环境时不写；能跨环境查时列出环境和规则；没人看着时只写只查当前环境；隔离的环境写明查不了。

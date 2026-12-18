@@ -1,0 +1,12 @@
+{{- /* “一句话建任务”的提问（系统提示词是 draft-system.md）。 */ -}}
+{{template "task/time-context.tmpl" .Time}}
+
+现有技能：
+{{- range .Skills}}
+- {{.Name}}：{{.Description}}
+{{- else}}
+（没有）
+{{- end}}
+
+这句话是：
+{{.Text}}

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件把前几轮答复里引用过的资料带到这一轮。
@@ -94,54 +95,57 @@ func carryEvidence(newestFirst []Message, recorder *evidence.Recorder, loc *time
 		return out
 	}
 
-	var b strings.Builder
-	b.WriteString("\n## 本会话之前查到的资料\n")
-	b.WriteString("下面是前几轮回答时查到、并在答复里引用过的资料，已经换成本轮的编号（历史答复里的编号也换成了这些），" +
-		"凭记忆回答时直接引用它们的编号。知识库和附件的内容不会自己变；指标、命令等查询结果是当时的值，引用时写明“截至几点”，" +
-		"问现在的情况要重新查。这里没有的内容，不代表知识库里没有：需要时用 search_knowledge 检索。\n")
 	// 官方文档是产品说明，不是本环境的资料：排在后面单独成组，不和生产资料编在一起
-	var docs []entry
+	var data struct{ Items, Docs []carriedItem }
 	for _, e := range added {
 		if e.item.Kind == evidence.KindProductDoc {
-			docs = append(docs, e)
+			data.Docs = append(data.Docs, newCarriedItem(e.item, e.turns, loc))
 			continue
 		}
-		writeCarried(&b, e.item, e.turns, loc)
+		data.Items = append(data.Items, newCarriedItem(e.item, e.turns, loc))
 	}
-	if len(docs) > 0 {
-		b.WriteString("\n**以下是 SimpleOps 官方文档：产品使用说明，不是本环境的资料，里面的主机、IP、配置都是示例。**\n")
-		for _, e := range docs {
-			writeCarried(&b, e.item, e.turns, loc)
-		}
-	}
-	out.Prompt = b.String()
+	out.Prompt = prompts.Render("chat/carried-evidence.tmpl", data)
 	return out
 }
 
-// writeCarried 把一条沿用的资料写进提示词。
-func writeCarried(b *strings.Builder, item evidence.Evidence, turns string, loc *time.Location) {
-	when := item.QueriedAt.In(loc).Format("15:04")
-	fmt.Fprintf(b, "\n### [%s] %s（%s %s 查到）\n", item.ID, item.Title, turns, when)
+// carriedItem 是写进提示词的一条沿用的资料（prompts/chat/carried-evidence.tmpl）。
+type carriedItem struct {
+	ID, Title, Turns, When string
+	// Document 为 true 是知识库、附件、官方文档这类内容不会自己变的资料，Body 是正文；
+	// 否则是查询结果，Query 是查询，Body 是当时的结果。
+	Document   bool
+	HasLocator bool   // 知识库：摘要里有位置（Locator）
+	Locator    string // 例如“第 1 版，主机清单!A3:H22”
+	Path       string // 知识库路径
+	ProductDoc bool   // 官方文档：DocSummary 是版本和来源，例如“v1.0.0 · GitHub”
+	DocSummary string
+	Query      string
+	Body       string
+}
+
+func newCarriedItem(item evidence.Evidence, turns string, loc *time.Location) carriedItem {
+	c := carriedItem{ID: item.ID, Title: item.Title, Turns: turns, When: item.QueriedAt.In(loc).Format("15:04")}
 	switch item.Kind {
 	case evidence.KindKnowledge, evidence.KindAttachment, evidence.KindProductDoc:
+		c.Document = true
 		if item.Summary != "" && item.Kind == evidence.KindKnowledge {
 			// 摘要开头是“第 N 版，位置：……”，只取位置部分
 			if head, _, ok := strings.Cut(item.Summary, "："); ok {
-				fmt.Fprintf(b, "（%s）\n", strings.TrimPrefix(head, "⚠ 可能过期。"))
+				c.HasLocator, c.Locator = true, strings.TrimPrefix(head, "⚠ 可能过期。")
 			}
 		}
-		if item.Knowledge != nil && item.Knowledge.Path != "" {
-			fmt.Fprintf(b, "知识库路径：%s\n", item.Knowledge.Path)
+		if item.Knowledge != nil {
+			c.Path = item.Knowledge.Path
 		}
 		if item.ProductDoc != nil {
-			fmt.Fprintf(b, "（%s）\n", item.Summary) // 例如“v1.0.0 · GitHub”
+			c.ProductDoc, c.DocSummary = true, item.Summary
 		}
-		b.WriteString(truncateRunes(firstNonEmptyText(item.Detail, item.Summary), carriedKBRunes))
+		c.Body = truncateRunes(firstNonEmptyText(item.Detail, item.Summary), carriedKBRunes)
 	default:
-		fmt.Fprintf(b, "查询：%s\n结果：%s", truncateRunes(item.Query, 300),
-			truncateRunes(firstNonEmptyText(item.Detail, item.Summary), carriedDataRunes))
+		c.Query = truncateRunes(item.Query, 300)
+		c.Body = truncateRunes(firstNonEmptyText(item.Detail, item.Summary), carriedDataRunes)
 	}
-	b.WriteString("\n")
+	return c
 }
 
 // citedIDs 是一条答复引用过的编号：来源里记着（Cited）；没记的旧答复从正文里找。

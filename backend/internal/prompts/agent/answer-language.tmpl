@@ -1,0 +1,8 @@
+{{- /* 答复用什么语言：有人提问时跟着提问的语言（看不出时按界面语言），没人提问时按环境设定。 */ -}}
+{{- if .FollowQuestion -}}
+- 用用户这一次提问所用的语言回答：用中文问就用中文答，用英文问就用英文答（Reply in the language of the user's question）；用户明确要求用某种语言时照要求。问题里看不出是什么语言（只有附件、命令、日志、报错）时用{{if .English}}英文{{else}}中文{{end}}。{{text "agent/keep-original.md"}}调用工具时 title 参数（来源列表里显示的那句说明）也用答复的语言写。
+{{- else if .English -}}
+- 用英文回答（Answer in English: this environment is set to answer in English）。{{text "agent/keep-original.md"}}调用工具时 title 参数（来源列表里显示的那句说明）也用英文写，例如 Check disk usage on vm-01。
+{{- else -}}
+- 使用中文。
+{{- end -}}

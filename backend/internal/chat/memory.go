@@ -14,6 +14,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件是会话的记忆：每次提问发给模型的是“较早内容的摘要 + 最近的原话”。
@@ -98,7 +99,7 @@ func (s *Service) memoryContext(ctx context.Context, conv *Conversation, beforeI
 				for _, att := range list {
 					names = append(names, fmt.Sprintf("A%d %s", att.ID, att.Name))
 				}
-				content += "\n（这条提问带了附件：" + strings.Join(names, "、") + "）"
+				content += prompts.Render("chat/history-attachments.tmpl", map[string][]string{"Names": names})
 			}
 			history = append(history, schema.UserMessage(content))
 		case RoleAssistant:
@@ -117,16 +118,13 @@ func (s *Service) memoryContext(ctx context.Context, conv *Conversation, beforeI
 	return memoryPrompt(conv.MemorySummary) + carried.Prompt, history, nil
 }
 
-// memoryPrompt 是系统提示词里“较早内容的摘要”那一段。
+// memoryPrompt 是系统提示词里“较早内容的摘要”那一段（prompts/chat/memory-summary.tmpl）。
 func memoryPrompt(summary string) string {
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
 		return ""
 	}
-	return "\n## 本会话较早内容的摘要\n" +
-		"这个会话比较长，较早的对话原话已经不在上下文里，下面是它们的摘要。" +
-		"摘要里的数字和状态是当时查到的，回答现在的情况时要重新查询，不要直接当成现状；" +
-		"摘要没有证据编号，需要引用时重新查询取得证据。\n\n" + summary + "\n"
+	return prompts.Render("chat/memory-summary.tmpl", map[string]string{"Summary": summary})
 }
 
 // scheduleFold 回答结束后在后台检查要不要压缩记忆。同一个会话同时只跑一个。
@@ -259,24 +257,16 @@ func pickFold(pending []Message, budget int) []Message {
 }
 
 // foldSystemPrompt 是生成摘要时的系统提示词。
-const foldSystemPrompt = "你是运维对话的记录员，负责把一段较早的对话压缩成摘要，供之后继续这个对话时参考。只输出摘要本身。"
+var foldSystemPrompt = prompts.Text("chat/memory-fold-system.md")
 
-// foldPrompt 是生成摘要的提示词：旧摘要 + 这次要并进去的消息。
+// foldPrompt 是生成摘要的提示词（prompts/chat/memory-fold.tmpl）：旧摘要 + 这次要并进去的消息。
 func foldPrompt(previous string, fold []Message, maxChars int, loc *time.Location) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "请把“已有摘要”和“新加入的对话”合并成一份新的摘要，要求：\n"+
-		"1. 只写之后继续对话用得上的内容：用户想解决什么问题，涉及哪些主机、服务或资源，已经查明的结论和依据，"+
-		"做过的判断或决定，还没解决或说好稍后再看的事项；\n"+
-		"2. 写到数字、状态时注明是什么时候查到的（例如“截至 12-09 10:20，/var 使用率 92%%”），这些是当时的情况；\n"+
-		"3. 不要写证据编号（[E1] 这类），不要编造对话里没有的内容，不要写客套话，不要重复已有摘要里过时的内容；\n"+
-		"4. 用中文分条写，总长度不超过 %d 字。\n\n", maxChars)
-	b.WriteString("## 已有摘要\n")
-	if strings.TrimSpace(previous) == "" {
-		b.WriteString("（无）\n")
-	} else {
-		b.WriteString(strings.TrimSpace(previous) + "\n")
-	}
-	b.WriteString("\n## 新加入的对话（按时间顺序）\n")
+	type message struct{ When, Who, Content string }
+	data := struct {
+		MaxChars int
+		Previous string
+		Messages []message
+	}{MaxChars: maxChars, Previous: strings.TrimSpace(previous)}
 	for _, m := range fold {
 		who := "助手"
 		if m.Role == RoleUser {
@@ -285,10 +275,10 @@ func foldPrompt(previous string, fold []Message, maxChars int, loc *time.Locatio
 				who += " " + m.AskedBy
 			}
 		}
-		fmt.Fprintf(&b, "[%s %s]\n%s\n\n", m.CreatedAt.In(loc).Format("01-02 15:04"), who,
-			clipMiddle(stripEvidenceRefs(m.Content), foldMessageChars))
+		data.Messages = append(data.Messages, message{When: m.CreatedAt.In(loc).Format("01-02 15:04"), Who: who,
+			Content: clipMiddle(stripEvidenceRefs(m.Content), foldMessageChars)})
 	}
-	return b.String()
+	return prompts.Render("chat/memory-fold.tmpl", data)
 }
 
 // clipMiddle 太长的文字只留开头和结尾（结论常在开头，建议常在结尾）。

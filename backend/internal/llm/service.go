@@ -21,6 +21,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/config"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
 )
@@ -691,7 +692,7 @@ func (s *Service) pingOnce(ctx context.Context, a *active) (TestResult, string) 
 	defer cancel()
 	start := time.Now()
 	reply, err := a.model.Generate(ctx,
-		[]*schema.Message{schema.UserMessage("这是连接测试，请只回复两个字母：OK")},
+		[]*schema.Message{schema.UserMessage(prompts.Text("llm/connection-test.md"))},
 		model.WithTools([]*schema.ToolInfo{pingTool}))
 	latency := time.Since(start).Milliseconds()
 	if err != nil {

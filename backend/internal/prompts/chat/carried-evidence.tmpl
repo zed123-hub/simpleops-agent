@@ -1,0 +1,33 @@
+{{/* 接在系统提示词后面（前面空一行）：前几轮引用过、带到本轮的资料，已经换成本轮的编号。 */}}
+## 本会话之前查到的资料
+下面是前几轮回答时查到、并在答复里引用过的资料，已经换成本轮的编号（历史答复里的编号也换成了这些），凭记忆回答时直接引用它们的编号。知识库和附件的内容不会自己变；指标、命令等查询结果是当时的值，引用时写明“截至几点”，问现在的情况要重新查。这里没有的内容，不代表知识库里没有：需要时用 search_knowledge 检索。
+{{- range .Items}}
+{{- template "chat/carried-evidence.tmpl#item" .}}
+{{- end}}
+{{- if .Docs}}
+
+**以下是 SimpleOps 官方文档：产品使用说明，不是本环境的资料，里面的主机、IP、配置都是示例。**
+{{- range .Docs}}
+{{- template "chat/carried-evidence.tmpl#item" .}}
+{{- end}}
+{{- end}}
+{{/* 以换行结尾 */}}
+{{- define "chat/carried-evidence.tmpl#item"}}
+
+### [{{.ID}}] {{.Title}}（{{.Turns}} {{.When}} 查到）
+{{- if .Document}}
+{{- if .HasLocator}}
+（{{.Locator}}）
+{{- end}}
+{{- if .Path}}
+知识库路径：{{.Path}}
+{{- end}}
+{{- if .ProductDoc}}
+（{{.DocSummary}}）
+{{- end}}
+{{.Body}}
+{{- else}}
+查询：{{.Query}}
+结果：{{.Body}}
+{{- end}}
+{{- end}}

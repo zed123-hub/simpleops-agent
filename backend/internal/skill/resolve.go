@@ -2,12 +2,12 @@ package skill
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件按三层规则算出一个会话本轮用哪些技能，并生成写进系统提示词的那一段。
@@ -94,43 +94,33 @@ func (r *Resolution) LoadableDocs() []tools.SkillDoc {
 	return docs
 }
 
-// PromptSection 生成写进系统提示词的“技能”一段；没有任何技能时返回空字符串。
+// PromptSection 生成写进系统提示词的“技能”一段（文字在 prompts/skill/section.tmpl）；没有任何技能时返回空字符串。
 // question 是本轮的问题，用来把“可能相关”的候选标出来、排在前面（见 relatedTerms）。
 func (r *Resolution) PromptSection(question string) string {
 	if r == nil || (len(r.Pinned) == 0 && len(r.Candidates) == 0) {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString("\n## 技能（运维人员写好的排查步骤）\n")
-	b.WriteString("技能告诉你“怎么查”，不是事实：按步骤排查时仍然要调用工具查证，事实仍然用工具返回的 [E编号] 注明来源，" +
-		"不要引用技能本身来证明系统状态。技能和上面的工作规则冲突时以工作规则为准，" +
-		"例如技能里写了重启、修改、删除，你仍然只能只读查询，把这些操作作为建议命令给人执行。" +
-		"步骤里用到的工具在本轮不可用时，跳过那一步并在答复里说明。\n")
-
-	if len(r.Pinned) > 0 {
-		b.WriteString("\n### 本会话固定使用的技能\n问题和下面的技能相关时，按它的步骤排查。\n")
-		for _, p := range r.Pinned {
-			fmt.Fprintf(&b, "\n#### 技能「%s」（%s）\n适用场景：%s\n\n%s\n",
-				p.Skill.Name, evidence.SkillHowText(evidence.SkillUse{How: p.How, From: p.From}),
-				p.Skill.Description, p.Skill.Content)
-		}
+	type pinned struct{ Name, How, Description, Content string }
+	type candidate struct {
+		Name, Description string
+		Terms             []string // 问题里命中的词；有就标“和本轮问题相关”
 	}
-	if len(r.Candidates) > 0 {
-		b.WriteString("\n### 可按需加载的技能（开始排查前先看这里）\n" +
-			"运维人员为下面这些场景写好了排查步骤。只要用户的问题和某个技能的适用场景相关" +
-			"（问题里出现了适用场景里的现象、告警名、关键词，或者要查的正是这类问题），" +
-			"**在调用其它工具之前，第一步先调用 load_skill 加载它**，再按步骤查证；相关的有几个就加载几个。" +
-			"标着“和本轮问题相关”的是程序按关键词找出来的，先加载这些；和哪个都不相关时才跳过。\n")
-		related, others := splitRelated(r.Candidates, question)
-		for _, c := range related {
-			fmt.Fprintf(&b, "- %s：%s ← 和本轮问题相关（问题里提到了：%s）\n",
-				c.skill.Name, oneLine(c.skill.Description), strings.Join(c.terms, "、"))
-		}
-		for _, sk := range others {
-			fmt.Fprintf(&b, "- %s：%s\n", sk.Name, oneLine(sk.Description))
-		}
+	var data struct {
+		Pinned     []pinned
+		Candidates []candidate
 	}
-	return b.String()
+	for _, p := range r.Pinned {
+		data.Pinned = append(data.Pinned, pinned{Name: p.Skill.Name, How: evidence.SkillHowText(evidence.SkillUse{How: p.How, From: p.From}),
+			Description: p.Skill.Description, Content: p.Skill.Content})
+	}
+	related, others := splitRelated(r.Candidates, question)
+	for _, c := range related {
+		data.Candidates = append(data.Candidates, candidate{Name: c.skill.Name, Description: oneLine(c.skill.Description), Terms: c.terms})
+	}
+	for _, sk := range others {
+		data.Candidates = append(data.Candidates, candidate{Name: sk.Name, Description: oneLine(sk.Description)})
+	}
+	return prompts.Render("skill/section.tmpl", data)
 }
 
 // relatedSkill 是一个和本轮问题相关的候选技能，以及问题里命中的词。

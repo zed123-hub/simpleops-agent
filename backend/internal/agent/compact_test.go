@@ -29,7 +29,7 @@ func TestToolResultCompactor(t *testing.T) {
 	}
 	compacted := 0
 	for i, m := range next.Messages[1:] {
-		if strings.Contains(m.Content, compactedMarker) {
+		if strings.Contains(m.Content, compactedNote) {
 			compacted++
 			if !strings.Contains(m.Content, fmt.Sprintf(`"E%d"`, i+1)) || !strings.Contains(m.Content, "第 ") {
 				t.Fatalf("压缩后应保留证据编号和摘要，得到 %s", m.Content)
@@ -40,7 +40,7 @@ func TestToolResultCompactor(t *testing.T) {
 		t.Fatalf("应压缩较早的工具结果、保留最近 %d 次，实际压缩 %d 次", keepRecentToolResults, compacted)
 	}
 	for _, m := range next.Messages[len(next.Messages)-keepRecentToolResults:] {
-		if strings.Contains(m.Content, compactedMarker) {
+		if strings.Contains(m.Content, compactedNote) {
 			t.Fatal("最近几次工具结果应保留原文")
 		}
 	}

@@ -5,14 +5,13 @@ import (
 	"fmt"
 
 	"github.com/cloudwego/eino/components/tool"
-	"github.com/cloudwego/eino/components/tool/utils"
 
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 )
 
 // listResourcesInput 是 list_resources 的参数。
 type listResourcesInput struct {
-	Environment string `json:"environment,omitempty" jsonschema_description:"可选。要看同一项目里别的环境的登记时填那个环境的 ID，不填就是当前环境"`
+	Environment string `json:"environment,omitempty"`
 }
 
 // hostView 是给模型看的主机信息。
@@ -45,9 +44,7 @@ type mcpServerView struct {
 
 // newListResourcesTool 创建“查看资源登记”工具。
 func newListResourcesTool(rc *runContext) (tool.BaseTool, error) {
-	return utils.InferTool(NameListResources,
-		"列出当前项目环境里登记的全部主机、中间件和 MCP 接入（ID、名称、角色、Prometheus 标签和日志标签）。"+
-			"不确定有哪些机器、或需要主机 ID 时先调用它。查别的环境的主机前，先用 environment 参数看那个环境的登记。",
+	return inferTool(NameListResources, nil,
 		func(ctx context.Context, in listResourcesInput) (Output, error) {
 			there, denied := rc.enter(ctx, in.Environment, NameListResources, evidence.Evidence{
 				Kind: evidence.KindInventory, Title: "资源登记", Query: NameListResources})

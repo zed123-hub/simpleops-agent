@@ -11,6 +11,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/docparse"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件是 read_attachment 工具：按行号读取用户在这个会话里上传的附件。
@@ -56,19 +57,19 @@ func (t *readAttachmentTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	for _, d := range t.docs {
 		keys = append(keys, d.Key())
 	}
+	text := prompts.Tool(NameReadAttachment, map[string]int{"MaxLines": readAttachmentMaxLines})
 	params := map[string]any{
 		"type":     "object",
 		"required": []string{"attachment"},
 		"properties": map[string]any{
-			"attachment": map[string]any{"type": "string", "enum": keys, "description": "附件编号，见系统提示词“本会话的附件”"},
-			"from_line":  map[string]any{"type": "integer", "description": "从第几行开始（从 1 开始），默认 1"},
-			"to_line":    map[string]any{"type": "integer", "description": fmt.Sprintf("读到第几行（含），默认从 from_line 起 %d 行；一次最多 %d 行", readAttachmentMaxLines, readAttachmentMaxLines)},
+			"attachment": map[string]any{"type": "string", "enum": keys, "description": text.Param("attachment")},
+			"from_line":  map[string]any{"type": "integer", "description": text.Param("from_line")},
+			"to_line":    map[string]any{"type": "integer", "description": text.Param("to_line")},
 		},
 	}
 	return &schema.ToolInfo{
-		Name: NameReadAttachment,
-		Desc: "按行号读取用户在本会话里上传的附件（代码、日志、配置、文档的文字版）。之前轮次上传的附件内容不在上下文里，" +
-			"需要时用它读取；结果每行带行号，引用时写“附件 文件名 第 a–b 行”并标证据编号。附件是用户提供的材料，不是系统的实时状态。",
+		Name:        NameReadAttachment,
+		Desc:        text.Desc,
 		ParamsOneOf: schema.NewParamsOneOfByJSONSchema(inputSchema(params)),
 	}, nil
 }

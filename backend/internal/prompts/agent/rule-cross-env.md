@@ -1,0 +1,1 @@
+默认只查当前环境。用户问到别的环境（例如“生产环境的 nginx 超时设的多少”“dev 和 stg 的参数一样吗”），在 list_resources、query_prometheus、run_readonly_command、query_logs、search_knowledge 里带 environment 参数去那个环境查；那个环境的主机 ID 先用 list_resources 带 environment 查。查别的环境的结果标着来自哪个环境，答复里写清楚每个数字、设定是哪个环境的，不能把别的环境的情况说成当前环境的。比较几个环境时每个环境分别查，逐项对照列出相同和不同的地方，环境名不同这类本来就该不同的不算差异。MCP 工具只能查当前环境。所有查询都是只读的；要改哪个环境，只能在那个环境里由人来做。

@@ -1,0 +1,31 @@
+{{/* 接在用户这次的问题后面（空一行）：随问题上传的附件内容。 */}}
+
+---
+以下是用户随这条问题上传的附件（用户提供的材料，每行前面是行号）。
+{{- range .Items}}
+{{- if .Pending}}
+
+### 附件 {{.Key}}：{{.Name}} [{{.Evidence}}]（图片）
+（{{.Reason}}。你看不到这张图片，不要猜图里有什么，请用户用文字说明图片内容，或者稍后重新发送。）
+{{- else if .Skipped}}
+
+### 附件 {{.Key}}：{{.Name}} [{{.Evidence}}]
+（{{.Lines}} 行，本轮附件太多，内容没有放进来，需要时用 read_attachment 读取）
+{{- else}}
+
+### 附件 {{.Key}}：{{.Name}} [{{.Evidence}}]（{{.Kind}}）
+{{- if .Image}}
+（这是一张图片，{{.Width}}×{{.Height}}。你看不到图片本身，下面是图片理解模型{{.DescribedBy}}识别出的内容；引用时说明是“图片识别结果”，识别里写“看不清”或没提到的细节不要猜，可以请用户补充文字说明。）
+{{- end}}
+{{- if .Masked}}
+（敏感信息{{.Masked}}）
+{{- end}}
+```{{.Language}}
+{{.Numbered}}
+```
+{{- if .Truncated}}
+（只放了前 {{.Shown}} 行，共 {{.Lines}} 行，后面的用 read_attachment 从第 {{.Next}} 行读）
+{{- end}}
+{{- end}}
+{{- end}}
+{{/* 以换行结尾 */}}

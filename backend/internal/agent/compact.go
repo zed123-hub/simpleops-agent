@@ -9,6 +9,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
 // 本文件是“单次长调查”的上下文压缩：一次回答连续调用很多工具时，工具结果在上下文里只增不减，
@@ -21,8 +22,9 @@ import (
 // 压缩时保留原文的最近几次工具结果。
 const keepRecentToolResults = 4
 
-// compactedMarker 出现在被压缩过的工具结果里，避免重复压缩。
-const compactedMarker = "较早的工具结果，原文已从上下文中移除"
+// compactedNote 是压缩后的工具结果里给模型的说明（prompts/agent/compacted-note.md）。
+// 它也是“压缩过”的记号：结果里已经有这句话的不再压缩。
+var compactedNote = prompts.Text("agent/compacted-note.md")
 
 // toolResultCompactor 是压缩工具结果的 Eino 中间件。
 type toolResultCompactor struct {
@@ -62,7 +64,7 @@ func (c *toolResultCompactor) BeforeModelRewriteState(ctx context.Context, state
 			break
 		}
 		old := messages[i]
-		if strings.Contains(old.Content, compactedMarker) {
+		if strings.Contains(old.Content, compactedNote) {
 			continue
 		}
 		short := compactToolResult(old.Content)
@@ -88,7 +90,7 @@ func compactToolResult(content string) string {
 		"status":       out.Status,
 		"summary":      out.Summary,
 		"evidence_ids": out.EvidenceIDs,
-		"note":         compactedMarker + "（为了不超过上下文长度）。需要细节时请重新调用工具查询；引用时仍可用上面的证据编号。",
+		"note":         compactedNote,
 	}
 	b, _ := json.Marshal(short)
 	return string(b)

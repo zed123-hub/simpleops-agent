@@ -38,6 +38,7 @@ cd frontend && npm ci && npm run build                     # 前端：翻译检�
 ```
 
 - 后端每个测试建自己的 schema，跑完删掉，不会弄脏开发库。不设 `SIMPLEOPS_TEST_DATABASE_URL` 时，用到数据库的测试会跳过，所以提 PR 前请设上再跑一遍。
+- 交给模型的提示词都在 `backend/internal/prompts/`，每段一个文件。改了提示词，提示词快照测试会失败：确认是有意的改动后执行 `make prompts-update` 重新生成快照，和提示词一起提交；评审时看快照的 diff 就知道模型收到的内容变了什么。详见那里的 `README.md`。
 - 界面文字有中英两套。加了中文文字就要在 `frontend/src/locales/en.ts` 里补英文，否则 `npm run build` 的翻译检查不过。
 - 每个 PR 都会由 GitHub Actions 再跑一遍这些检查（见 `.github/workflows/ci.yml`）。
 
