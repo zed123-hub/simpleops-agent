@@ -1,8 +1,9 @@
 <!--
   一条消息。
     用户：右侧的灰色圆角块；故障调查会话全队共用，块上方标出是谁问的（show-asker）；块下方是提问时间和“复制”。
-    助手：不加气泡，依次是 工作步骤 → 正文 → 来源 → 左下角的“复制”按钮、答完的时间、这一轮用的模型和 token。
-          回答进行中时显示“排队中”“正在思考”“等待模型回应 N 秒”“模型正在思考 N 秒”，以及模型繁忙重试、正在停止、重新连接等状态提示。
+    助手：不加气泡，依次是 思考了多久（思考型模型才有）→ 工作步骤 → 正文 → 来源 → 左下角的“复制”按钮、答完的时间、这一轮用的模型和 token。
+          回答进行中时显示“排队中”“正在思考”“等待模型回应 N 秒”“模型正在思考 N 秒”，以及模型繁忙重试、正在停止、重新连接等状态提示；
+          每次想完，最上面的“思考了 N 秒”就加上这一次的时长，答完以后回看也在。
   正文里的链接点击后在右侧内置浏览器打开，右键可以选择用系统浏览器打开或复制；代码块右上角有“复制”。
 -->
 <script setup lang="ts">
@@ -54,6 +55,15 @@ const waitLabel = computed(() => {
   if (props.message.thinking) return t('模型正在思考…… {seconds} 秒', { seconds })
   // 头几秒照旧写“正在思考”，免得每次调用模型都闪一下秒数
   return seconds < 5 ? t('正在思考……') : t('等待模型回应…… {seconds} 秒', { seconds })
+})
+/** 本轮一共思考了多久。“模型正在思考 N 秒”在想完时就消失了，这一行把时长留下来；没有思考过程的模型不显示 */
+const thoughtLabel = computed(() => {
+  const ms = props.message.thinking_ms
+  if (!ms) return ''
+  // 和“模型正在思考 N 秒”一样往下取整，想完那一刻两边的秒数对得上
+  const total = Math.max(1, Math.floor(ms / 1000))
+  const minutes = Math.floor(total / 60)
+  return minutes ? t('思考了 {minutes} 分 {seconds} 秒', { minutes, seconds: total % 60 }) : t('思考了 {seconds} 秒', { seconds: total })
 })
 const tokenTitle = computed(() =>
   props.message.input_tokens || props.message.output_tokens
@@ -176,6 +186,9 @@ async function copyAndMark(text: string) {
     </template>
 
     <div v-else class="assistant">
+      <div v-if="thoughtLabel" class="thought" :title="t('思考型模型每次调用先想一阵，再写答复或决定查什么。这是本轮各次思考加起来的时长（从开始等模型算起，思考内容不显示）。')">
+        <Icon name="clock" :size="13" /> {{ thoughtLabel }}
+      </div>
       <StepList :steps="message.steps ?? []" :running="running" />
       <div v-if="message.content" class="markdown" v-html="html" @click="onBodyClick" @contextmenu="onBodyContextMenu"></div>
       <div v-else-if="running && message.queue_position" class="thinking" :title="t('同时进行的回答数量有上限（agent.max_concurrent_turns），轮到时自动开始')">
@@ -220,6 +233,7 @@ async function copyAndMark(text: string) {
 .user-block { max-width: 85%; background: var(--color-surface-2); padding: 10px 14px; border-radius: var(--radius-lg); white-space: pre-wrap; line-height: 1.6; font-size: 15px; }
 .assistant { min-width: 0; }
 .thinking { display: flex; align-items: center; gap: 8px; color: var(--color-text-muted); }
+.thought { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 12.5px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); animation: pulse 1.2s ease-in-out infinite; }
 .dot.waiting { background: var(--color-text-muted); }
 .status-note { margin-top: 6px; }

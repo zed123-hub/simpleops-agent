@@ -466,6 +466,7 @@ func (s *Service) finish(ctx context.Context, t *liveTurn, conv *Conversation, r
 		reply.ModelID = &choice.ID
 	}
 	reply.InputTokens, reply.OutputTokens = spent.InputTokens, spent.OutputTokens
+	reply.ThinkingMS = spent.Thinking.Milliseconds()
 	status := TurnDone
 	switch {
 	case runErr != nil && errors.Is(context.Cause(ctx), errStopped):
@@ -509,7 +510,7 @@ func (s *Service) finish(ctx context.Context, t *liveTurn, conv *Conversation, r
 	publish(event.Event{Type: event.TypeDone, Data: event.Done{
 		MessageID: reply.ID, Content: reply.Content, Sources: report, Stopped: reply.Stopped, Error: reply.Error,
 		Model: choice.Name, ModelID: choice.ID, InputTokens: spent.InputTokens, OutputTokens: spent.OutputTokens,
-		Calls: spent.Calls,
+		Calls: spent.Calls, ThinkingMS: reply.ThinkingMS,
 	}})
 	s.turns.end(t, status, reply.ID)
 	s.scheduleFold(conv.ID)

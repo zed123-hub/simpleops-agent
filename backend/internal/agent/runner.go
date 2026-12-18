@@ -266,7 +266,7 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 		switch output.Role {
 		case schema.Assistant:
 			// 模型的输出：可能是“要调用工具”，也可能是最终答复。
-			msg, streamed, err := readAssistantMessage(output, sink)
+			msg, streamed, err := readAssistantMessage(output, sink, &result.Usage)
 			if err != nil {
 				if reason := resumableReason(ctx, err); reason != "" {
 					if resume(reason, streamed) {
@@ -396,7 +396,7 @@ func (r *Runner) answerFromRecords(ctx context.Context, chatModel model.BaseChat
 		if err != nil {
 			return "", err
 		}
-		msg, _, err := readAssistantMessage(&adk.MessageVariant{IsStreaming: true, MessageStream: stream}, sink)
+		msg, _, err := readAssistantMessage(&adk.MessageVariant{IsStreaming: true, MessageStream: stream}, sink, usage)
 		if err != nil {
 			return "", err
 		}
@@ -504,7 +504,11 @@ func truncateRunes(text string, n int) string {
 
 // readAssistantMessage 读取模型的一次输出。流式输出时边读边把文字推给前端。
 // 第二个返回值表示是否已经向前端推送过文字。出错时第一个返回值是已经收到的部分（可能为 nil）。
-func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.Message, bool, error) {
+//
+// 思考型模型的输出先是思考过程（不显示），再是答复或工具调用。思考结束时推送 thinking_done 并把时长记进
+// spent.Thinking：从开始读这次输出算起，到出第一个字、开始写工具调用，或者输出结束、中断为止。
+// 从开始读算起而不是从第一段思考算起，是为了和页面上“模型正在思考 N 秒”的计时一致（那个从开始等模型算起）。
+func readAssistantMessage(output *adk.MessageVariant, sink event.Sink, spent *Usage) (*schema.Message, bool, error) {
 	if !output.IsStreaming {
 		msg := output.Message
 		if msg == nil {
@@ -522,7 +526,19 @@ func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.
 
 	var chunks []*schema.Message
 	streamed := false
-	thinking := false
+	start := time.Now()
+	thinking, thought := false, false // 这次调用思考过没有、思考是不是已经结束
+	endThinking := func() {
+		if !thinking || thought {
+			return
+		}
+		thought = true
+		d := time.Since(start)
+		spent.Thinking += d
+		sink(event.Event{Type: event.TypeThinkingDone, Data: event.ThinkingDone{DurationMS: d.Milliseconds()}})
+	}
+	// 输出结束、中断时还在思考（例如只想不写就断了），也把想过的时间记上
+	defer endThinking()
 	for {
 		chunk, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -541,6 +557,9 @@ func readAssistantMessage(output *adk.MessageVariant, sink event.Sink) (*schema.
 		if !thinking && chunk.ReasoningContent != "" {
 			thinking = true
 			sink(event.Event{Type: event.TypeThinking, Data: struct{}{}})
+		}
+		if chunk.Content != "" || len(chunk.ToolCalls) > 0 {
+			endThinking()
 		}
 		if chunk.Content != "" {
 			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: chunk.Content}})

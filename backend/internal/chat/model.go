@@ -100,11 +100,13 @@ type Message struct {
 	// Stopped 表示本轮被中途打断：有人点了“停止”，或者服务重启。不算出错。
 	Stopped bool `json:"stopped,omitempty"`
 	// 助手消息：这一轮用的模型和消耗的 token（模型没报告用量时为 0）。
-	ModelID      *uint     `json:"model_id,omitempty"`
-	ModelName    string    `json:"model_name,omitempty"`
-	InputTokens  int       `json:"input_tokens,omitempty"`
-	OutputTokens int       `json:"output_tokens,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	ModelID      *uint  `json:"model_id,omitempty"`
+	ModelName    string `json:"model_name,omitempty"`
+	InputTokens  int    `json:"input_tokens,omitempty"`
+	OutputTokens int    `json:"output_tokens,omitempty"`
+	// ThinkingMS 是这一轮模型一共思考了多久（毫秒），页面在答复上方显示“思考了 N 秒”；没有思考过程时为 0。
+	ThinkingMS int64     `gorm:"column:thinking_ms;not null;default:0" json:"thinking_ms,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
 	// Attachments 是用户消息带的附件（不含正文），列消息时从 chat_attachments 读出来。
 	Attachments []Attachment `gorm:"-" json:"attachments,omitempty"`
 }

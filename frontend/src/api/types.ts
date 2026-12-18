@@ -186,6 +186,9 @@ export interface Message {
   model_name?: string
   input_tokens?: number
   output_tokens?: number
+  /** 助手消息：这一轮模型一共思考了多久（毫秒，思考型模型才有），答复上方显示“思考了 N 秒”。
+   *  回答进行中时由 thinking_done 事件累加，答完以服务端记下的为准。 */
+  thinking_ms?: number
   created_at: string
   /** 用户消息带的附件 */
   attachments?: ChatAttachment[]

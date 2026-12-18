@@ -8,6 +8,7 @@
 //   2. 收到 queued：名额满了在排队，草稿显示“排队中，前面还有 N 个”；
 //   3. 收到 started：开始回答；收到 retrying：模型繁忙（例如 429 限流）或输出中断，显示“几秒后重试”；
 //      等模型时显示“等待模型回应 N 秒”，收到 thinking（思考型模型开始思考）后改成“模型正在思考 N 秒”；
+//      收到 thinking_done（这次想完了）把时长累加起来，答复上方留一行“思考了 N 秒”；
 //   4. 收到 tool_start / tool_end：在草稿里更新“工作步骤”；
 //   5. 收到 answer_delta：把文字追加到草稿正文（逐字出现）；收到 draft_reset：刚才的文字只是中间想法，清空正文；
 //   6. 收到 done：用最终答复和来源替换草稿（被停止的答复带“已手动停止”的说明）。
@@ -268,6 +269,7 @@ function resetDraft(draft: Message) {
   draft.queue_position = undefined
   draft.wait_since = undefined
   draft.thinking = undefined
+  draft.thinking_ms = undefined
 }
 
 /** 开始等模型（重新计时）：开始回答、工具都跑完、清空中间想法、自动重试之后，下一步都是等模型 */
@@ -296,6 +298,13 @@ function applyEvent(draft: Message, event: StreamEvent) {
       // 思考内容不显示，只提示“模型正在思考”；接着等第一个字时的计时，不从 0 重来
       draft.thinking = true
       draft.wait_since ??= Date.now()
+      break
+    case 'thinking_done':
+      // 这次调用想完了（接下来写答复或写工具调用）：时长加进本轮合计，答复上方显示“思考了 N 秒”。
+      // 写工具调用这几秒里状态行回到“正在思考……”，不再接着数“模型正在思考”的秒数。
+      draft.thinking_ms = (draft.thinking_ms ?? 0) + (event.data.duration_ms ?? 0)
+      draft.thinking = undefined
+      draft.wait_since = undefined
       break
     case 'tool_start':
       draft.status_note = undefined
@@ -332,6 +341,7 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.model_name = event.data.model
       draft.input_tokens = event.data.input_tokens
       draft.output_tokens = event.data.output_tokens
+      draft.thinking_ms = event.data.thinking_ms || undefined // 以服务端记下的为准（和存进数据库的一致）
       draft.queue_position = undefined
       draft.status_note = undefined
       draft.wait_since = undefined

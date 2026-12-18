@@ -10,6 +10,8 @@
 package agent
 
 import (
+	"time"
+
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
@@ -66,11 +68,14 @@ type fixedModel struct{ choice ModelChoice }
 
 func (f fixedModel) Pick(uint) ModelChoice { return f.choice }
 
-// Usage 是一轮对话消耗的 token（按模型接口返回的用量累加；模型不返回用量时为 0）。
+// Usage 是一轮对话消耗的 token（按模型接口返回的用量累加；模型不返回用量时为 0），以及模型思考了多久。
 type Usage struct {
 	InputTokens  int `json:"input_tokens"`  // 输入（提示词 + 历史 + 工具结果），每次调用模型都会重新计算一遍
 	OutputTokens int `json:"output_tokens"` // 输出（模型写的文字和工具调用）
 	Calls        int `json:"calls"`         // 调用了几次模型
+	// Thinking 是思考型模型本轮各次调用的思考时长之和（见 readAssistantMessage），页面在答复上方显示“思考了 N 秒”。
+	// 没有思考过程的模型、不逐字输出时为 0。失败那次调用的思考时间也算（token 拿不到，时间是实打实等了的）。
+	Thinking time.Duration `json:"-"`
 }
 
 // Total 是输入和输出之和。

@@ -163,6 +163,9 @@ func (t *liveTurn) publish(e event.Event) {
 	case event.TypeThinking:
 		// 每次调用模型最多一条；补发时只要最近的一条（页面据此显示“模型正在思考”）
 		t.replaceLast(event.TypeThinking, e)
+	case event.TypeThinkingDone:
+		// 每次调用模型最多一条，全部留着：补发时页面把它们加起来显示“思考了 N 秒”
+		t.log = append(t.log, e)
 	default:
 		t.log = append(t.log, e)
 	}
