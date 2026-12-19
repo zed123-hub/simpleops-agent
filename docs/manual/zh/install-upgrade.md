@@ -150,7 +150,7 @@ incidents:
   public_url: "https://ops.example.com:18800"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址
 ```
 
-私钥只让服务账号能读：`sudo chown root:simpleops-agent server.key && sudo chmod 640 server.key`。两项要一起填，只填一项服务会拒绝启动。改完 `sudo systemctl restart simpleops-agent`，用 `https://服务器地址:18800` 打开；告警推送地址也换成 `https://`。
+私钥只让服务账号能读：`sudo chown root:simpleops-agent server.key && sudo chmod 640 server.key`。两项要一起填，只填一项服务会拒绝启动。改完 `sudo systemctl restart simpleops-agent`，用 `https://<服务器地址>:18800` 打开；告警推送地址也换成 `https://`。
 
 容器方式：把证书放进数据卷（例如 `docker compose cp server.crt agent:/var/lib/simpleops-agent/tls/`），在数据卷里的 `config.yaml` 填 `/var/lib/simpleops-agent/tls/…`，再 `docker compose restart agent`。
 
