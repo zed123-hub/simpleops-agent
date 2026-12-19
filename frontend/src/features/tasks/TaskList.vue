@@ -36,7 +36,7 @@ const props = defineProps<{ scope: Scope; timezone: string }>()
 const emit = defineEmits<{ open: [id: number]; openRun: [id: number, runId: number] }>()
 
 const tasks = ref<TaskItem[]>([])
-const defaults = ref<TaskDefaults>({ max_iterations: 12, max_tokens: 80000, timeout_minutes: 10, daily_limit: 20 })
+const defaults = ref<TaskDefaults>({ max_iterations: 12, max_tokens: 300000, timeout_minutes: 10, daily_limit: 20 })
 const kind = ref<'schedule' | 'once' | 'event'>('schedule')
 const loading = ref(false)
 const error = ref('')

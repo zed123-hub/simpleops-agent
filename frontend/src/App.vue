@@ -64,6 +64,7 @@ import {
 } from './shared/onboarding'
 import type { CheckTarget } from './shared/readiness'
 import ReadinessBanner from './shared/ui/ReadinessBanner.vue'
+import DefaultPasswordBanner from './shared/ui/DefaultPasswordBanner.vue'
 import { toast } from './shared/toast'
 import ContextMenu from './shared/ui/ContextMenu.vue'
 import Toast from './shared/ui/Toast.vue'
@@ -396,6 +397,7 @@ onBeforeUnmount(() => {
     />
 
     <main class="main">
+      <DefaultPasswordBanner v-if="meState.me?.root_default_password" @change="showChangePassword = true" />
       <p v-if="loadError" class="load-error banner error">
         {{ loadError }}
         <button class="plain small" @click="enterApp">{{ t('重试') }}</button>
@@ -457,7 +459,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .app { display: flex; height: 100vh; overflow: hidden; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
-.main > :not(.load-error):not(.readiness):not(.guide-bar) { flex: 1; min-height: 0; }
+.main > :not(.load-error):not(.readiness):not(.guide-bar):not(.default-password) { flex: 1; min-height: 0; }
 .load-error { margin: 12px 16px 0; display: flex; align-items: center; gap: 8px; }
 .boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; }
 </style>

@@ -376,7 +376,12 @@ defineExpose({ build, tested })
 
       <div v-else-if="probe.phase === 'ok'" class="banner ok-banner">
         <Icon name="check" :size="15" /> {{ successText }}
-        <p v-if="probe.result?.root" class="small warn">{{ t('登录账号是 root：能用，但建议换成只读账号。') }}</p>
+        <!-- 账号能提权时红字警告：SimpleOps 这一侧的规则只是第二道门，真正可靠的只读要靠系统账号本身 -->
+        <div v-if="probe.result?.root || probe.result?.power_groups?.length" class="account-danger">
+          <strong v-if="probe.result?.root">{{ t('登录账号是 root，能改动这台机器上的任何东西。') }}</strong>
+          <strong v-else>{{ t('登录账号在 {groups} 组里，能用 sudo 提权或等同 root。', { groups: (probe.result?.power_groups ?? []).join(', ') }) }}</strong>
+          <p class="small">{{ t('SimpleOps 只放行查看命令、危险命令一律拒绝，但这只是第二道门。请换成专门建的系统级只读账号（不是 root，不在 sudo、wheel、docker 等组里），做法见使用手册“安全”一章。') }}</p>
+        </div>
       </div>
 
       <div v-else-if="probe.phase === 'fail' && probe.problem" class="banner error">
@@ -417,6 +422,8 @@ details .cmd { margin-top: 6px; }
 .ok-banner { display: block; border-color: var(--color-ok); }
 .ok-banner :deep(.icon) { color: var(--color-ok); vertical-align: -2px; }
 .warn { color: var(--color-empty); }
+.account-danger { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--color-error); border-radius: var(--radius-sm); color: var(--color-error); }
+.account-danger p { margin: 4px 0 0; }
 .detail { white-space: pre-wrap; word-break: break-all; margin: 6px 0 0; }
 @media (max-width: 640px) { .grid { grid-template-columns: 1fr; } }
 </style>

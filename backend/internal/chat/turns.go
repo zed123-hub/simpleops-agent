@@ -133,6 +133,26 @@ type liveTurn struct {
 	log      []event.Event             // 到目前为止的事件（连续的文字片段合并成一条，省内存）
 	subs     map[chan event.Event]bool // 正在看的页面
 	finished bool
+	// lastWatched 是最后一个页面断开的时间（还没人看过时是开始时间）。有页面在看时不用它。
+	// 没人看着超过一段时间，页面关掉后的上限才生效（见 unwatched）。
+	lastWatched time.Time
+}
+
+// unwatched 返回这个回答是不是已经没人看着超过 grace 了：没有页面订阅进度，并且最后一个页面断开已经超过 grace。
+// 留 grace 是因为刷新页面、网络抖一下、切到别的会话再切回来都会短暂断开，这些不算“关掉页面”。
+func (t *liveTurn) unwatched(grace time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.subs) == 0 && time.Since(t.lastWatched) >= grace
+}
+
+// dropSub 断开一个订阅者。最后一个断开时记下时间。调用方持有锁。
+func (t *liveTurn) dropSub(ch chan event.Event) {
+	delete(t.subs, ch)
+	close(ch)
+	if len(t.subs) == 0 {
+		t.lastWatched = time.Now()
+	}
 }
 
 // publish 记下一条事件并推给所有订阅者。订阅者积压太多（页面卡住或网络很慢）就断开它，页面会重新订阅补齐。
@@ -173,8 +193,7 @@ func (t *liveTurn) publish(e event.Event) {
 		select {
 		case ch <- e:
 		default:
-			delete(t.subs, ch)
-			close(ch)
+			t.dropSub(ch)
 		}
 	}
 }
@@ -215,8 +234,7 @@ func (t *liveTurn) subscribe() ([]event.Event, <-chan event.Event, func(), error
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		if t.subs[ch] {
-			delete(t.subs, ch)
-			close(ch)
+			t.dropSub(ch)
 		}
 	}
 	return snapshot, ch, unsubscribe, nil
@@ -305,7 +323,7 @@ func (r *turnRegistry) tryBegin(ctx context.Context, conv *Conversation, a Actor
 		return nil, nil, err
 	}
 	t := &liveTurn{id: row.ID, conversationID: conv.ID, askedBy: askedBy, askedByID: askedByID, language: a.Language,
-		startedAt: now, status: TurnQueued, cancel: cancel, subs: map[chan event.Event]bool{}}
+		startedAt: now, status: TurnQueued, cancel: cancel, subs: map[chan event.Event]bool{}, lastWatched: now}
 	r.mu.Lock()
 	r.live[conv.ID] = t
 	r.mu.Unlock()

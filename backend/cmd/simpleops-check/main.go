@@ -147,6 +147,9 @@ func checkEnvironment(c *checker, inv *inventory.Inventory, scope inventory.Scop
 		identity := strings.TrimSpace(result.Stdout)
 		if strings.HasPrefix(identity, "uid=0(") {
 			c.warn("%s 登录账号是 root，请项目管理者改为专用只读账号（参考 docs/examples/create-readonly-ssh-user.sh）", ref)
+		} else if groups := sshexec.PowerGroups(identity); len(groups) > 0 {
+			c.warn("%s 登录账号在 %s 组里，能用 sudo 提权或等同 root，请改为专用只读账号（参考 docs/examples/create-readonly-ssh-user.sh）",
+				ref, strings.Join(groups, "、"))
 		} else {
 			c.pass("%s 只读账号登录正常：%s", ref, identity)
 		}

@@ -125,6 +125,8 @@ func (f *fakeAsker) CreateTaskConversation(_ context.Context, _ inventory.Scope,
 	return &chat.Conversation{ID: f.nextID, Title: title, Kind: chat.KindTask}, nil
 }
 
+func (f *fakeAsker) UsesLocalModel(context.Context, uint) bool { return false }
+
 func (f *fakeAsker) AskWithLimits(_ context.Context, _ uint, question string, sink event.Sink, limits agent.Limits) (*chat.Message, error) {
 	f.mu.Lock()
 	f.questions = append(f.questions, question)

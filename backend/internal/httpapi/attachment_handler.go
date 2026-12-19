@@ -42,6 +42,12 @@ func attachmentError(c *gin.Context, err error) {
 // uploadAttachment POST /attachments
 func (h *Handlers) uploadAttachment(c *gin.Context) {
 	fh, err := c.FormFile("file")
+	clearReadDeadline(c) // 表单读完了，后面解析文件多久都不受上传时限影响（limits.go）
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		errorJSON(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("文件超过 %dMB", chat.MaxAttachmentBytes>>20))
+		return
+	}
 	if err != nil {
 		errorJSON(c, http.StatusBadRequest, "请选择要上传的文件")
 		return

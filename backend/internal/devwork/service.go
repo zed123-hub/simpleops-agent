@@ -61,6 +61,8 @@ type Asker interface {
 	AskWithLimits(ctx context.Context, conversationID uint, question string, sink event.Sink, limits agent.Limits) (*chat.Message, error)
 	Stop(ctx context.Context, a chat.Actor, conversationID uint) error
 	DeleteDevWorkConversations(ctx context.Context, ids []uint) (int, error)
+	// UsesLocalModel 表示这个会话会用本地模型：不按时长掐断、不限 token，只提醒（agent.WithTimeLimit）。
+	UsesLocalModel(ctx context.Context, conversationID uint) bool
 }
 
 // Knowledge 是自家知识库（knowledge.Platform 经知识库平台的接口提供）：读范本和现状、按类别列出开发资料、合并定稿。

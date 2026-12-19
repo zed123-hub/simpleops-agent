@@ -24,6 +24,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 	"github.com/zed123-hub/simpleops-agent/internal/secretref"
 )
 
@@ -354,7 +355,7 @@ func (s *Service) Lookup(ctx context.Context, req Request) (*Result, error) {
 
 // Start 每天清一次过期缓存，直到 ctx 被取消。
 func (s *Service) Start(ctx context.Context) {
-	go func() {
+	background.Go(ctx, "清理联网资料缓存", func() {
 		t := time.NewTicker(24 * time.Hour)
 		defer t.Stop()
 		for {
@@ -365,7 +366,7 @@ func (s *Service) Start(ctx context.Context) {
 			case <-t.C:
 			}
 		}
-	}()
+	})
 }
 
 func hostOf(raw string) string {

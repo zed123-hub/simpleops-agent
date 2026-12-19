@@ -212,7 +212,7 @@ func (s *Service) generate(ctx context.Context, st *Stage, token int64) {
 	if w.TokenLimit > 0 {
 		limits.MaxTokens = int(min(int64(limits.MaxTokens), max(w.TokenLimit-w.TokensUsed, 1)))
 	}
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(s.cfg.Limits.TimeoutMinutes)*time.Minute)
+	runCtx, cancel := agent.WithTimeLimit(ctx, time.Duration(s.cfg.Limits.TimeoutMinutes)*time.Minute, s.asker.UsesLocalModel(ctx, conv.ID))
 	defer cancel()
 	reply, runErr := s.asker.AskWithLimits(runCtx, conv.ID, buildPrompt(in), func(event.Event) {}, limits)
 	switch {

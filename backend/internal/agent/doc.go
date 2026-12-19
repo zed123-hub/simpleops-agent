@@ -36,6 +36,10 @@ type ModelChoice struct {
 	// ContextWindow 是模型服务的上下文长度（token），0 表示不知道（当作足够长）。
 	// 本地开源模型常常只有 8k～32k：对话服务和 Runner 据此缩小“最近原话”和“工具结果”的预算（见 BudgetFor）。
 	ContextWindow int
+	// Local 为 true 表示本地开源模型（Ollama、vLLM 等跑在自己机器上的，模型登记里厂商是“本地”的那几种）。
+	// 本地模型不按 token 收钱，没人看着时也不限 token，只在跑得久、用得多时提醒（见 Limits、LocalNotice）。
+	// “其它兼容接口”不算本地：分不清背后是谁的服务，按外部模型对待。
+	Local bool
 }
 
 // BudgetFor 按上下文长度缩小一项预算：不知道上下文长度（0）时原样返回 configured，

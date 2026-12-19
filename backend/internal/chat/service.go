@@ -16,6 +16,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 	"github.com/zed123-hub/simpleops-agent/internal/capability"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -69,7 +70,13 @@ type Options struct {
 	Files *filestore.Store
 	// Images 识别聊天里发的图片（chatvision）；为空时不收图片附件。
 	Images ImageDescriber
+	// Unwatched 是网页回答在页面关掉后（没人看着）的上限：轮数、token（token 只管外部模型）。
+	// 有人看着时不限；页面关掉超过 unwatchedGrace 以后才生效（见 webLimits）。零值表示页面关了也不限。
+	Unwatched agent.Limits
 }
+
+// unwatchedGrace 是页面断开多久才算“没人看着”。刷新页面、切到别的会话、网络抖一下都会短暂断开，不算关掉页面。
+const unwatchedGrace = 60 * time.Second
 
 // NewService 创建对话服务。limits 是每轮对话的上限，零值表示不限（网页会话就是这样，用户可以随时停止）。
 func NewService(db *gorm.DB, inv *inventory.Inventory, runner *agent.Runner, toolDeps tools.Deps,
@@ -102,8 +109,8 @@ func (s *Service) Start(ctx context.Context) {
 	s.baseMu.Lock()
 	s.baseCtx = ctx
 	s.baseMu.Unlock()
-	go s.turns.sweep(ctx)
-	go s.cleanFiles(ctx)
+	background.Go(ctx, "收尾中断的回答", func() { s.turns.sweep(ctx) })
+	background.Go(ctx, "清理附件原件", func() { s.cleanFiles(ctx) })
 }
 
 // fileCleanInterval 是清理附件原件的间隔（没发出去超过 24 小时的附件、没人引用的原件）。
@@ -220,13 +227,37 @@ func (s *Service) startTurn(ctx context.Context, a Actor, conversationID uint, q
 	if beforeRun != nil {
 		beforeRun(t)
 	}
+	limits := s.webLimits(t)
 	s.turns.wg.Add(1)
-	go func() {
+	background.Go(turnCtx, fmt.Sprintf("网页回答（会话 #%d）", conv.ID), func() {
 		defer s.turns.wg.Done()
 		defer cancel(nil)
-		_, _ = s.run(turnCtx, t, conv, msg, s.limits, nil) // 结果和错误都已经保存在答复里、推送给了页面
-	}()
+		_, _ = s.run(turnCtx, t, conv, msg, limits, nil) // 结果和错误都已经保存在答复里、推送给了页面
+	})
 	return t, nil
+}
+
+// webLimits 返回网页回答的上限：有人看着时不限；页面关掉超过 unwatchedGrace 以后按 opts.Unwatched 限，
+// 到顶时给阶段性答复（agent.Limits.Unattended）。又有人打开看时，上限随之不再生效。
+func (s *Service) webLimits(t *liveTurn) agent.Limits {
+	u := s.opts.Unwatched
+	if s.limits.AlwaysUnattended() || (u.MaxIterations <= 0 && u.MaxTokens <= 0) {
+		return s.limits
+	}
+	limits := s.limits
+	limits.MaxIterations, limits.MaxTokens = u.MaxIterations, u.MaxTokens
+	limits.Unattended = func() bool { return t.unwatched(unwatchedGrace) }
+	return limits
+}
+
+// UsesLocalModel 告诉任务、故障调查、开发助手：这个会话这次会不会用本地模型（agent.ModelChoice.Local）。
+// 本地模型跑得慢、不按 token 收钱，没人看着时不按时长掐断、也不限 token，只提醒；轮数上限照常。
+func (s *Service) UsesLocalModel(ctx context.Context, conversationID uint) bool {
+	var conv Conversation
+	if err := s.db.WithContext(ctx).Select("id", "model_id").First(&conv, conversationID).Error; err != nil {
+		return false
+	}
+	return s.runner.Pick(modelIDOf(&conv)).Local
 }
 
 // Ask 提问并等它答完（同步版本，测试和命令行工具用）。过程中的进度通过 sink 推送；返回保存好的助手消息。
@@ -385,9 +416,10 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		if err != nil {
 			return nil, err
 		}
-		// 有上限的回答都是没有人看着的（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
-		// 也只查自己的环境（任务打开了“允许查别的环境”时除外，见 tools/crossenv.go）
-		turn.Unattended = limits.MaxIterations > 0 || limits.MaxTokens > 0
+		// 从头到尾没人看着的回答（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
+		// 也只查自己的环境（任务打开了“允许查别的环境”时除外，见 tools/crossenv.go）。
+		// 网页回答页面关了才有上限，问的人还是那个人，工具照旧。
+		turn.Unattended = limits.AlwaysUnattended()
 		turn.CrossEnv = limits.CrossEnv
 		turn.Actor, turn.ConversationID = t.askedBy, conv.ID
 		if turn.Actor == "" {
@@ -449,6 +481,9 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		reply.Content = result.Answer
 		reply.Steps = append(imageSteps, result.Steps...)
 		spent = result.Usage
+		if result.Notice != "" { // 本地模型跑得久、用得多的提醒（agent/notice.go）
+			reply.Content = strings.TrimSpace(reply.Content + "\n\n> " + result.Notice)
+		}
 	}
 	items, skills = recorder.All(), recorder.Skills()
 	return s.finish(ctx, t, conv, reply, choice, spent, items, skills, runErr, publish)

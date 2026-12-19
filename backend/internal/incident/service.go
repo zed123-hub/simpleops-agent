@@ -15,6 +15,7 @@ import (
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/alerting"
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -32,6 +33,8 @@ var ErrNotFound = errors.New("故障不存在")
 type Asker interface {
 	CreateIncidentConversation(ctx context.Context, scope inventory.Scope, title string) (*chat.Conversation, error)
 	AskWithLimits(ctx context.Context, conversationID uint, question string, sink event.Sink, limits agent.Limits) (*chat.Message, error)
+	// UsesLocalModel 表示这个会话会用本地模型：不按时长掐断、不限 token，只提醒（agent.WithTimeLimit）。
+	UsesLocalModel(ctx context.Context, conversationID uint) bool
 }
 
 // Notifier 按环境的通知规则把通知发出去（notify.Service）。为 nil 时不发通知，只在时间线上记一笔。
@@ -564,10 +567,15 @@ func (s *Service) investigate(ctx context.Context, id uint, reason, by string) {
 		s.db.WithContext(ctx).Model(inc).Update("conversation_id", conv.ID)
 	}
 	s.db.WithContext(ctx).Model(inc).Update("investigation", InvestigationRunning)
-	s.addEvent(ctx, inc.ID, EventInvestigationStarted, fmt.Sprintf("开始%s：最多 %d 轮、%d tokens、%s",
-		run.label(), limits.MaxIterations, limits.MaxTokens, timeout))
+	// 本地模型不限 token、不按时长掐断（跑得久只提醒），轮数照常；外部模型三项上限都生效。
+	local := s.asker.UsesLocalModel(ctx, inc.ConversationID)
+	plan := fmt.Sprintf("开始%s：最多 %d 轮、%d tokens、%s", run.label(), limits.MaxIterations, limits.MaxTokens, timeout)
+	if local {
+		plan = fmt.Sprintf("开始%s：最多 %d 轮（本地模型：不限 token、不按时长掐断，跑得久会提醒）", run.label(), limits.MaxIterations)
+	}
+	s.addEvent(ctx, inc.ID, EventInvestigationStarted, plan)
 
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	runCtx, cancel := agent.WithTimeLimit(ctx, timeout, local)
 	defer cancel()
 	question := buildQuestion(inc, alerts, run, s.location(scope))
 	calls := 0
@@ -625,7 +633,7 @@ func (s *Service) finishInvestigation(ctx context.Context, inc *Incident, run in
 // notifyLater 在后台发通知（新故障、已解决）：不让收告警、点“解决”的请求等着发消息。
 func (s *Service) notifyLater(ctx context.Context, inc Incident, event string) {
 	bg := context.WithoutCancel(ctx)
-	go s.notify(bg, &inc, event, investigationRun{Round: 1}, nil)
+	background.Go(bg, "发故障通知", func() { s.notify(bg, &inc, event, investigationRun{Round: 1}, nil) })
 }
 
 // notify 按环境的通知规则发通知，每个渠道的结果记在时间线上。

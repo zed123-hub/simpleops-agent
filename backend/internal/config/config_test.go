@@ -132,3 +132,45 @@ func TestTrustedProxiesValidation(t *testing.T) {
 		}
 	}
 }
+
+// rc.8 的上限默认值：页面关掉后 50 轮 / 30 万 token，本地模型 10 分钟或 100 万 token 提醒，故障调查 30 万 token。
+func TestUnattendedDefaults(t *testing.T) {
+	cfg, err := load(t, dbSection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := cfg.Agent.Unattended; u.MaxIterations != 50 || u.MaxTokens != DefaultMaxTokens {
+		t.Fatalf("页面关掉后的上限默认值不对：%+v", u)
+	}
+	if n := cfg.Agent.LocalModelNotice; n.Minutes != 10 || n.Tokens != 1000000 || cfg.LocalNoticeAfter().Minutes() != 10 {
+		t.Fatalf("本地模型提醒线默认值不对：%+v", n)
+	}
+	if cfg.Incidents.MaxTokens != DefaultMaxTokens {
+		t.Fatalf("故障调查默认 token 上限应为 %d，得到 %d", DefaultMaxTokens, cfg.Incidents.MaxTokens)
+	}
+	if cfg.Server.TLS.Enabled() {
+		t.Fatal("默认不开 HTTPS")
+	}
+}
+
+// 写错的上限和只填一半的证书，启动时就报错。
+func TestLimitAndTLSValidation(t *testing.T) {
+	bad := map[string]string{
+		"页面关掉后的轮数是负数": "agent:\n  unattended:\n    max_iterations: -1\n",
+		"提醒线是负数":      "agent:\n  local_model_notice:\n    tokens: -5\n",
+		"证书只填一项":      "server:\n  tls:\n    cert_file: /etc/x.crt\n",
+	}
+	for name, text := range bad {
+		if _, err := load(t, dbSection+text); err == nil {
+			t.Errorf("%s：应该报错", name)
+		}
+	}
+	cfg, err := load(t, dbSection+"server:\n  tls:\n    cert_file: /etc/x.crt\n    key_file: /etc/x.key\n")
+	if err != nil || !cfg.Server.TLS.Enabled() {
+		t.Fatalf("两项都填应开 HTTPS：%v", err)
+	}
+	cfg, err = load(t, dbSection+"agent:\n  unattended:\n    max_iterations: 0\n    max_tokens: 0\n")
+	if err != nil || cfg.Agent.Unattended.MaxIterations != 0 {
+		t.Fatalf("写 0 表示不限这一项，应能启动、不被默认值盖掉：%v %+v", err, cfg.Agent.Unattended)
+	}
+}

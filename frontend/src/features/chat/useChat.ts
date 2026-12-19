@@ -306,6 +306,10 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.thinking = undefined
       draft.wait_since = undefined
       break
+    case 'notice':
+      // 给人看的提醒（本地模型跑得久、用得多），不打断回答；答完后同一句话附在答复末尾，草稿上的就不用了
+      draft.notice = event.data.text
+      break
     case 'tool_start':
       draft.status_note = undefined
       draft.wait_since = undefined
@@ -344,6 +348,7 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.thinking_ms = event.data.thinking_ms || undefined // 以服务端记下的为准（和存进数据库的一致）
       draft.queue_position = undefined
       draft.status_note = undefined
+      draft.notice = undefined
       draft.wait_since = undefined
       draft.thinking = undefined
       if (draft.stopped) {

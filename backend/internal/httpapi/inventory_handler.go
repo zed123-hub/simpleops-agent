@@ -4,12 +4,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"sort"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/zed123-hub/simpleops-agent/internal/access"
 	"github.com/zed123-hub/simpleops-agent/internal/credstore"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/sensitive"
 )
 
 // 本文件是“资源管理”的修改接口：增删改资源登记，以及把凭据交给 Agent。
@@ -39,7 +44,9 @@ func (h *Handlers) replaceInventory(c *gin.Context) {
 		errorJSON(c, http.StatusBadRequest, "登记内容读取失败或超过 2 MB")
 		return
 	}
-	h.respondInventoryChange(c, h.Editor.ReplaceAll(raw))
+	stdio, err := h.Editor.ReplaceAll(raw)
+	h.auditStdioMCP(c, stdio)
+	h.respondInventoryChange(c, err)
 }
 
 // changeInventory 新增、修改或删除一个资源。POST /api/v1/inventory/changes
@@ -53,7 +60,54 @@ func (h *Handlers) changeInventory(c *gin.Context) {
 		errorJSON(c, http.StatusBadRequest, "请求格式错误："+err.Error())
 		return
 	}
-	h.respondInventoryChange(c, h.Editor.Apply(change))
+	stdio, err := h.Editor.Apply(change)
+	h.auditStdioMCP(c, stdio)
+	h.respondInventoryChange(c, err)
+}
+
+// stdioActions 是 stdio MCP 服务变化对应的操作日志类型和中文动词。
+var stdioActions = map[string][2]string{
+	inventory.StdioCreate: {"mcp.stdio.create", "新增"},
+	inventory.StdioUpdate: {"mcp.stdio.update", "修改"},
+	inventory.StdioDelete: {"mcp.stdio.delete", "删除"},
+}
+
+// auditStdioMCP 给每个新增、修改、删除的 stdio MCP 服务单独记一条操作日志，写明启动的命令和参数。
+// stdio MCP 是 SimpleOps 在本机以自己的身份运行的程序，事后要能查到“谁让它跑了什么”（stdio_changes.go）。
+//
+// 直接写 h.Access.Record、不走 h.audit：h.audit 会标记“已记过”，通用的“修改资源登记”那条就不记了，而两条都要。
+// 环境变量只记名字不记值；命令和参数先过一遍打码（万一有人把令牌写进了参数）。
+func (h *Handlers) auditStdioMCP(c *gin.Context, changes []inventory.StdioMCPChange) {
+	if h.Access == nil {
+		return
+	}
+	for _, ch := range changes {
+		action := stdioActions[ch.Op]
+		s := ch.Server
+		commandLine, _ := sensitive.MaskSecrets(strings.TrimSpace(s.Command + " " + strings.Join(s.Args, " ")))
+		detail := gin.H{
+			"project_id": ch.ProjectID, "environment": ch.Environment,
+			"command": commandLine, "env_keys": sortedKeys(s.Env), "secret_env_keys": sortedKeys(s.SecretEnv),
+		}
+		err := h.Access.Record(c.Request.Context(), access.Entry{
+			Actor: actorOf(c), Role: principalOf(c).Role, Action: action[0],
+			TargetType: "mcp_server", TargetID: s.ID, IP: c.ClientIP(),
+			Summary: fmt.Sprintf("%s本机运行的 MCP 服务 %s（%s/%s）：%s", action[1], s.ID, ch.ProjectID, ch.Environment, commandLine),
+		}, detail)
+		if err != nil {
+			log.Printf("写操作日志失败：%v", err)
+		}
+	}
+}
+
+// sortedKeys 返回 map 的键（排好序），用来只记环境变量的名字。
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // respondInventoryChange 统一返回修改结果：校验不通过时返回 400 和全部问题。

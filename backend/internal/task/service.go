@@ -51,6 +51,8 @@ type Asker interface {
 	CreateTaskConversation(ctx context.Context, scope inventory.Scope, title string, skillIDs []uint) (*chat.Conversation, error)
 	AskWithLimits(ctx context.Context, conversationID uint, question string, sink event.Sink, limits agent.Limits) (*chat.Message, error)
 	DeleteTaskConversations(ctx context.Context, ids []uint) (int, error)
+	// UsesLocalModel 表示这个会话会用本地模型：不按时长掐断、不限 token，只提醒（agent.WithTimeLimit）。
+	UsesLocalModel(ctx context.Context, conversationID uint) bool
 }
 
 // Notifier 按环境的通知规则发通知（notify.Service）。为 nil 时不发。
@@ -120,7 +122,7 @@ func NewService(db *gorm.DB, inv *inventory.Inventory, asker Asker, notifier Not
 		cfg.Defaults.MaxIterations = 12
 	}
 	if cfg.Defaults.MaxTokens <= 0 {
-		cfg.Defaults.MaxTokens = 80000
+		cfg.Defaults.MaxTokens = 300000 // 和 config.DefaultMaxTokens 一致；只管外部模型，本地模型不限
 	}
 	if cfg.Defaults.TimeoutMinutes <= 0 {
 		cfg.Defaults.TimeoutMinutes = 10

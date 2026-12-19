@@ -29,6 +29,37 @@ type ProbeResult struct {
 	UptimeText    string  `json:"uptime_text,omitempty"`
 	Identity      string  `json:"identity"` // id 命令的输出，例如 uid=1001(simpleops_ro) gid=1001(simpleops_ro) groups=...
 	Root          bool    `json:"root"`     // 登录账号是 root：能用，但应该换成只读账号
+	// PowerGroups 是登录账号所在的“管理员组”（wheel、sudo、docker……）：在这些组里就能提权或等同 root，
+	// 只读就只剩 SimpleOps 这一侧的规则在挡。页面看到非空就显示红色警告，请换成系统级只读账号。
+	PowerGroups []string `json:"power_groups,omitempty"`
+}
+
+// powerGroups 是能提权或等同 root 的用户组：
+// wheel / sudo / admin 是常见发行版默认能 sudo 的组；docker、lxd 能起特权容器，disk 能直接读写磁盘，都等同 root。
+// 只看组、不去执行 sudo：执行失败的 sudo 会在对方服务器上记安全日志、甚至发邮件给管理员，惊动人；
+// 而且 sudo 本来就在死命令门里。通过 /etc/sudoers 单独给账号授权的情况这里看不出来，所以文档要求用专门建的只读账号。
+var powerGroups = map[string]bool{"root": true, "wheel": true, "sudo": true, "admin": true, "docker": true, "lxd": true, "disk": true}
+
+// PowerGroups 从 id 命令的输出里找出管理员组（测试连接和 simpleops-check -probe 共用），例如
+// "uid=1001(ops) gid=1001(ops) groups=1001(ops),10(wheel)" → [wheel]。
+func PowerGroups(identity string) []string {
+	_, list, ok := strings.Cut(identity, "groups=")
+	fields := strings.Fields(list)
+	if !ok || len(fields) == 0 {
+		return nil
+	}
+	var found []string
+	for _, item := range strings.Split(fields[0], ",") {
+		// 每一项是 “数字(组名)”；没有组名时只有数字，跳过。
+		open, end := strings.IndexByte(item, '('), strings.LastIndexByte(item, ')')
+		if open < 0 || end <= open {
+			continue
+		}
+		if name := item[open+1 : end]; powerGroups[name] {
+			found = append(found, name)
+		}
+	}
+	return found
 }
 
 // Probe 用登记的账号登录主机，跑 hostname、cat /proc/uptime /proc/loadavg、id 三条只读命令。
@@ -56,6 +87,7 @@ func (e *Executor) Probe(ctx context.Context, host *inventory.Host) (ProbeResult
 	if r, err := e.Run(ctx, host, "id"); err == nil {
 		result.Identity = strings.TrimSpace(r.Stdout)
 		result.Root = strings.HasPrefix(result.Identity, "uid=0(")
+		result.PowerGroups = PowerGroups(result.Identity)
 	}
 	return result, nil
 }

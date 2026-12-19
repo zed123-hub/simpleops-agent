@@ -85,7 +85,8 @@ func (s *Service) execute(ctx context.Context, t *Task, run *Run) {
 		}
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, time.Duration(t.TimeoutMinutes)*time.Minute)
+	// 时长上限：外部模型到点就停；本地模型不按时长掐断，跑得久只提醒（agent.WithTimeLimit）。
+	runCtx, cancel := agent.WithTimeLimit(ctx, time.Duration(t.TimeoutMinutes)*time.Minute, s.asker.UsesLocalModel(ctx, conv.ID))
 	defer cancel()
 	calls := 0
 	sink := func(e event.Event) {

@@ -51,11 +51,15 @@ func TestLoginAndUserManagementEndpoints(t *testing.T) {
 		t.Fatalf("根账号登录：%d %v", code, out)
 	}
 	rootToken := out["token"].(string)
-	if me := out["me"].(map[string]any); me["root"] != true || me["must_change_password"] != false {
-		t.Fatalf("登录结果应该说明是根账号、不要求改密码：%v", me)
+	if me := out["me"].(map[string]any); me["root"] != true || me["must_change_password"] != false || me["root_default_password"] != true {
+		t.Fatalf("登录结果应该说明是根账号、不要求改密码、还在用初始密码（页面马上显示红条）：%v", me)
 	}
 	if code, out := callAs(t, router, rootToken, http.MethodGet, "/api/v1/users", ""); code != http.StatusOK {
 		t.Fatalf("根账号直接就能管理用户：%d %v", code, out)
+	}
+	// 根账号还在用初始密码：GET /me 带上 root_default_password，页面顶部显示红色提醒。
+	if code, out := callAs(t, router, rootToken, http.MethodGet, "/api/v1/me", ""); code != http.StatusOK || out["root_default_password"] != true {
+		t.Fatalf("根账号用初始密码时应提醒：%d %v", code, out)
 	}
 
 	// 根账号建一个运维账号。
@@ -76,8 +80,8 @@ func TestLoginAndUserManagementEndpoints(t *testing.T) {
 		`{"old_password":"Init-pass1","new_password":"Lisi-pass-2"}`); code != http.StatusOK || out["must_change_password"] != false {
 		t.Fatalf("改密码：%d %v", code, out)
 	}
-	if code, out := callAs(t, router, opToken, http.MethodGet, "/api/v1/me", ""); code != http.StatusOK || out["role"] != "operator" || out["root"] != false {
-		t.Fatalf("运维账号：%d %v", code, out)
+	if code, out := callAs(t, router, opToken, http.MethodGet, "/api/v1/me", ""); code != http.StatusOK || out["role"] != "operator" || out["root"] != false || out["root_default_password"] != nil {
+		t.Fatalf("运维账号（管不了根账号密码，不提醒）：%d %v", code, out)
 	}
 	if code, _ := callAs(t, router, opToken, http.MethodGet, "/api/v1/users", ""); code != http.StatusForbidden {
 		t.Fatalf("只有根账号能管理用户，得到 %d", code)
@@ -111,5 +115,11 @@ func TestLoginAndUserManagementEndpoints(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("操作日志里应该有 %s：%s", want, joined)
 		}
+	}
+
+	// 根账号改掉初始密码：响应里不再带 root_default_password，页面顶部的红条随之消失。
+	if code, out := callAs(t, router, rootToken, http.MethodPut, "/api/v1/me/password",
+		`{"old_password":"SimpleOps","new_password":"Root-pass-2026"}`); code != http.StatusOK || out["root_default_password"] != nil {
+		t.Fatalf("改完初始密码不该再提醒：%d %v", code, out)
 	}
 }

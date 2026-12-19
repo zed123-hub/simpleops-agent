@@ -73,7 +73,21 @@ type ServerConfig struct {
 	// PublicURL 是用户浏览器打开网页的地址（知识库平台用：MCP 检索结果里的原文地址、Agent 侧栏“知识库”跳过去的地址），
 	// 例如 https://kb.example.com。不填时结果里给相对地址。Agent 的通知链接用 incidents.public_url。
 	PublicURL string `yaml:"public_url"`
+	// TLS 填了证书和私钥就直接用 HTTPS 提供网页和接口。别的机器要连（不是只监听本机）时必须走 HTTPS：
+	// 要么填这里，要么放在做 HTTPS 的反向代理（Nginx、Caddy、负载均衡）后面。
+	TLS TLSConfig `yaml:"tls"`
 }
+
+// TLSConfig 是 HTTPS 证书。两项都填才生效，只填一项启动时报错。
+type TLSConfig struct {
+	// CertFile 是证书文件（PEM，含中间证书），例如 /etc/simpleops-agent/tls/server.crt。
+	CertFile string `yaml:"cert_file"`
+	// KeyFile 是私钥文件（PEM），只有运行账号能读。
+	KeyFile string `yaml:"key_file"`
+}
+
+// Enabled 表示配了证书，走 HTTPS。
+func (t TLSConfig) Enabled() bool { return t.CertFile != "" && t.KeyFile != "" }
 
 // DatabaseConfig 是数据库设置。数据库只支持 PostgreSQL（15 以上，不需要 pgvector），
 // 设计见 docs/design/12-RAG知识库与数据库设计.md。
@@ -149,6 +163,25 @@ type AgentConfig struct {
 	MaxConcurrentTurns int `yaml:"max_concurrent_turns"`
 	// Memory 是会话的记忆：发给模型的是“较早内容的摘要 + 最近的原话”（见 docs/design/14）。
 	Memory MemoryConfig `yaml:"memory"`
+	// Unattended 是网页回答在页面关掉以后（没人看着）的上限：页面断开 1 分钟后生效，又有人打开看时不再生效。
+	// 有人看着的会话不设上限，长期会话靠记忆摘要一直聊下去。
+	Unattended UnattendedConfig `yaml:"unattended"`
+	// LocalModelNotice 是本地模型的提醒线：一次回答跑得久、用得多时提醒一次，不打断（本地模型不限 token）。
+	LocalModelNotice LocalModelNoticeConfig `yaml:"local_model_notice"`
+}
+
+// UnattendedConfig 是页面关掉以后那次回答的上限，到了就根据已经查到的结果给阶段性答复。
+type UnattendedConfig struct {
+	// MaxIterations 是整次回答最多几轮（模型每调用一批工具算一轮），本地模型、外部模型都管。
+	MaxIterations int `yaml:"max_iterations"`
+	// MaxTokens 是整次回答最多用多少 token（输入 + 输出），只管外部模型（按 token 收钱的第三方接口）。
+	MaxTokens int `yaml:"max_tokens"`
+}
+
+// LocalModelNoticeConfig 是本地模型的提醒线。两项都是 0 表示不提醒。
+type LocalModelNoticeConfig struct {
+	Minutes int `yaml:"minutes"` // 一次回答跑了多少分钟
+	Tokens  int `yaml:"tokens"`  // 一次回答用了多少 token
 }
 
 // MemoryConfig 是会话记忆的设置。token 都是按字数估算的（汉字一个算一个，英文约 4 个字符一个）。
@@ -179,9 +212,11 @@ type SSHConfig struct {
 type IncidentsConfig struct {
 	// MaxIterations 是一次自动调查最多几轮（模型每调用一次工具算一轮）。
 	MaxIterations int `yaml:"max_iterations"`
-	// MaxTokens 是一次自动调查最多消耗多少 token（输入 + 输出）。
+	// MaxTokens 是一次自动调查最多消耗多少 token（输入 + 输出），只管外部模型；本地模型不限 token，跑得久、用得多时提醒。
+	// 默认 30 万：每次调用模型都要带上系统说明、全部工具说明和前面的结果，接了几十个 MCP 工具时一次就要 2 万左右。
+	// 新建任务的 token 上限也默认取这个值。
 	MaxTokens int `yaml:"max_tokens"`
-	// TimeoutMinutes 是一次自动调查最长多少分钟。
+	// TimeoutMinutes 是一次自动调查最长多少分钟（本地模型不按时长掐断，只提醒）。
 	TimeoutMinutes int `yaml:"timeout_minutes"`
 	// PublicURL 是网页的访问地址（例如 http://192.0.2.10:18800），通知邮件里的故障链接用它拼出来。
 	PublicURL string `yaml:"public_url"`
@@ -245,13 +280,19 @@ func defaults() *Config {
 			StreamIdleTimeoutSeconds: defaultStreamIdleSeconds,
 		},
 		Agent: AgentConfig{MaxConcurrentTurns: 3,
-			Memory: MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000}},
+			Memory:           MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000},
+			Unattended:       UnattendedConfig{MaxIterations: 50, MaxTokens: DefaultMaxTokens},
+			LocalModelNotice: LocalModelNoticeConfig{Minutes: 10, Tokens: 1000000}},
 		SSH:       SSHConfig{CommandTimeoutSeconds: 30, MaxOutputBytes: 64 * 1024, MaxConcurrentPerHost: 2},
-		Incidents: IncidentsConfig{MaxIterations: 12, MaxTokens: 80000, TimeoutMinutes: 10, RefireReinvestigateHours: 4},
+		Incidents: IncidentsConfig{MaxIterations: 12, MaxTokens: DefaultMaxTokens, TimeoutMinutes: 10, RefireReinvestigateHours: 4},
 		// 手册默认按程序版本的 tag 从项目的 GitHub 仓库取，取不到读安装包副本
 		ProductDocs: ProductDocsConfig{Enabled: true, BaseURL: defaultProductDocsURL, LocalDir: "docs/manual", TimeoutSeconds: 5},
 	}
 }
+
+// DefaultMaxTokens 是没人看着时一次运行的默认 token 上限（只管外部模型）。rc.7 以前是 8 万，
+// 接了几十个 MCP 工具后只够调用三四次模型（12-19 故障 #1），rc.8 起改成 30 万。
+const DefaultMaxTokens = 300000
 
 // validate 检查配置里明显的错误，尽早在启动时报出来。
 func (c *Config) validate() error {
@@ -300,6 +341,15 @@ func (c *Config) validate() error {
 	// 自动调查没人看着，上限必须是正数，不能写 0 表示不限。
 	if c.Incidents.MaxIterations <= 0 || c.Incidents.MaxTokens <= 0 || c.Incidents.TimeoutMinutes <= 0 {
 		return fmt.Errorf("incidents.max_iterations、max_tokens、timeout_minutes 必须大于 0（自动调查没人看着，必须有上限）")
+	}
+	if c.Agent.Unattended.MaxIterations < 0 || c.Agent.Unattended.MaxTokens < 0 {
+		return fmt.Errorf("agent.unattended.max_iterations、max_tokens 不能是负数（0 表示页面关掉后也不限这一项）")
+	}
+	if c.Agent.LocalModelNotice.Minutes < 0 || c.Agent.LocalModelNotice.Tokens < 0 {
+		return fmt.Errorf("agent.local_model_notice.minutes、tokens 不能是负数（0 表示不看这一项）")
+	}
+	if (c.Server.TLS.CertFile == "") != (c.Server.TLS.KeyFile == "") {
+		return fmt.Errorf("server.tls 的 cert_file 和 key_file 要一起填（只填了一项）")
 	}
 	if c.Incidents.RefireReinvestigateHours < 0 {
 		return fmt.Errorf("incidents.refire_reinvestigate_hours 不能是负数（0 表示告警恢复后又发生时不自动重新调查）")
@@ -354,6 +404,11 @@ func (c *Config) ModelStreamIdleTimeout() time.Duration {
 // RefireCooldown 返回告警恢复后又发生时重新调查的最短间隔，0 表示不自动重新调查。
 func (c *Config) RefireCooldown() time.Duration {
 	return time.Duration(c.Incidents.RefireReinvestigateHours) * time.Hour
+}
+
+// LocalNoticeAfter 返回本地模型提醒线里的时长，0 表示不看时长。
+func (c *Config) LocalNoticeAfter() time.Duration {
+	return time.Duration(c.Agent.LocalModelNotice.Minutes) * time.Minute
 }
 
 // IncidentTimeout 返回一次自动调查的最长时间。

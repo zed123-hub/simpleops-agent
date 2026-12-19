@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 )
 
 // 本文件是调度：每隔一会儿（默认 30 秒）看一次有没有到点的任务，到点的建一条运行记录、排进队列，
@@ -22,7 +24,7 @@ func (s *Service) Start(ctx context.Context) {
 	}
 	s.worker.Start(ctx)
 	s.eventWorker.Start(ctx)
-	go func() {
+	background.Go(ctx, "任务调度", func() {
 		s.tick(ctx) // 开机先看一次：停机期间错过的任务马上补跑
 		ticker := time.NewTicker(s.cfg.Tick)
 		defer ticker.Stop()
@@ -34,7 +36,7 @@ func (s *Service) Start(ctx context.Context) {
 				s.tick(ctx)
 			}
 		}
-	}()
+	})
 }
 
 // tick 处理一次到点的任务。

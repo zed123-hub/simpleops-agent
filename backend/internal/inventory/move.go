@@ -30,6 +30,7 @@ type Move struct {
 type MoveResult struct {
 	Moved          []string          `json:"moved"`            // “主机 simpleops-01”这样的列表，写操作日志用
 	AlertSourceURL map[string]string `json:"alert_source_url"` // 告警来源 ID → 新的推送路径
+	StdioMCP       []StdioMCPChange  `json:"-"`                // 搬走的 stdio MCP 服务（一删一增），写操作日志用
 }
 
 // Move 把一台服务器和勾选的资源从一个环境搬到另一个环境（可以是别的项目）。
@@ -45,9 +46,11 @@ func (e *Editor) Move(m Move) (MoveResult, error) {
 	if len(problems) > 0 {
 		return MoveResult{}, &ValidationError{Problems: problems}
 	}
-	if err := e.save(file); err != nil {
+	stdio, err := e.save(file)
+	if err != nil {
 		return MoveResult{}, err
 	}
+	result.StdioMCP = stdio
 	return result, nil
 }
 

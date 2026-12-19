@@ -12,6 +12,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts"
@@ -138,7 +139,7 @@ func (s *Service) scheduleFold(conversationID uint) {
 	s.foldMu.Unlock()
 
 	s.turns.wg.Add(1)
-	go func() {
+	background.Go(s.baseContext(), "压缩记忆", func() {
 		defer s.turns.wg.Done()
 		defer func() {
 			s.foldMu.Lock()
@@ -150,7 +151,7 @@ func (s *Service) scheduleFold(conversationID uint) {
 		if err := s.foldMemory(ctx, conversationID); err != nil && ctx.Err() == nil {
 			log.Printf("警告：会话 #%d 压缩记忆失败（不影响回答，下次回答后再试）：%v", conversationID, err)
 		}
-	}()
+	})
 }
 
 // recentShare 是知道模型上下文长度时，最近原话最多占上下文的比例。

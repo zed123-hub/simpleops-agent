@@ -237,3 +237,22 @@ func TestFetchHostKeyNotSSH(t *testing.T) {
 		t.Fatalf("应该说“不是 SSH 服务”或“断开”：%+v", p)
 	}
 }
+
+// 测试连接要认出能提权的账号：在 wheel、sudo、docker 这类组里就是“能改东西”的账号。
+func TestParsePowerGroups(t *testing.T) {
+	cases := map[string][]string{
+		"uid=1001(simpleops_ro) gid=1001(simpleops_ro) groups=1001(simpleops_ro)":                    nil,
+		"uid=1000(ops) gid=1000(ops) groups=1000(ops),10(wheel)":                                     {"wheel"},
+		"uid=1000(ops) gid=1000(ops) groups=1000(ops),27(sudo),999(docker) context=unconfined_u:...": {"sudo", "docker"},
+		"uid=0(root) gid=0(root) groups=0(root)":                                                     {"root"},
+		"uid=1000 gid=1000 groups=1000,10":                                                           nil,
+		"uid=1000(ops) gid=1000(ops) groups=":                                                        nil,
+		"":                                                                                           nil,
+	}
+	for identity, want := range cases {
+		got := PowerGroups(identity)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("PowerGroups(%q) = %v，应为 %v", identity, got, want)
+		}
+	}
+}

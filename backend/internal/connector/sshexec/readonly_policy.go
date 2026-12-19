@@ -156,6 +156,10 @@ func CheckReadOnly(command string) error {
 	if len(command) > maxCommandLength {
 		return denied("命令过长（超过 %d 个字符）", maxCommandLength)
 	}
+	// 先过死命令门（deadly.go）：危险命令不管白名单怎么写都拒绝。
+	if err := checkDeadly(command); err != nil {
+		return err
+	}
 
 	segments, err := splitPipeline(command)
 	if err != nil {

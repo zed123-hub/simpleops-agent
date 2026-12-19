@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 )
 
 // Job 是一条任务。
@@ -219,7 +221,8 @@ func (w *Worker) Start(ctx context.Context) {
 	}
 	workerID := LocalWorkerPrefix() + w.Name
 
-	go func() {
+	// 登记成后台工作：服务停止时等手上这个任务收好尾（例如把运行记录记成中断）再关数据库。
+	background.Go(ctx, "后台处理器："+w.Name, func() {
 		for {
 			// 有任务就一直做，做完了再等。
 			for ctx.Err() == nil && w.runOne(ctx, kinds, workerID) {
@@ -231,7 +234,7 @@ func (w *Worker) Start(ctx context.Context) {
 			case <-time.After(w.Poll):
 			}
 		}
-	}()
+	})
 }
 
 // runOne 取一个任务并执行，返回是否取到了任务。

@@ -30,7 +30,7 @@ func NewSetupRouter(svc *dbsetup.Service, web fs.FS, trustedProxies []string) *g
 		log.Printf("警告：server.trusted_proxies 写法不对（%v），不认任何 X-Forwarded-For", err)
 		router.SetTrustedProxies(nil)
 	}
-	router.Use(gin.Recovery(), requestLogger())
+	router.Use(gin.Recovery(), requestLogger(), limitBody())
 
 	router.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok", "product": svc.Product, "setup": true})

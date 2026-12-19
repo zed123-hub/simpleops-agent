@@ -34,6 +34,8 @@ func (f *fakeAsker) CreateIncidentConversation(_ context.Context, _ inventory.Sc
 	return &chat.Conversation{ID: f.nextID, Title: title, Kind: chat.KindIncident}, nil
 }
 
+func (f *fakeAsker) UsesLocalModel(context.Context, uint) bool { return false }
+
 func (f *fakeAsker) AskWithLimits(_ context.Context, _ uint, question string, _ event.Sink, limits agent.Limits) (*chat.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

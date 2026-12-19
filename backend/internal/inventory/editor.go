@@ -105,57 +105,60 @@ func (e *Editor) Document() ([]byte, error) {
 }
 
 // ReplaceAll 用一份完整的登记 JSON 替换现有登记。
-func (e *Editor) ReplaceAll(raw []byte) error {
+// 返回这次保存里 stdio MCP 服务的变化（调用方据此记操作日志，见 stdio_changes.go）。
+func (e *Editor) ReplaceAll(raw []byte) ([]StdioMCPChange, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	var file File
 	if err := decodeStrict(raw, &file); err != nil {
-		return &ValidationError{Problems: []string{"JSON 格式错误：" + err.Error()}}
+		return nil, &ValidationError{Problems: []string{"JSON 格式错误：" + err.Error()}}
 	}
 	return e.save(file)
 }
 
-// Apply 执行一次修改。
-func (e *Editor) Apply(change Change) error {
+// Apply 执行一次修改。返回值同 ReplaceAll。
+func (e *Editor) Apply(change Change) ([]StdioMCPChange, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
 	file, err := cloneFile(*e.inv.current())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := applyChange(&file, change); err != nil {
-		return &ValidationError{Problems: []string{err.Error()}}
+		return nil, &ValidationError{Problems: []string{err.Error()}}
 	}
 	return e.save(file)
 }
 
-// save 校验、备份、写文件，然后换上新登记。调用方必须持有 e.mu。
-func (e *Editor) save(file File) error {
+// save 校验、备份、写文件，然后换上新登记，返回 stdio MCP 服务的变化。调用方必须持有 e.mu
+// （所以前后两份登记之间不会夹进别人的修改，变化算得准）。
+func (e *Editor) save(file File) ([]StdioMCPChange, error) {
+	old := *e.inv.current()
 	if problems := validate(file); len(problems) > 0 {
-		return &ValidationError{Problems: problems}
+		return nil, &ValidationError{Problems: problems}
 	}
 	if e.SingleProject {
-		if problem := checkSingleProject(*e.inv.current(), file); problem != "" {
-			return &ValidationError{Problems: []string{problem}}
+		if problem := checkSingleProject(old, file); problem != "" {
+			return nil, &ValidationError{Problems: []string{problem}}
 		}
 	}
 	raw, err := encodeFile(file)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := e.backup(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := writeFileAtomic(e.path, raw, 0o640); err != nil {
-		return err
+		return nil, err
 	}
 	e.inv.file.Store(&file)
 	if e.onChange != nil {
 		e.onChange()
 	}
-	return nil
+	return diffStdioMCP(old, file), nil
 }
 
 // 一套 Agent 只管一个项目时拒绝修改的原因。

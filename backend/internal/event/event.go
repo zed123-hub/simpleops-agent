@@ -9,7 +9,7 @@
 //
 // 全局同时回答的数量满了时先发 queued（排队位置变了就再发一次）；模型被限流、输出中断、自动重试时发 retrying；
 // 思考型模型开始思考时发 thinking，想完（开始写答复或决定调用工具）时发 thinking_done，每次调用模型各最多一次；
-// 中途出错会发 error。
+// 中途出错会发 error。本地模型跑得久、用得多时发一次 notice（只提醒，不打断）。
 package event
 
 import "github.com/zed123-hub/simpleops-agent/internal/evidence"
@@ -29,6 +29,7 @@ const (
 	TypeRetrying     Type = "retrying"      // 模型繁忙（例如 HTTP 429 限流）或输出中断，等一会儿自动重试
 	TypeThinking     Type = "thinking"      // 模型开始输出思考过程（不显示内容），页面显示“模型正在思考 N 秒”
 	TypeThinkingDone Type = "thinking_done" // 这次调用的思考结束，带思考了多久，页面累加后显示“思考了 N 秒”
+	TypeNotice       Type = "notice"        // 给人看的提醒（本地模型跑得久、用得多），不打断回答
 )
 
 // Event 是一条事件。Data 的具体类型由 Type 决定，见下面各个结构。
@@ -51,6 +52,11 @@ type Started struct {
 	Model          string `json:"model"`              // 本轮用的模型（显示名）
 	ModelID        uint   `json:"model_id,omitempty"` // 模型配置编号
 	AskedBy        string `json:"asked_by,omitempty"` // 谁问的
+}
+
+// Notice 是 notice 事件的数据。
+type Notice struct {
+	Text string `json:"text"`
 }
 
 // Retrying 是 retrying 事件的数据。

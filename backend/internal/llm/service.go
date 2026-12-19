@@ -60,6 +60,7 @@ func (a *active) choice() agent.ModelChoice {
 	return agent.ModelChoice{
 		ID: a.id, Name: displayName(a.name, a.provider, a.modelID),
 		Provider: providerLabel(a.provider), Version: a.modelID, Model: a.model, ContextWindow: a.contextWindow,
+		Local: a.provider.Local,
 	}
 }
 

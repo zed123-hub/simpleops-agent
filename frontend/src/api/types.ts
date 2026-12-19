@@ -195,6 +195,8 @@ export interface Message {
   /** 页面上的临时状态（不来自后端）：排队位置；状态提示（模型繁忙重试、正在停止、重新连接等） */
   queue_position?: number
   status_note?: string
+  /** 页面上的临时状态：回答进行中收到的提醒（notice 事件，例如本地模型跑得久），答完后已经附在答复末尾 */
+  notice?: string
   /** 页面上的临时状态：在等模型时从什么时候开始等的（毫秒时间戳），用来显示“等待模型回应 / 模型正在思考 N 秒”。
    *  工具在跑、正文在出字时为空。断线重连补发进度时会从补发那一刻重新计时。 */
   wait_since?: number
@@ -645,6 +647,8 @@ export interface Me {
   dev: boolean
   /** 可以在配置里关掉的功能（旧版本没有这个字段时都算开着） */
   features?: { dev_assistant?: boolean }
+  /** 根账号还在用初始密码（只告诉根账号和管理员）：页面顶部一直显示红色提醒 */
+  root_default_password?: boolean
 }
 
 /** 一个登录账号（用户管理页面，只有根账号能看） */
@@ -1719,6 +1723,8 @@ export interface HostProbeResult {
   uptime_text?: string
   identity: string
   root: boolean
+  /** 登录账号所在的能提权的组（wheel、sudo、docker……），非空就红字警告 */
+  power_groups?: string[]
 }
 
 export interface HostProbeResponse {

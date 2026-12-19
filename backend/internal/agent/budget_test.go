@@ -133,9 +133,9 @@ func TestPartialAnswerRespectsBudget(t *testing.T) {
 	inner := &scriptedBudgetModel{}
 	guard := newBudgetGuard(20000)
 	guard.used = 5000
-	answer, err := r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard, 20000)
-	if err != nil || inner.calls != 1 || len(inner.maxTokens) != 1 || inner.maxTokens[0] != maxAnswerOutput {
-		t.Fatalf("额度够时应调用一次模型并限制输出为 %d：calls=%d max=%v err=%v", maxAnswerOutput, inner.calls, inner.maxTokens, err)
+	answer, err := r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard)
+	if err != nil || inner.calls != 1 || len(inner.maxTokens) != 1 || inner.maxTokens[0] != maxAnswerOutput+answerThinkingRoom {
+		t.Fatalf("额度够时应调用一次模型并限制输出为 %d：calls=%d max=%v err=%v", maxAnswerOutput+answerThinkingRoom, inner.calls, inner.maxTokens, err)
 	}
 	if !strings.HasPrefix(answer, PartialPrefix) {
 		t.Fatalf("阶段性答复应以提示开头：%q", answer)
@@ -144,7 +144,7 @@ func TestPartialAnswerRespectsBudget(t *testing.T) {
 	inner = &scriptedBudgetModel{}
 	guard = newBudgetGuard(20000)
 	guard.used = 19900
-	answer, err = r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard, 20000)
+	answer, err = r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard)
 	if err != nil || inner.calls != 0 {
 		t.Fatalf("额度不够时不应调用模型：calls=%d err=%v", inner.calls, err)
 	}

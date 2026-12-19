@@ -2,11 +2,13 @@
 # 知识库平台 SimpleOps Knowledge 不在这里：它没有容器镜像，用 rpm/deb/tar 包另外装（可选），
 # 安装包在 https://github.com/zed123-hub/simpleops-knowledge/releases 。
 #
+#   sh init-env.sh        第一次：生成随机的数据库密码，写进同一目录的 .env（和本文件一起在 Releases 里下载）
 #   docker compose up -d
 #   然后用浏览器打开 http://这台机器的地址:18800 ，根账号 SimpleOps / SimpleOps，按上手引导走。
+#   页面顶部的红条会一直提醒你改掉根账号的初始密码；对外提供访问时请在前面放 HTTPS（见使用手册“安装和升级”）。
 #
-# 想改下面带 ${...} 的值，在同一个目录放一个 .env 文件，一行一个，例如：
-#   SIMPLEOPS_DB_PASSWORD=换成你自己的密码     只用字母和数字；只在第一次启动前改有效，数据库建好后再改这里不会改库里的密码
+# 下面带 ${...} 的值写在同一个目录的 .env 文件里，一行一个，例如：
+#   SIMPLEOPS_DB_PASSWORD=...               数据库密码，init-env.sh 随机生成；只在第一次建库时生效，之后改这里不会改库里的密码
 #   PUBLIC_URL=http://ops.example.com:18800 通知里“打开故障页面”的链接前缀，只在第一次启动时写入配置
 #   TZ=Asia/Shanghai                        默认环境的时区
 #   SIMPLEOPS_VERSION=v1.0.0                固定用某个版本（默认 latest）
@@ -26,7 +28,8 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: simpleops
-      POSTGRES_PASSWORD: ${SIMPLEOPS_DB_PASSWORD:-simpleops-compose-default}
+      # 没有默认密码：没设时 docker compose 直接报错（以前固定的 simpleops-compose-default 谁都知道）。
+      POSTGRES_PASSWORD: ${SIMPLEOPS_DB_PASSWORD:?先运行 sh init-env.sh 生成数据库密码（从旧版本升级的也运行它，会沿用旧密码）}
       POSTGRES_DB: simpleops
     volumes:
       # PostgreSQL 18 的镜像把数据放在 /var/lib/postgresql/<大版本>/docker，所以挂载上一级目录。
@@ -36,7 +39,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
-    # 不对外开端口：只有 agent 容器能连到它，所以默认密码不会暴露到网络上。
+    # 不对外开端口：只有 agent 容器能连到它。
 
   agent:
     image: ghcr.io/zed123-hub/simpleops-agent:${SIMPLEOPS_VERSION:-latest}
@@ -45,7 +48,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      SIMPLEOPS_DATABASE_URL: postgres://simpleops:${SIMPLEOPS_DB_PASSWORD:-simpleops-compose-default}@db:5432/simpleops?sslmode=disable
+      SIMPLEOPS_DATABASE_URL: postgres://simpleops:${SIMPLEOPS_DB_PASSWORD:?先运行 sh init-env.sh 生成数据库密码}@db:5432/simpleops?sslmode=disable
       PUBLIC_URL: ${PUBLIC_URL:-}
       TZ: ${TZ:-UTC}
     ports:

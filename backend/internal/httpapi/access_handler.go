@@ -56,7 +56,7 @@ func (h *Handlers) login(c *gin.Context) {
 	}
 	c.Set(ctxPrincipal, res.Principal)
 	h.audit(c, "auth.login", "user", strconv.Itoa(int(res.User.ID)), "登录", nil)
-	c.JSON(http.StatusOK, gin.H{"token": res.Token, "expires_at": res.ExpiresAt, "me": h.meView(res.Principal)})
+	c.JSON(http.StatusOK, gin.H{"token": res.Token, "expires_at": res.ExpiresAt, "me": h.meView(c, res.Principal)})
 }
 
 // auditLoginFailure 把登录失败记进操作日志（登录本身不需要登录，所以单独写）。
@@ -98,20 +98,30 @@ func (h *Handlers) logout(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// meView 是 GET /me 返回的内容：页面按角色隐藏没有权限的功能，按 root 决定显不显示“用户管理”。
-func (h *Handlers) meView(p *access.Principal) gin.H {
-	return gin.H{
+// meView 是 GET /me 返回的内容（登录、改密码的响应里也带一份）：页面按角色隐藏没有权限的功能，
+// 按 root 决定显不显示“用户管理”。
+// 根账号还在用初始密码时，给根账号和管理员带上 root_default_password，页面顶部一直显示红色提醒
+// （不强制改，用户定的）；改完密码后的响应里就没有了，红条随之消失。普通账号管不了这件事，不告诉；
+// 服务器脚本用的安装令牌也不需要。
+func (h *Handlers) meView(c *gin.Context, p *access.Principal) gin.H {
+	view := gin.H{
 		"user_id": p.UserID, "name": p.Name, "display_name": p.DisplayName,
 		"role": p.Role, "role_label": p.Role.Label(), "root": p.Root,
 		"must_change_password": p.MustChangePassword, "install": p.Install, "dev": p.Dev,
 		// 可以关掉的功能：页面据此决定显示不显示入口
 		"features": gin.H{"dev_assistant": h.DevWorks != nil},
 	}
+	if h.Access != nil && !p.Install && p.Role.Allows(access.RoleAdmin) {
+		if def, err := h.Access.RootUsesDefaultPassword(c.Request.Context()); err == nil && def {
+			view["root_default_password"] = true
+		}
+	}
+	return view
 }
 
 // getMe GET /me：当前登录的是谁、什么角色。
 func (h *Handlers) getMe(c *gin.Context) {
-	c.JSON(http.StatusOK, h.meView(principalOf(c)))
+	c.JSON(http.StatusOK, h.meView(c, principalOf(c)))
 }
 
 type passwordRequest struct {
@@ -137,7 +147,7 @@ func (h *Handlers) changeMyPassword(c *gin.Context) {
 	h.audit(c, "auth.password.change", "user", strconv.Itoa(int(p.UserID)), "修改自己的密码", nil)
 	changed := *p
 	changed.MustChangePassword = false
-	c.JSON(http.StatusOK, h.meView(&changed))
+	c.JSON(http.StatusOK, h.meView(c, &changed))
 }
 
 func accessError(c *gin.Context, err error) {

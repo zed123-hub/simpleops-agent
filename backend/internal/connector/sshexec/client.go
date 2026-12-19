@@ -100,17 +100,29 @@ func (e *Executor) Run(ctx context.Context, host *inventory.Host, command string
 	}
 	defer release()
 
+	// 从连接、登录、建会话、执行到读完输出，整个过程共用一个时限（ssh.command_timeout_seconds）。
 	ctx, cancel := context.WithTimeout(ctx, e.commandTimeout)
 	defer cancel()
+	timedOut := func() error { return fmt.Errorf("命令执行超时或被取消（上限 %s）", e.commandTimeout) }
 
 	client, err := dial(ctx, host)
 	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, timedOut()
+		}
 		return Result{}, err
 	}
 	defer client.Close()
+	// 到时限或被取消时强制关掉连接：不管卡在建会话、执行命令还是读输出，都会立刻返回，远端命令也随之结束。
+	// 以前只盯着“执行命令”这一步，对方接了连接却不回应建会话的请求时，会一直卡住。
+	stopWatch := context.AfterFunc(ctx, func() { _ = client.Close() })
+	defer stopWatch()
 
 	session, err := client.NewSession()
 	if err != nil {
+		if ctx.Err() != nil {
+			return Result{}, timedOut()
+		}
 		return Result{}, fmt.Errorf("创建 SSH 会话失败: %w", err)
 	}
 	defer session.Close()
@@ -121,16 +133,9 @@ func (e *Executor) Run(ctx context.Context, host *inventory.Host, command string
 	session.Stderr = stderr
 
 	started := time.Now()
-	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
-
-	var runErr error
-	select {
-	case runErr = <-done:
-	case <-ctx.Done():
-		// 超时或用户取消：关闭连接，远端命令会随之结束。
-		_ = client.Close()
-		return Result{}, fmt.Errorf("命令执行超时或被取消（上限 %s）", e.commandTimeout)
+	runErr := session.Run(command)
+	if runErr != nil && ctx.Err() != nil {
+		return Result{}, timedOut()
 	}
 
 	// 输出里可能有二进制内容（例如 kubectl logs 一个往 /dev/zero 读写的容器会吐出大量 NUL），
@@ -175,6 +180,9 @@ func dial(ctx context.Context, host *inventory.Host) (*ssh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("连接 %s 失败（网络不通或端口未开放）: %w", address, err)
 	}
+	// 握手期间 ctx 结束（命令时限到了、用户点了停止）就关掉连接，握手立刻失败返回。握手完成后由调用方接着盯。
+	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatch()
 
 	// 握手（含登录）不能无限等：端口开着但不是 SSH、或者对方一直不说话时，到期限就放弃。握手完成后取消期限。
 	deadline := time.Now().Add(config.Timeout)
@@ -185,6 +193,10 @@ func dial(ctx context.Context, host *inventory.Host) (*ssh.Client, error) {
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		_ = conn.Close()
+		var netErr net.Error
+		if ctx.Err() != nil || (errors.As(err, &netErr) && netErr.Timeout()) {
+			return nil, fmt.Errorf("SSH 握手超时：%s 没有回应（端口上可能不是 SSH 服务，或者对方卡住了）: %w", address, err)
+		}
 		return nil, fmt.Errorf("SSH 登录 %s 失败（主机指纹不符或认证失败）: %w", address, err)
 	}
 	_ = conn.SetDeadline(time.Time{})
@@ -270,8 +282,10 @@ func FetchHostKey(ctx context.Context, address string, port int) (HostKey, error
 		return HostKey{}, fmt.Errorf("连接 %s 失败: %w", target, err)
 	}
 	defer conn.Close()
-	// 对方端口开着但不是 SSH（或者一直不说话）时，握手会一直等：给它一个期限。
+	// 对方端口开着但不是 SSH（或者一直不说话）时，握手会一直等：给它一个期限，ctx 结束时也立刻关掉。
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	stopWatch := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopWatch()
 
 	_, _, _, err = ssh.NewClientConn(conn, target, config)
 	if got.Fingerprint != "" {

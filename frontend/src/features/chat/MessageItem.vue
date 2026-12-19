@@ -198,6 +198,7 @@ async function copyAndMark(text: string) {
         <span class="dot"></span> {{ waitLabel }}
       </div>
       <div v-if="running && message.status_note" class="status-note muted small">{{ message.status_note }}</div>
+      <div v-if="running && message.notice" class="status-note notice small">{{ message.notice }}</div>
       <div v-if="message.error" class="error-text">{{ t('本轮出错：{error}', { error: message.error }) }}</div>
       <SourceList v-if="message.sources" ref="sourceList" :report="message.sources" :answer="message.content" :message-id="message.id" :timezone="timezone" />
       <div v-if="!running && message.sources?.knowledge_unchecked" class="unchecked small">
@@ -237,6 +238,7 @@ async function copyAndMark(text: string) {
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); animation: pulse 1.2s ease-in-out infinite; }
 .dot.waiting { background: var(--color-text-muted); }
 .status-note { margin-top: 6px; }
+.notice { color: var(--color-empty); }
 @keyframes pulse { 0%, 100% { opacity: 0.3; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
 .actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; margin-left: -8px; }
 .meta { font-size: 12px; color: var(--color-text-muted); margin-left: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

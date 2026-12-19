@@ -53,8 +53,8 @@ fi
 # 1. 账号（已存在就沿用，不改它的密码；新建的不设密码，只能用钥匙登录）。
 if id "$USER_NAME" >/dev/null 2>&1; then
   echo "账号 $USER_NAME 已经有了，沿用。"
-  if id -nG "$USER_NAME" | tr ' ' '\n' | grep -qxE 'wheel|sudo|root|admin'; then
-    echo "注意：$USER_NAME 在管理员组里（$(id -nG "$USER_NAME")），这不是只读账号。请换一个账号名（--user），或者把它移出管理员组。" >&2
+  if id -nG "$USER_NAME" | tr ' ' '\n' | grep -qxE 'wheel|sudo|root|admin|docker|lxd|disk'; then
+    echo "注意：$USER_NAME 在管理员组里（$(id -nG "$USER_NAME")；docker、lxd、disk 组等同 root），这不是只读账号。请换一个账号名（--user），或者把它移出管理员组。" >&2
     exit 1
   fi
 else

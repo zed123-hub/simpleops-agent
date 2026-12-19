@@ -26,6 +26,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/access"
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/background"
 	"github.com/zed123-hub/simpleops-agent/internal/capability"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
 	"github.com/zed123-hub/simpleops-agent/internal/chatvision"
@@ -176,6 +177,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		return nil, err
 	}
 	runner := agent.NewRunner(models, cfg.Model.Streaming)
+	//    本地模型不限 token：一次回答跑得久、用得多时提醒一次（agent/notice.go）
+	runner.SetLocalNotice(agent.LocalNotice{After: cfg.LocalNoticeAfter(), Tokens: cfg.Agent.LocalModelNotice.Tokens})
 
 	// 6. 工具依赖（所有对话共用；每轮对话再绑定自己的项目环境和证据记录器）
 	//    MCP 连接在第一次用到时才建立，服务退出时统一关闭。
@@ -204,7 +207,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	}
 
 	// 7. 设定（工具开关、技能）与对话服务
-	//    网页会话有人看着，不设轮数和 token 上限（agent.Limits 零值），用户可以随时点“停止”。
+	//    网页会话有人看着，不设轮数和 token 上限（agent.Limits 零值），用户可以随时点“停止”；
+	//    页面关掉 1 分钟以后还在跑的那次回答算没人看着，按 agent.unattended 的上限（Options.Unwatched）。
 	//    每轮对话开始时按资源管理里的开关决定装哪些工具，按三层规则决定用哪些技能。
 	capabilities := capability.NewService(db.Gorm, inv)
 	capabilities.VendorDocsOn = func() bool { return vendorDocs.Available(false) }
@@ -218,6 +222,7 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		MaxConcurrentTurns: cfg.Agent.MaxConcurrentTurns,
 		ToolResultTokens:   cfg.Agent.Memory.ToolResultTokens,
 		Images:             chatVision,
+		Unwatched:          agent.Limits{MaxIterations: cfg.Agent.Unattended.MaxIterations, MaxTokens: cfg.Agent.Unattended.MaxTokens},
 	}, agent.Limits{}, chat.Settings{Capabilities: capabilities, Skills: skills, Usage: usageService})
 	//    识别一张图也从全局并发名额里领一个（回答中识别本轮图片时不领），用量记在会话下。
 	chatVision.SetRuntime(chatService.AcquireSlot, usageService)
@@ -245,6 +250,12 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		// 告警恢复后又发生：距上次调查超过这么久就重新调查并发通知（同一故障最多这么久一次）
 		RefireCooldown: cfg.RefireCooldown(),
 	})
+
+	if cfg.Incidents.MaxTokens < config.DefaultMaxTokens {
+		log.Printf("提示：incidents.max_tokens 是 %d（新版默认 %d）。新建任务的 token 上限默认取它；"+
+			"接的 MCP 工具多时，每次调用模型都要带上全部工具说明，额度小了查几步就到顶。"+
+			"内置任务“新故障自动调查”的上限在网页“任务”里改", cfg.Incidents.MaxTokens, config.DefaultMaxTokens)
+	}
 
 	// 8b. 任务：定时 / 一次性，让 Agent 在指定时间用只读工具查一件事，结果按通知规则发给负责人。
 	//     没人看着，三项上限默认取故障调查的设置；单独一个后台处理器，跑得久的报告不挡故障调查。
@@ -354,6 +365,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	dbswitch.RecordResult(ctx, accessService, start)
 	modelName := models.DefaultName()
 	log.Printf("默认模型：%s（共配置 %d 个）；资源登记：%s（%d 个项目环境）", modelName, len(models.List()), cfg.Inventory.Path, len(inv.Scopes()))
+	warnPlainHTTP(cfg)
+	warnDefaultPassword(ctx, cfg, accessService)
 	return &App{
 		config:     cfg,
 		mcp:        mcpManager,
@@ -365,26 +378,26 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		vendorDocs: vendorDocs,
 		knowledge:  platform,
 		restart:    restart,
-		server: &http.Server{
-			Addr:              cfg.Server.Listen,
-			Handler:           router,
-			ReadHeaderTimeout: 10 * time.Second,
-			// 不设置 WriteTimeout：一次提问可能持续几十秒，SSE 需要长时间保持连接。
-		},
+		server:     newHTTPServer(cfg, router),
 	}, nil
 }
 
 // Run 启动 HTTP 服务，直到 ctx 被取消（例如收到 Ctrl+C 或 systemctl stop）。
 // 更换数据库地址时（a.restart 关闭）同样停好服务，然后返回 ErrRestart。
+//
+// 停止的顺序（background 包的说明里有原因）：先关监听不再接新请求 → 通知所有后台工作停下、收尾 →
+// 等它们退出（最多 shutdownWait）→ 最后关知识库连接、MCP 连接和数据库（defer，按相反顺序执行）。
 func (a *App) Run(parent context.Context) error {
 	if a.setup {
 		return a.runSetup(parent)
 	}
-	ctx, cancel := context.WithCancel(parent)
-	defer cancel()
 	defer a.db.Close()
 	defer a.mcp.Close()
 	defer a.knowledge.Close()
+	// 后台工作的登记簿放进服务的 context：用 background.Go 启动的 goroutine 都会登记，停服务时等它们。
+	var jobs background.Group
+	ctx, cancel := context.WithCancel(background.WithGroup(parent, &jobs))
+	defer cancel()
 	a.chat.Start(ctx)
 	a.incidents.Start(ctx)
 	a.tasks.Start(ctx)
@@ -394,13 +407,15 @@ func (a *App) Run(parent context.Context) error {
 	a.vendorDocs.Start(ctx)
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("SimpleOps %s 已启动，监听 %s", Version, a.config.Server.Listen)
-		errCh <- a.server.ListenAndServe()
+		log.Printf("SimpleOps %s 已启动，监听 %s（%s）", Version, a.config.Server.Listen, scheme(a.config))
+		errCh <- serve(a.config, a.server)
 	}()
 
 	restarting := false
 	select {
 	case err := <-errCh:
+		cancel()
+		jobs.Wait(shutdownWait)
 		return err
 	case <-ctx.Done():
 		log.Printf("正在停止服务……")
@@ -408,17 +423,36 @@ func (a *App) Run(parent context.Context) error {
 		restarting = true
 		log.Printf("更换数据库地址：正在重启服务……")
 	}
-	shutdownCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+
+	// 1. 关掉监听，不再接新请求；已经在处理的请求接着处理（Shutdown 会等它们，最多等到 shutdownWait）。
+	shutdownCtx, stop := context.WithTimeout(context.Background(), shutdownWait)
 	defer stop()
-	err := a.server.Shutdown(shutdownCtx)
-	// 后台回答随 ctx 一起取消，等它们把“已中断”的答复保存好再关数据库。
+	shutdownErr := make(chan error, 1)
+	go func() { shutdownErr <- a.server.Shutdown(shutdownCtx) }()
+	// 2. 通知所有后台工作停下：网页回答保存“已中断”的答复，任务、自动调查记下中断，队列不再取新任务。
+	//    看回答的 SSE 连接在回答结束后自己断开，Shutdown 也就等到了。
 	cancel()
-	a.chat.Wait(5 * time.Second)
+	// 3. 等后台工作退出，最多 shutdownWait。
+	if jobs.Wait(shutdownWait) {
+		log.Printf("后台工作都已停好")
+	}
+	err := <-shutdownErr
+	if err != nil {
+		_ = a.server.Close() // 还没断开的连接直接关掉
+	}
+	// 4. 返回后 defer 依次关知识库连接、MCP 连接、数据库。
 	if restarting {
 		return ErrRestart
 	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil // 等不到的连接已经关掉了，不算停止失败
+	}
 	return err
 }
+
+// shutdownWait 是停服务时最多等多久：已经在处理的请求、后台工作的收尾（保存答复、记中断）。
+// systemd 默认等 90 秒才强行结束进程，这里留足余量。
+const shutdownWait = 30 * time.Second
 
 // openDatabase 连接数据库并做启动自检，然后执行还没执行过的迁移脚本。
 // 任何“不满足”的问题都拒绝启动，并用大白话说明怎么处理；“建议处理”的问题只打日志。

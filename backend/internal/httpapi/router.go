@@ -85,7 +85,8 @@ func NewRouter(h *Handlers) *gin.Engine {
 		log.Printf("警告：server.trusted_proxies 写法不对（%v），不认任何 X-Forwarded-For", err)
 		router.SetTrustedProxies(nil)
 	}
-	router.Use(gin.Recovery(), requestLogger())
+	// limitBody：请求体默认最多 1MB、1 分钟内传完，上传附件等单独放宽（limits.go）
+	router.Use(gin.Recovery(), requestLogger(), limitBody())
 
 	// 健康检查：不需要登录，供部署脚本和监控探测。
 	router.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })

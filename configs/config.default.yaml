@@ -11,6 +11,11 @@ server:
   # 前面放了反向代理（Nginx、Caddy、负载均衡）时，填代理的 IP 或网段，才认它转发的用户真实地址（X-Forwarded-For）。
   # 不填（默认）一律用连接地址：别人伪造这个头绕不过登录限速，操作日志也不会记错来源。
   # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]
+  # 别的电脑要访问时必须走 HTTPS：填证书和私钥直接用 HTTPS（两项一起填），或者放在做 HTTPS 的反向代理后面、
+  # listen 改成 127.0.0.1:18800。不然登录密码和会话令牌在网络上是明文（启动日志会提醒）。
+  # tls:
+  #   cert_file: "/etc/simpleops-agent/tls/server.crt"
+  #   key_file: "/etc/simpleops-agent/tls/server.key"
 
 database:
   # 程序和数据库是分开的：安装时不碰数据库。装好后用浏览器打开网页，用默认管理员登录，第一页“连接数据库”
@@ -45,6 +50,12 @@ agent:
     recent_tokens: 8000
     summary_chars: 1200
     tool_result_tokens: 60000
+  unattended:                  # 页面关掉 1 分钟后（没人看着）那次回答的上限；有人看着时不限
+    max_iterations: 50
+    max_tokens: 300000         # 只管外部模型，本地模型不限 token
+  local_model_notice:          # 本地模型跑得久、用得多时提醒一次（不打断）
+    minutes: 10
+    tokens: 1000000
 
 ssh:
   command_timeout_seconds: 30
@@ -53,7 +64,7 @@ ssh:
 
 incidents:
   max_iterations: 12
-  max_tokens: 80000
+  max_tokens: 300000      # 只管外部模型；本地模型不限 token、不按时长掐断
   timeout_minutes: 10
   public_url: "http://127.0.0.1:18800"   # 通知里“打开故障页面”的链接前缀；新装时 simpleops-agent-setup 会换成这台机器的地址
   refire_reinvestigate_hours: 4   # 告警恢复后又发生：距上次调查超过 4 小时才重新调查并发通知

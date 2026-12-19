@@ -26,6 +26,7 @@ import (
 type Runner struct {
 	models    ModelSource
 	streaming bool
+	notice    LocalNotice // 本地模型跑得久、用得多时提醒（见 notice.go），零值表示不提醒
 }
 
 // NewRunner 创建 Runner。
@@ -33,17 +34,36 @@ func NewRunner(models ModelSource, streaming bool) *Runner {
 	return &Runner{models: models, streaming: streaming}
 }
 
-// Limits 是一次运行的上限，0 表示不限。
-// 网页会话有人看着、可以随时停止，不设上限；以后没人看着的场景（告警自动调查、定时报告等）必须设上限。
-// 到了上限不会报错，而是根据已经查到的结果给出阶段性答复。
+// SetLocalNotice 设置本地模型的提醒线（config.yaml 的 agent.local_model_notice），服务启动时调用一次。
+func (r *Runner) SetLocalNotice(n LocalNotice) { r.notice = n }
+
+// Limits 是一次运行的上限，0 表示不限。到了上限不会报错，而是根据已经查到的结果给出阶段性答复。
+//
+// 什么时候有上限（docs/design/04 “无人值守的上限”）：
+//   - 网页会话有人看着、可以随时停止，不设上限（Limits 零值），长期会话靠记忆摘要一直聊下去。
+//   - 没人看着的场景（告警自动调查、任务、开发助手起草）必须有上限：Unattended 为 nil，上限从头到尾生效。
+//   - 网页回答跑着跑着页面关了：对话服务填 Unattended，页面关掉一段时间以后上限才生效。
+//
+// token 上限只管外部模型（按 token 收钱的第三方接口）；本地模型不限 token，跑得久、用得多时只提醒（LocalNotice）。
+// 轮数上限两种模型都管：没人看着时，它是防止死循环的最后一道闸。
 type Limits struct {
 	MaxIterations int // “模型思考 → 发出一批工具调用”最多几轮
-	// MaxTokens 是累计消耗的 token 上限（按模型返回的用量统计；模型不返回用量时无法限制）。
+	// MaxTokens 是累计消耗的 token 上限（按模型返回的用量统计；模型不返回用量时无法限制），只对外部模型生效。
 	// 每次调用模型之前先估算这一次和最后整理答复要用的量，放不下就不再调用（见 budget.go），累计用量不超过上限。
 	MaxTokens int
 	// CrossEnv 为 true 表示没人看着时也允许查同一项目别的环境（打开了“允许查别的环境”的任务，环境比对用）。
 	// 有人看着的会话本来就能查，不看这个。
 	CrossEnv bool
+	// Unattended 不为 nil 时，上面两项上限只在它返回 true（现在没人看着）时生效：网页回答用，
+	// 页面关掉一段时间后返回 true，又有人打开看时返回 false。为 nil 时上限一直生效（任务、自动调查）。
+	// 生效时按整次回答累计算：有人看着时用掉的轮数和 token 也算在内。
+	Unattended func() bool
+}
+
+// AlwaysUnattended 表示这次运行从头到尾没人看着（任务、故障自动调查、开发助手起草）：有上限，并且不是“页面关了才生效”的那种。
+// 对话服务据此收紧工具（联网查资料要单独允许、默认只查本环境）、答复语言按环境设定。
+func (l Limits) AlwaysUnattended() bool {
+	return l.Unattended == nil && (l.MaxIterations > 0 || l.MaxTokens > 0)
 }
 
 // toolResultShare 是知道模型上下文长度时，工具结果预算最多占上下文的比例（其余留给说明、工具定义、最近原话和答复）。
@@ -111,6 +131,8 @@ type TurnResult struct {
 	// Model 是本轮实际用的模型，Usage 是本轮消耗的 token（出错、停止时也有，统计到出错为止）。
 	Model ModelChoice
 	Usage Usage
+	// Notice 是本地模型过了提醒线时的提醒（notice.go），对话服务附在答复末尾；没过线时为空。
+	Notice string
 }
 
 // toolRecord 是一次工具调用的原始结果，达到步数上限时用来整理阶段性答复。
@@ -132,8 +154,9 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 		return &TurnResult{Model: choice}, errors.New("没有可用的模型，请到“设定 › 模型”里新增或修复一个模型")
 	}
 	instruction := buildInstruction(in.Project, in.Env, in.Scope, in.Tools, in.Language, time.Now()) + in.Memory + in.Attachments + in.Knowledge + in.Skills
+	// 轮数上限：一直生效的交给 Eino（MaxIterations）；页面关了才生效的（Unattended）由下面的 guard 在调用模型前数。
 	maxIterations := in.Limits.MaxIterations
-	if maxIterations <= 0 {
+	if maxIterations <= 0 || in.Limits.Unattended != nil {
 		maxIterations = unlimitedIterations
 	}
 	// 工具结果太长时压缩较早的（单次长调查用，见 compact.go）。本地模型上下文短，预算不超过上下文长度的 40%。
@@ -144,13 +167,30 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	}); compactor != nil {
 		handlers = append(handlers, compactor)
 	}
-	// 有 token 上限时给模型套上调用前检查：再调用一次会超就不发，转去整理阶段性答复（见 budget.go）。
+	// 有上限时给模型套上调用前检查：再调用一次会超就不发，转去整理阶段性答复（见 budget.go）。
+	// token 上限只管外部模型，本地模型不限 token、过了提醒线只提醒（notice.go）。
+	tokenCap := in.Limits.MaxTokens
+	if choice.Local {
+		tokenCap = 0
+	}
+	callCap := 0
+	if in.Limits.Unattended != nil {
+		callCap = in.Limits.MaxIterations
+	}
 	agentModel := chatModel
 	var guard *budgetGuard
-	if in.Limits.MaxTokens > 0 {
-		guard = newBudgetGuard(in.Limits.MaxTokens)
+	if tokenCap > 0 || callCap > 0 {
+		guard = &budgetGuard{max: tokenCap, maxCalls: callCap, active: in.Limits.Unattended}
 		agentModel = &budgetModel{inner: chatModel, guard: guard}
 	}
+	// 页面关了才生效的上限，到顶时在答复开头说清楚是哪种上限。
+	limitNote := ""
+	if in.Limits.Unattended != nil {
+		limitNote = "，页面关掉后没人看着时的上限"
+	}
+	watch := newNoticeWatch(r.notice, choice.Local)
+	// 同一个工具用同样的参数连续调用 3 次就不再执行，提醒模型换思路（repeat.go）。
+	agentTools := guardRepeats(ctx, in.Tools.Tools)
 	// 有迹象要先查知识库 / 官方手册时，前几次调用必须调用指定的工具（forced.go）。
 	agentModel = newForcedToolModel(agentModel, in.ForceTools)
 	// newAgent 创建本轮的 Agent。模型输出中断、接着问时（stream_resume.go）再创建一次，轮数上限扣掉已经用掉的。
@@ -160,7 +200,7 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 			Description:   prompts.Text("agent/description.md"),
 			Instruction:   instruction,
 			Model:         agentModel,
-			ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: in.Tools.Tools}},
+			ToolsConfig:   adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{Tools: agentTools}},
 			GenModelInput: plainModelInput,
 			MaxIterations: iterations,
 			Handlers:      handlers,
@@ -192,6 +232,8 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	events := runner.Run(attemptCtx, messages)
 
 	result := &TurnResult{Model: choice}
+	// 返回前把本地模型的提醒交给调用方（对话服务附在答复末尾）。
+	defer func() { result.Notice = watch.result() }()
 	stepIndex := map[string]int{} // 工具调用 ID → result.Steps 里的下标
 	var records []toolRecord      // 本轮每次工具调用的原始结果
 	// transcript 是本轮已经完成的“带工具调用的模型输出”和对应的工具结果，接着问时接在 messages 后面（stream_resume.go）
@@ -232,11 +274,13 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 	}
 
 	// stopAtLimit 在达到上限时调用：让模型根据已有结果给出阶段性答复。
+	// 整理不出来（模型报错、思考完没写正文）时不让整轮失败：直接列出已经查到的结果。
 	stopAtLimit := func(reason string) (*TurnResult, error) {
 		cancelRun()
-		answer, err := r.partialAnswer(ctx, chatModel, instruction, messages, records, reason, sink, &result.Usage, guard, in.Limits.MaxTokens)
+		answer, err := r.partialAnswer(ctx, chatModel, instruction, messages, records, reason, sink, &result.Usage, guard)
 		if err != nil {
-			return result, fmt.Errorf("已达到%s，整理阶段性答复时出错: %w", reason, err)
+			log.Printf("已达到%s，整理阶段性答复失败，改为直接列出查到的结果：%v", reason, err)
+			answer = listedFallback(reason, records, err, sink)
 		}
 		result.Answer, result.Partial = answer, true
 		return result, nil
@@ -252,9 +296,12 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 			if errors.Is(ev.Err, adk.ErrExceedMaxIterations) {
 				return stopAtLimit(fmt.Sprintf("步数上限（%d 轮）", maxIterations))
 			}
-			// 再调用一次模型就会超过 token 上限（调用前检查拦下的，这次没有发出去）：同样给出阶段性答复。
+			// 再调用一次模型就会超过 token 上限或轮数上限（调用前检查拦下的，这次没有发出去）：同样给出阶段性答复。
 			if errors.Is(ev.Err, errTokenBudget) {
-				return stopAtLimit(fmt.Sprintf("token 上限（%d）", in.Limits.MaxTokens))
+				return stopAtLimit(fmt.Sprintf("token 上限（%d%s）", tokenCap, limitNote))
+			}
+			if errors.Is(ev.Err, errCallBudget) {
+				return stopAtLimit(fmt.Sprintf("步数上限（%d 轮%s）", callCap, limitNote))
 			}
 			return result, fmt.Errorf("Agent 运行出错: %w", ev.Err)
 		}
@@ -274,12 +321,13 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 					}
 					// 接着问了几次还是断：有查询结果就整理阶段性答复，再不行保留已经写出的文字
 					return r.giveUpAfterBreak(ctx, chatModel, instruction, messages, records, reason, contentOf(msg), err,
-						sink, result, guard, in.Limits.MaxTokens)
+						sink, result, guard)
 				}
 				result.Answer = brokenAnswer(contentOf(msg), err)
 				return result, err
 			}
 			result.Usage.Add(msg)
+			watch.check(result.Usage, sink)
 			if len(msg.ToolCalls) == 0 {
 				result.Answer = msg.Content
 				continue
@@ -331,6 +379,7 @@ func (r *Runner) Run(ctx context.Context, in TurnInput, sink event.Sink) (*TurnR
 				CallID: step.CallID, Tool: step.Tool, ToolLabel: step.ToolLabel,
 				EvidenceIDs: step.EvidenceIDs, Status: step.Status, Summary: step.Summary,
 			}})
+			watch.check(result.Usage, sink)
 		}
 	}
 
@@ -356,18 +405,36 @@ const (
 // 放不下就不调用模型，直接列出已经查到的结果（见 listedAnswer），保证累计用量不超过上限。
 func (r *Runner) partialAnswer(ctx context.Context, chatModel model.BaseChatModel, instruction string,
 	messages []*schema.Message, records []toolRecord, reason string, sink event.Sink, usage *Usage,
-	guard *budgetGuard, maxTokens int) (string, error) {
-	notice := fmt.Sprintf(PartialPrefix+"%s，下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
+	guard *budgetGuard) (string, error) {
+	return r.answerFromRecords(ctx, chatModel, instruction, messages, records, partialNotice(reason), "本轮查询已经达到"+reason,
+		sink, usage, guard)
+}
+
+// partialNotice 是阶段性答复开头给人看的说明。
+func partialNotice(reason string) string {
+	return fmt.Sprintf(PartialPrefix+"%s，下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
 		"需要的话可以接着追问。\n\n", reason)
-	return r.answerFromRecords(ctx, chatModel, instruction, messages, records, notice, "本轮查询已经达到"+reason,
-		sink, usage, guard, maxTokens)
+}
+
+// listedFallback 在整理阶段性答复失败时调用：清掉写了一半的文字，开头照样是阶段性答复的说明，下面直接列出查到的结果。
+func listedFallback(reason string, records []toolRecord, cause error, sink event.Sink) string {
+	notice := partialNotice(reason)
+	text := listedAnswer(fmt.Sprintf("模型没能整理出答复（%s）", shortError(cause)), records)
+	sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
+	sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: notice + text}})
+	return notice + text
+}
+
+// shortError 把错误写成一行、最多 120 个字，放进给人看的说明里。
+func shortError(err error) string {
+	return truncateRunes(strings.Join(strings.Fields(err.Error()), " "), 120)
 }
 
 // answerFromRecords 是 partialAnswer 的实现，模型输出多次中断时也用它（giveUpAfterBreak）：
 // notice 是答复开头给人看的说明，situation 是告诉模型“为什么不能再查了”的那半句话。
 func (r *Runner) answerFromRecords(ctx context.Context, chatModel model.BaseChatModel, instruction string,
 	messages []*schema.Message, records []toolRecord, notice, situation string, sink event.Sink, usage *Usage,
-	guard *budgetGuard, maxTokens int) (string, error) {
+	guard *budgetGuard) (string, error) {
 
 	// 之前推给前端的文字只是中间想法，先清空。
 	sink(event.Event{Type: event.TypeDraftReset, Data: struct{}{}})
@@ -378,43 +445,51 @@ func (r *Runner) answerFromRecords(ctx context.Context, chatModel model.BaseChat
 	input = append(input, messages...)
 	input = append(input, schema.UserMessage(partialPrompt(situation, records)))
 
+	// 有 token 上限时，限制这次的输出长度：正文 maxAnswerOutput，再给思考型模型留 answerThinkingRoom 的思考余量。
 	var opts []model.Option
-	if guard != nil {
+	if maxTokens := guard.tokenCap(); maxTokens > 0 {
 		used := max(usage.Total(), guard.Used())
 		room := maxTokens - used - guard.EstimateInput(input)
 		if room < minAnswerOutput {
-			text := listedAnswer(records)
+			text := listedAnswer("剩下的 token 额度不够让模型整理答复", records)
 			sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: text}})
 			return notice + text, nil
 		}
-		opts = append(opts, model.WithMaxTokens(min(room, maxAnswerOutput)))
+		opts = append(opts, model.WithMaxTokens(min(room, maxAnswerOutput+answerThinkingRoom)))
 	}
 
-	var text string
+	var msg *schema.Message
 	if r.streaming {
 		stream, err := chatModel.Stream(ctx, input, opts...)
 		if err != nil {
 			return "", err
 		}
-		msg, _, err := readAssistantMessage(&adk.MessageVariant{IsStreaming: true, MessageStream: stream}, sink, usage)
+		msg, _, err = readAssistantMessage(&adk.MessageVariant{IsStreaming: true, MessageStream: stream}, sink, usage)
 		if err != nil {
 			return "", err
 		}
 		usage.Add(msg)
-		text = msg.Content
 	} else {
-		msg, err := chatModel.Generate(ctx, input, opts...)
+		var err error
+		msg, err = chatModel.Generate(ctx, input, opts...)
 		if err != nil {
 			return "", err
 		}
 		usage.Add(msg)
-		text = msg.Content
-		sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: text}})
+		sink(event.Event{Type: event.TypeAnswerDelta, Data: event.AnswerDelta{Text: msg.Content}})
 	}
-	if strings.TrimSpace(text) == "" {
-		return "", errors.New("模型没有给出答复")
+	if strings.TrimSpace(msg.Content) == "" {
+		return "", fmt.Errorf("模型没有给出答复（%s）", finishReason(msg))
 	}
-	return notice + text, nil
+	return notice + msg.Content, nil
+}
+
+// finishReason 写出模型这次为什么停（厂商返回的 finish_reason，例如 length 表示输出到了长度上限），没有时写“原因不明”。
+func finishReason(msg *schema.Message) string {
+	if msg != nil && msg.ResponseMeta != nil && msg.ResponseMeta.FinishReason != "" {
+		return "结束原因 " + msg.ResponseMeta.FinishReason
+	}
+	return "原因不明"
 }
 
 // giveUpAfterBreak 在模型输出中断、接着问了几次还是断时调用，不让整轮白跑：
@@ -422,12 +497,12 @@ func (r *Runner) answerFromRecords(ctx context.Context, chatModel model.BaseChat
 // 没有查询结果、或者整理也失败，就保存已经写出的文字（brokenAnswer）。两种情况都照常报错，页面上能看到断过。
 func (r *Runner) giveUpAfterBreak(ctx context.Context, chatModel model.BaseChatModel, instruction string,
 	messages []*schema.Message, records []toolRecord, reason, partial string, cause error, sink event.Sink,
-	result *TurnResult, guard *budgetGuard, maxTokens int) (*TurnResult, error) {
+	result *TurnResult, guard *budgetGuard) (*TurnResult, error) {
 	if len(records) > 0 {
 		notice := fmt.Sprintf("> 模型输出多次中断（%s），下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。"+
 			"需要的话可以接着追问。\n\n", reason)
 		answer, err := r.answerFromRecords(ctx, chatModel, instruction, messages, records, notice,
-			"模型输出多次中断（"+reason+"）", sink, &result.Usage, guard, maxTokens)
+			"模型输出多次中断（"+reason+"）", sink, &result.Usage, guard)
 		if err == nil {
 			result.Answer, result.Partial = answer, true
 			return result, fmt.Errorf("模型输出多次中断，已根据查到的结果给出阶段性答复: %w", cause)
@@ -438,11 +513,12 @@ func (r *Runner) giveUpAfterBreak(ctx context.Context, chatModel model.BaseChatM
 	return result, cause
 }
 
-// listedAnswer 是剩下的 token 不够让模型整理答复时，程序直接写的答复：列出本轮每次查询的证据编号和摘要。
-// 不调用模型，所以不花 token；事实和编号都来自工具结果本身。
-func listedAnswer(records []toolRecord) string {
+// listedAnswer 是模型整理不了答复时（剩下的 token 不够，或者模型报错、没写出正文），程序直接写的答复：
+// 列出本轮每次查询的证据编号和摘要。不调用模型，所以不花 token；事实和编号都来自工具结果本身。
+// why 是开头说明“为什么是程序列的”，例如“剩下的 token 额度不够让模型整理答复”。
+func listedAnswer(why string, records []toolRecord) string {
 	var b strings.Builder
-	b.WriteString("剩下的 token 额度不够让模型整理答复，下面直接列出本轮已经查到的结果（未经模型分析）：\n\n")
+	b.WriteString(why + "，下面直接列出本轮已经查到的结果（未经模型分析）：\n\n")
 	n := 0
 	for _, rec := range records {
 		var out tools.Output
@@ -585,4 +661,14 @@ func plainModelInput(_ context.Context, instruction string, input *adk.AgentInpu
 	messages := make([]adk.Message, 0, len(input.Messages)+1)
 	messages = append(messages, schema.SystemMessage(instruction))
 	return append(messages, input.Messages...), nil
+}
+
+// WithTimeLimit 给没人看着的一次运行（任务、故障自动调查、开发助手起草）加上时长上限。
+// 本地模型跑得慢、不按 token 收钱，不按时长掐断（返回的 ctx 只随 parent 结束），跑得久时由 LocalNotice 提醒；
+// 轮数上限照常生效，它是没人看着时防止死循环的最后一道闸。
+func WithTimeLimit(parent context.Context, limit time.Duration, local bool) (context.Context, context.CancelFunc) {
+	if local || limit <= 0 {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, limit)
 }

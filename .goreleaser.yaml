@@ -163,3 +163,4 @@ release:
   prerelease: auto
   extra_files:
     - glob: deploy/docker/docker-compose.yml
+    - glob: deploy/docker/init-env.sh

@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"log"
-	"net/http"
 	"sync"
 	"time"
 
@@ -34,11 +33,7 @@ func newSetupApp(cfg *config.Config, store *dbswitch.Store, installToken string)
 		config:  cfg,
 		setup:   true,
 		restart: restart,
-		server: &http.Server{
-			Addr:              cfg.Server.Listen,
-			Handler:           router,
-			ReadHeaderTimeout: 10 * time.Second,
-		},
+		server:  newHTTPServer(cfg, router),
 	}
 }
 
@@ -46,8 +41,9 @@ func newSetupApp(cfg *config.Config, store *dbswitch.Store, installToken string)
 func (a *App) runSetup(ctx context.Context) error {
 	errCh := make(chan error, 1)
 	go func() {
-		log.Printf("SimpleOps %s 已启动（还没有接数据库），监听 %s。用浏览器打开网页，用默认管理员登录后填数据库地址", Version, a.config.Server.Listen)
-		errCh <- a.server.ListenAndServe()
+		log.Printf("SimpleOps %s 已启动（还没有接数据库），监听 %s（%s）。用浏览器打开网页，用默认管理员登录后填数据库地址", Version, a.config.Server.Listen, scheme(a.config))
+		warnPlainHTTP(a.config)
+		errCh <- serve(a.config, a.server)
 	}()
 	restarting := false
 	select {

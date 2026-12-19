@@ -76,7 +76,7 @@ CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector 要超级用户启用一次
 | RHEL、Rocky、AlmaLinux、openEuler 等 | `simpleops-agent-linux-amd64.rpm` | `sudo dnf install ./simpleops-agent-linux-amd64.rpm`，再运行 `sudo simpleops-agent-setup` |
 | Debian、Ubuntu | `simpleops-agent-linux-amd64.deb` | `sudo apt install ./simpleops-agent-linux-amd64.deb`，再运行 `sudo simpleops-agent-setup` |
 | 其他带 systemd 的 Linux | `simpleops-agent-linux-amd64.tar.gz` | 解压后在解压出的目录里运行 `sudo bash deploy/install.sh` |
-| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` | `docker compose up -d`（它把 Agent 和一个 PostgreSQL 容器一起起好），文件开头写了可以改的几项 |
+| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` 和 `init-env.sh`（Releases 里也有） | 两个文件放同一个目录，先 `sh init-env.sh`（随机生成数据库密码写进 `.env`），再 `docker compose up -d`（它把 Agent 和一个 PostgreSQL 容器一起起好），文件开头写了可以改的几项 |
 
 rpm 和 deb 只负责放文件，所以装完要再运行一次 `simpleops-agent-setup` 完成设置；tar 包的 `install.sh` 做的是同一件事。设置过程不提任何问题：
 
@@ -134,7 +134,29 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 ## 配 HTTPS
 
-SimpleOps 自己只提供 HTTP。要用 HTTPS（域名、证书），放在 Nginx 或 Caddy 后面，按下面四步做。
+**别的电脑要访问 SimpleOps 时必须走 HTTPS**，否则登录密码和会话令牌在网络上是明文，同一网络里的人都能看到。对外监听又是明文 HTTP 时，启动日志会提醒。两种做法选一种。
+
+### 直接给 SimpleOps 配证书
+
+最简单：把证书和私钥放到服务器上，在 `/etc/simpleops-agent/config.yaml` 里填上，SimpleOps 自己提供 HTTPS（内网自签的证书也可以，浏览器要信任它）：
+
+```yaml
+server:
+  listen: "0.0.0.0:18800"
+  tls:
+    cert_file: "/etc/simpleops-agent/tls/server.crt"   # PEM，含中间证书
+    key_file: "/etc/simpleops-agent/tls/server.key"    # PEM
+incidents:
+  public_url: "https://ops.example.com:18800"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址
+```
+
+私钥只让服务账号能读：`sudo chown root:simpleops-agent server.key && sudo chmod 640 server.key`。两项要一起填，只填一项服务会拒绝启动。改完 `sudo systemctl restart simpleops-agent`，用 `https://服务器地址:18800` 打开；告警推送地址也换成 `https://`。
+
+容器方式：把证书放进数据卷（例如 `docker compose cp server.crt agent:/var/lib/simpleops-agent/tls/`），在数据卷里的 `config.yaml` 填 `/var/lib/simpleops-agent/tls/…`，再 `docker compose restart agent`。
+
+### 放在反向代理后面
+
+已经有 Nginx、Caddy 或负载均衡，或者要用 443 端口和自动续期的证书，就放在它们后面，按下面四步做。
 
 **1. 让 SimpleOps 只听本机**，免得有人绕过代理直接用 HTTP 访问。改 `/etc/simpleops-agent/config.yaml`：
 
@@ -199,7 +221,7 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 
 - rpm / deb：下载新版本的包，用和安装时一样的命令再装一次。装包时会自动更新服务并重启，不用再运行 `simpleops-agent-setup`。
 - tar 包：解压新版本，再运行一次 `sudo bash deploy/install.sh`。
-- 容器：`docker compose pull && docker compose up -d`。
+- 容器：`docker compose pull && docker compose up -d`。如果顺便换了新版本的 `docker-compose.yml`（rc.8 起不再带固定的数据库密码），先在同一个目录运行一次 `sh init-env.sh`：它看到已有的数据库会写回旧密码，服务照常连上，并告诉你怎么换成自己的密码。
 
 升级会保留 `config.yaml`、资源登记、凭据、数据库地址和库里的数据，数据库表结构的变化在服务启动时自动执行。接了知识库平台的，平台也升级到同一个版本（下载地址见上面“装知识库平台”，装法和 Agent 一样）。
 

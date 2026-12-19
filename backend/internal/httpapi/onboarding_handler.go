@@ -367,6 +367,7 @@ func (h *Handlers) moveInventory(c *gin.Context) {
 		h.respondInventoryChange(c, err)
 		return
 	}
+	h.auditStdioMCP(c, result.StdioMCP)
 	h.audit(c, "inventory.move", "host", req.HostID, fmt.Sprintf("把 %s 从 %s/%s 搬到 %s/%s",
 		strings.Join(result.Moved, "、"), req.FromProject, req.FromEnv, req.ToProject, req.ToEnv), nil)
 	log.Printf("资源登记：%s 从 %s/%s 搬到 %s/%s", strings.Join(result.Moved, "、"), req.FromProject, req.FromEnv, req.ToProject, req.ToEnv)
