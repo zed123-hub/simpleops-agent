@@ -66,6 +66,8 @@ type Options struct {
 	MaxConcurrentTurns int
 	// ToolResultTokens 是一次回答里工具结果累计超过多少 token 时，把较早的工具结果换成摘要（agent/compact.go）。0 表示不压缩。
 	ToolResultTokens int
+	// UnattendedToolResultTokens 是从头到尾没人看着的回答（任务、故障自动调查）用的同一个门槛，比 ToolResultTokens 小；0 表示不另设。
+	UnattendedToolResultTokens int
 	// Files 保存聊天附件的原件（和知识库共用一份，同一个文件只存一次）；为空时用 db 新建一个。
 	Files *filestore.Store
 	// Images 识别聊天里发的图片（chatvision）；为空时不收图片附件。
@@ -453,7 +455,7 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 			History: history, Question: questionText, Tools: turnTools, Skills: skillPrompt, Limits: limits, Model: choice,
 			Attachments: attachments,
 			Knowledge:   probe.hint(),
-			Memory:      memory, ToolResultTokens: s.opts.ToolResultTokens,
+			Memory:      memory, ToolResultTokens: s.toolResultTokens(turn.Unattended),
 			Language: language,
 		}
 		// 有迹象要查知识库 / 官方手册时，第一步就查（lookup.go）。无人值守的任务、自动调查照旧由模型自己决定。

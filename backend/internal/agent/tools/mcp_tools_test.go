@@ -29,6 +29,12 @@ const mcpTestInventory = `{
 // buildMCPTestToolset 用假 MCP 服务组装一轮对话的工具。
 func buildMCPTestToolset(t *testing.T) (*Toolset, *evidence.Recorder, *mcptest.Fake) {
 	t.Helper()
+	return buildMCPTestToolsetFor(t, false)
+}
+
+// buildMCPTestToolsetFor 同上，unattended 为 true 时是没人看着的回答（故障自动调查、任务）。
+func buildMCPTestToolsetFor(t *testing.T, unattended bool) (*Toolset, *evidence.Recorder, *mcptest.Fake) {
+	t.Helper()
 	inv, err := inventory.Parse([]byte(mcpTestInventory))
 	if err != nil {
 		t.Fatal(err)
@@ -39,11 +45,37 @@ func buildMCPTestToolset(t *testing.T) (*Toolset, *evidence.Recorder, *mcptest.F
 
 	recorder := evidence.NewRecorder()
 	ts, err := Build(context.Background(), Deps{Inventory: inv, MCP: manager},
-		Turn{Scope: inventory.Scope{ProjectID: "demo", Environment: "dev"}, Recorder: recorder})
+		Turn{Scope: inventory.Scope{ProjectID: "demo", Environment: "dev"}, Recorder: recorder, Unattended: unattended})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return ts, recorder, fake
+}
+
+// 交给模型的 MCP 结果有长度上限；没人看着的回答（有 token 上限，旧结果每次都要重发）上限更小。
+func TestMCPResultForModelIsCapped(t *testing.T) {
+	for _, c := range []struct {
+		unattended bool
+		limit      int
+	}{{false, mcpResultForModel}, {true, mcpResultUnattended}} {
+		ts, _, _ := buildMCPTestToolsetFor(t, c.unattended)
+		raw, err := findTool(t, ts, "mcp_monitor-mcp__get_alerts").InvokableRun(context.Background(), `{"severity":"long"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Data struct {
+				Result string `json:"result"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatal(err)
+		}
+		n := len([]rune(out.Data.Result))
+		if n < c.limit || n > c.limit+40 || !strings.Contains(out.Data.Result, "截断") {
+			t.Fatalf("unattended=%v：结果应截到 %d 字并注明截断，实际 %d 字", c.unattended, c.limit, n)
+		}
+	}
 }
 
 // findTool 按交给模型的工具名找工具。

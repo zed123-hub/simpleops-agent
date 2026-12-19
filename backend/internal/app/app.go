@@ -218,11 +218,12 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	chatVision := chatvision.New(db.Gorm, sealer, slog.Default())
 	//    回答在后台进行（浏览器断开不中断），全局同时回答的数量有上限，长会话的较早内容压缩成摘要（docs/design/14）。
 	chatService := chat.NewService(db.Gorm, inv, runner, toolDeps, chat.Options{
-		Memory:             chat.MemoryConfig{RecentTokens: cfg.Agent.Memory.RecentTokens, SummaryChars: cfg.Agent.Memory.SummaryChars},
-		MaxConcurrentTurns: cfg.Agent.MaxConcurrentTurns,
-		ToolResultTokens:   cfg.Agent.Memory.ToolResultTokens,
-		Images:             chatVision,
-		Unwatched:          agent.Limits{MaxIterations: cfg.Agent.Unattended.MaxIterations, MaxTokens: cfg.Agent.Unattended.MaxTokens},
+		Memory:                     chat.MemoryConfig{RecentTokens: cfg.Agent.Memory.RecentTokens, SummaryChars: cfg.Agent.Memory.SummaryChars},
+		MaxConcurrentTurns:         cfg.Agent.MaxConcurrentTurns,
+		ToolResultTokens:           cfg.Agent.Memory.ToolResultTokens,
+		UnattendedToolResultTokens: cfg.Agent.Memory.UnattendedToolResultTokens,
+		Images:                     chatVision,
+		Unwatched:                  agent.Limits{MaxIterations: cfg.Agent.Unattended.MaxIterations, MaxTokens: cfg.Agent.Unattended.MaxTokens},
 	}, agent.Limits{}, chat.Settings{Capabilities: capabilities, Skills: skills, Usage: usageService})
 	//    识别一张图也从全局并发名额里领一个（回答中识别本轮图片时不领），用量记在会话下。
 	chatVision.SetRuntime(chatService.AcquireSlot, usageService)

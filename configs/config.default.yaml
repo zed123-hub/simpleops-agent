@@ -50,6 +50,7 @@ agent:
     recent_tokens: 8000
     summary_chars: 1200
     tool_result_tokens: 60000
+    unattended_tool_result_tokens: 20000
   unattended:                  # 页面关掉 1 分钟后（没人看着）那次回答的上限；有人看着时不限
     max_iterations: 50
     max_tokens: 300000         # 只管外部模型，本地模型不限 token

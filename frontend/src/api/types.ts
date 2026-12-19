@@ -829,7 +829,7 @@ export interface RunSettings extends RunSettingsValues {
 
 /** 通知渠道（设定 › 通知；docs/design/22） */
 export type NotifyKindId = 'email' | 'feishu' | 'wecom' | 'dingtalk' | 'slack' | 'teams' | 'googlechat' | 'webhook'
-export type NotifyEventId = 'incident_new' | 'investigated' | 'resolved' | 'task_result'
+export type NotifyEventId = 'incident_new' | 'investigated' | 'investigated_manual' | 'resolved' | 'task_result'
 export interface NotifyKind {
   kind: NotifyKindId
   name: string

@@ -513,12 +513,18 @@ func (r *Runner) giveUpAfterBreak(ctx context.Context, chatModel model.BaseChatM
 	return result, cause
 }
 
+// listedSummaryRunes 是程序列结果时每条摘要最多多少字：详细数字点证据编号看来源，这里只要一眼看懂查了什么、大概什么结果。
+const listedSummaryRunes = 160
+
 // listedAnswer 是模型整理不了答复时（剩下的 token 不够，或者模型报错、没写出正文），程序直接写的答复：
 // 列出本轮每次查询的证据编号和摘要。不调用模型，所以不花 token；事实和编号都来自工具结果本身。
 // why 是开头说明“为什么是程序列的”，例如“剩下的 token 额度不够让模型整理答复”。
+//
+// 每条写成“查了什么（工具）：要点”：模型给这次查询起的标题（例如“当前最近5分钟规则组漏评次数”）放在前面，
+// 摘要压成一行、最多 listedSummaryRunes 字。12-19 的版本直接列工具结果的原文摘要，标签和 YAML 一长串，很难读。
 func listedAnswer(why string, records []toolRecord) string {
 	var b strings.Builder
-	b.WriteString(why + "，下面直接列出本轮已经查到的结果（未经模型分析）：\n\n")
+	b.WriteString(why + "，下面直接列出本轮已经查到的结果（未经模型分析，点证据编号看详细数字）：\n\n")
 	n := 0
 	for _, rec := range records {
 		var out tools.Output
@@ -529,11 +535,15 @@ func listedAnswer(why string, records []toolRecord) string {
 		for _, id := range out.EvidenceIDs {
 			ids += "[" + id + "]"
 		}
-		summary := strings.TrimSpace(out.Summary)
+		summary := strings.Join(strings.Fields(out.Summary), " ")
 		if summary == "" {
 			summary = out.Status
 		}
-		fmt.Fprintf(&b, "- %s：%s %s\n", rec.label, summary, ids)
+		name := rec.label
+		if title := recordTitle(rec.arguments); title != "" {
+			name = title + "（" + rec.label + "）"
+		}
+		fmt.Fprintf(&b, "- %s：%s %s\n", name, truncateRunes(summary, listedSummaryRunes), ids)
 		n++
 	}
 	if n == 0 {
@@ -541,6 +551,17 @@ func listedAnswer(why string, records []toolRecord) string {
 	}
 	b.WriteString("\n需要结论的话，可以调高上限后重新运行，或在对话里接着追问。")
 	return b.String()
+}
+
+// recordTitle 取出模型给这次查询起的标题（query_prometheus、run_command 等工具的 title 参数），没有时为空。
+func recordTitle(arguments string) string {
+	var args struct {
+		Title string `json:"title"`
+	}
+	if json.Unmarshal([]byte(arguments), &args) != nil {
+		return ""
+	}
+	return truncateRunes(strings.Join(strings.Fields(args.Title), " "), 60)
 }
 
 // partialPrompt 把本轮的工具结果写成一段提示，要求模型只根据这些结果作答（文字在 prompts/agent/partial-answer.tmpl）。

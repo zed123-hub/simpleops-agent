@@ -54,16 +54,18 @@ type sentNotice struct {
 }
 
 // fakeNotifier 记下发出的通知。它模拟环境里只有一条规则：调查完成发邮件给 owner@example.com。
+// manual 为 true 时这条规则也勾了“手动调查完成”；默认没勾，人点的调查按规则不发。
 type fakeNotifier struct {
-	mu   sync.Mutex
-	sent []sentNotice
+	mu     sync.Mutex
+	sent   []sentNotice
+	manual bool
 }
 
 func (f *fakeNotifier) Dispatch(_ context.Context, _, _ string, m notify.Message) []notify.Delivery {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, sentNotice{msg: m})
-	if m.Event != notify.EventInvestigated {
+	if m.Event != notify.EventInvestigated || (m.RuleEvent == notify.EventInvestigatedManual && !f.manual) {
 		return nil
 	}
 	return []notify.Delivery{{ChannelID: 1, ChannelName: "测试邮件", Kind: notify.KindEmail, Recipients: []string{"owner@example.com"}}}
@@ -292,6 +294,47 @@ func TestNoAutoInvestigate(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return env.notifier.count() == 1 })
+}
+
+// 人在页面上点的调查按“手动调查完成”匹配规则：没勾就不发，只在时间线记一笔，不算通知失败；勾了才发。
+func TestManualInvestigationNotifyRule(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.service.Start(ctx)
+
+	res, _ := env.service.Ingest(ctx, env.scope, env.source(t, "manual"), []alerting.Alert{portDown(alerting.StatusFiring)})
+	id := res.Created[0]
+	if _, err := env.service.Investigate(ctx, id, "张三"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		d, _ := env.service.Get(ctx, id)
+		return hasEvent(d.Events, EventNotifySkipped, "手动调查完成")
+	})
+	d, _ := env.service.Get(ctx, id)
+	if d.NotifyError != "" || d.NotifiedAt != nil || hasEvent(d.Events, EventNotified, "") {
+		t.Errorf("按规则不发不算失败，也不算已通知：%q %v", d.NotifyError, d.NotifiedAt)
+	}
+	sent := env.notifier.events(notify.EventInvestigated)
+	if len(sent) != 1 || sent[0].msg.RuleEvent != notify.EventInvestigatedManual {
+		t.Fatalf("应按“手动调查完成”去匹配规则：%+v", sent)
+	}
+
+	// 规则勾上“手动调查完成”：再点一次就发，时间线写明是手动的。
+	env.notifier.mu.Lock()
+	env.notifier.manual = true
+	env.notifier.mu.Unlock()
+	if _, err := env.service.Investigate(ctx, id, "张三"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		d, _ := env.service.Get(ctx, id)
+		return hasEvent(d.Events, EventNotified, "手动调查完成")
+	})
+	if d, _ := env.service.Get(ctx, id); d.NotifiedAt == nil {
+		t.Error("发出去之后应记下通知时间")
+	}
 }
 
 // 解决必须填原因；解决后进入历史，同一告警再来会新建一条故障。

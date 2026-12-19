@@ -104,6 +104,7 @@ const (
 	EventInvestigationFailed  = "investigation_failed"  // 调查出错
 	EventNotified             = "notified"              // 已通知负责人
 	EventNotifyFailed         = "notify_failed"         // 通知失败
+	EventNotifySkipped        = "notify_skipped"        // 按规则不发（手动调查完成、规则里没勾“手动调查完成”）
 	EventResolved             = "resolved"              // 人工确认原因，故障解决
 	EventDraftCreated         = "draft_created"         // 生成了知识库复盘草稿
 	EventDraftFailed          = "draft_failed"          // 生成知识库草稿失败

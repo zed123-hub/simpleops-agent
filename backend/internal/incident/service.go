@@ -662,9 +662,22 @@ func (s *Service) notify(ctx context.Context, inc *Incident, event string, run i
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	deliveries := s.notifier.Dispatch(sendCtx, scope.ProjectID, scope.Environment, buildMessage(event, notice))
+	message := buildMessage(event, notice)
+	// 有人在页面上点的调查：只发给勾了“手动调查完成”的规则（点的人就在页面上看着结论，默认不往群里发）。
+	manual := event == notify.EventInvestigated && run.Reason == ReasonManual
+	if manual {
+		message.RuleEvent = notify.EventInvestigatedManual
+		what = "手动调查完成"
+	}
+	deliveries := s.notifier.Dispatch(sendCtx, scope.ProjectID, scope.Environment, message)
 
 	if len(deliveries) == 0 {
+		if manual {
+			// 这是按规则不发，不是出错：只在时间线上记一笔，不改故障上的通知状态（之前自动调查发过的照旧显示）。
+			s.addEvent(ctx, inc.ID, EventNotifySkipped,
+				"手动调查完成：通知规则里没有勾“手动调查完成”，没有发通知（要发的话在 资源管理 › 环境 › 通知规则 里勾上）")
+			return
+		}
 		if event == notify.EventInvestigated {
 			problem := "这个环境没有设置“调查完成”的通知规则（资源管理 › 环境 › 通知规则），没有发送通知"
 			s.addEvent(ctx, inc.ID, EventNotifyFailed, problem)

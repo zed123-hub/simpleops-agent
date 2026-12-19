@@ -192,6 +192,9 @@ type MemoryConfig struct {
 	SummaryChars int `yaml:"summary_chars"`
 	// ToolResultTokens 是一次回答里工具结果累计超过多少 token 时，把较早的工具结果换成摘要（单次长调查用）。
 	ToolResultTokens int `yaml:"tool_result_tokens"`
+	// UnattendedToolResultTokens 是没人看着的回答（故障自动调查、任务）里同一件事的门槛，比上面小：
+	// 这些回答有 token 上限，旧结果每调用一次模型都要重发，早点压缩能多查几步。0 表示和 tool_result_tokens 一样。
+	UnattendedToolResultTokens int `yaml:"unattended_tool_result_tokens"`
 }
 
 // SSHConfig 是只读命令执行的设置。
@@ -280,7 +283,7 @@ func defaults() *Config {
 			StreamIdleTimeoutSeconds: defaultStreamIdleSeconds,
 		},
 		Agent: AgentConfig{MaxConcurrentTurns: 3,
-			Memory:           MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000},
+			Memory:           MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000, UnattendedToolResultTokens: 20000},
 			Unattended:       UnattendedConfig{MaxIterations: 50, MaxTokens: DefaultMaxTokens},
 			LocalModelNotice: LocalModelNoticeConfig{Minutes: 10, Tokens: 1000000}},
 		SSH:       SSHConfig{CommandTimeoutSeconds: 30, MaxOutputBytes: 64 * 1024, MaxConcurrentPerHost: 2},

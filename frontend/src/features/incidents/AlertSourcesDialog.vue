@@ -25,6 +25,7 @@ const plan = ref<NotifyPlan | null>(null)
 const eventNames: { id: NotifyEventId; name: string }[] = [
   { id: 'incident_new', name: t('新故障') },
   { id: 'investigated', name: t('调查完成') },
+  { id: 'investigated_manual', name: t('手动调查完成') },
   { id: 'resolved', name: t('已解决') },
   { id: 'task_result', name: t('任务结果') },
 ]

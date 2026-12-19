@@ -189,16 +189,21 @@ func (rc *runContext) logCounts(item evidence.Evidence, result logsource.Result,
 		item.Summary = "查询成功，但这段时间没有符合条件的日志"
 		return rc.record(item, map[string]any{"query_type": "count", "series": []seriesSummary{}})
 	}
-	summaries := summarizeSeries(series, rc.location)
+	common, summaries := summarizeSeries(series, rc.location)
+	common, _ = sensitive.MaskSecrets(common)
 	for i := range summaries {
 		summaries[i].Labels, _ = sensitive.MaskSecrets(summaries[i].Labels)
 	}
 	item.Status = evidence.StatusOK
 	item.Summary = describeSummaries(summaries, true)
-	item.Detail = truncate(describeDetail(summaries, true, step), 4000)
-	return rc.record(item, map[string]any{
+	item.Detail = truncate(describeDetail(common, summaries, true, step), 4000)
+	data := map[string]any{
 		"query_type": "count", "step": step.String(), "series_total": len(series), "series": capSummaries(summaries),
-	})
+	}
+	if common != "" {
+		data["common_labels"] = common
+	}
+	return rc.record(item, data)
 }
 
 // logHints 查不到时列出这段时间有哪些标签，以及查询里用到的标签有哪些值。只是辅助，出错就不附。

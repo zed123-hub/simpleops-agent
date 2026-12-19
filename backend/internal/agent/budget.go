@@ -35,13 +35,17 @@ var errCallBudget = errors.New("轮数上限")
 
 // 预留量：一次中间调用的输出（工具调用一般很短），以及最后整理答复的输出。
 const (
-	reserveStepOutput   = 600
-	reserveAnswerOutput = 1000
-	minAnswerOutput     = 300  // 整理答复至少要能写这么多，不够就不调用模型
-	maxAnswerOutput     = 2000 // 整理答复的正文最多写这么多（阶段性答复不需要太长）
+	// reserveStepOutput 是一次中间调用的输出：工具调用本身很短，但思考型模型的思考也算在输出里。
+	reserveStepOutput = 2000
+	minAnswerOutput   = 300  // 整理答复至少要能写这么多，不够就不调用模型
+	maxAnswerOutput   = 2000 // 整理答复的正文最多写这么多（阶段性答复不需要太长）
 	// answerThinkingRoom 是给思考型模型留的思考余量。GLM、DeepSeek 等把思考过程也算在输出里：
 	// 只给 2000 时常常想完就到顶了，正文是空的（12-19 故障 #1 的“模型没有给出答复”）。
-	answerThinkingRoom = 6000
+	// 思考关不掉的模型不少（GLM-5.3 起强制思考），各家关思考的参数也不统一，所以不关，只留够余量。
+	answerThinkingRoom = 8000
+	// reserveAnswerOutput 是到达 token 上限前给最后整理答复留的输出额度：正文加思考余量。
+	// rc.8 只留了 1000，真到顶时答复只剩一两千可写，思考型模型想一会儿就写满了（结束原因 length）。
+	reserveAnswerOutput = maxAnswerOutput + answerThinkingRoom
 )
 
 // budgetGuard 记着本轮已经用了多少 token、调用了几次模型，并在每次调用模型前检查放不放得下。

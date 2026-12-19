@@ -36,11 +36,11 @@ footer() {
     echo
     echo '```bash'
     echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-agent-linux-amd64.rpm"
-    echo "# 知识库平台（可选）在自己的仓库 zed123-hub/simpleops-knowledge 发布，用同一个版本号"
-    echo "sudo dnf install -y https://github.com/zed123-hub/simpleops-knowledge/releases/download/$tag/simpleops-knowledge-linux-amd64.rpm"
     echo '```'
     echo
-    echo "容器方式：在 docker-compose.yml 同一个目录的 \`.env\` 里写 \`SIMPLEOPS_VERSION=$tag\`。"
+    echo "知识库平台（可选）在自己的仓库 zed123-hub/simpleops-knowledge 发布，版本号和 Agent 分开走，装上面更新说明里写的配套版本：https://github.com/zed123-hub/simpleops-knowledge/releases"
+    echo
+    echo "容器方式：第一次启动前在 docker-compose.yml 同一个目录运行 \`sh init-env.sh\`（生成数据库密码），再在 \`.env\` 里写 \`SIMPLEOPS_VERSION=$tag\`。"
     echo
   fi
   echo "**用容器方式（docker-compose）又拉不到镜像时**：下载 \`simpleops-postgres-image-linux-<架构>.tar.gz\` 和 \`simpleops-agent-image-linux-<架构>.tar.gz\`，\`docker load -i\`（或 \`podman load -i\`）导入。见使用手册“安装、升级与备份 › 网络受限时安装”。rpm/deb/tar 安装不需要它们：程序装好后在网页上接你们自己的 PostgreSQL。"

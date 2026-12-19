@@ -2,7 +2,7 @@
 
 知识库放本项目自己的资料：运维手册、架构说明、预案、值班表、审核过的故障复盘。Agent 回答本项目的事实和处理办法时会查知识库，引用时写明出处。
 
-SimpleOps 的知识库是一个**单独安装的程序**：SimpleOps Knowledge（`simpleops-knowledge`，默认端口 18900），有自己的网页、账号和数据库，在自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里发布，版本号和 Agent 一起走。Agent 经 MCP 查它，和别的 Agent、工具接它走的是同一条路。
+SimpleOps 的知识库是一个**单独安装的程序**：SimpleOps Knowledge（`simpleops-knowledge`，默认端口 18900），有自己的网页、账号和数据库，在自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里发布，有自己的版本号：Agent 每个版本的更新说明里写明配哪个知识库版本。Agent 经 MCP 查它，和别的 Agent、工具接它走的是同一条路。
 
 这一页只写 Agent 这边：怎么接上、每个环境查哪个库、接了以后多了什么、怎么接别人的知识库。知识库平台自己怎么装、怎么上传和管理资料，见[知识库平台的使用手册](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/index.md)。
 

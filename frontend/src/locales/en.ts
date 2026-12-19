@@ -1244,6 +1244,8 @@ const en: Record<string, string> = {
   // —— 通知渠道和通知规则 ——
   "新故障": "New incident",
   "调查完成": "Investigation done",
+  "手动调查完成": "Manual investigation done",
+  "“调查完成”是自动调查的结论；有人在故障页面点“调查 / 重新调查”的结论算“手动调查完成”，要勾上它才发（点的人在页面上就能看到，默认不往群里发）。\n": "“Investigation done” is the conclusion of an automatic investigation. When someone clicks “Investigate” / “Re-investigate” on the incident page, the result counts as “Manual investigation done” and is only sent if that box is checked (the person who clicked can see it on the page, so by default it isn't posted to the group).\n",
   "故障通知": "Incident notifications",
   "；": "; ",
   "不发": "Not sent",

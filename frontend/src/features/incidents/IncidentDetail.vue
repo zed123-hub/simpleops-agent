@@ -465,7 +465,7 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
 .timeline li.investigation_failed::before, .timeline li.notify_failed::before, .timeline li.draft_failed::before { background: var(--color-error); }
 .timeline li.investigation_done::before, .timeline li.notified::before, .timeline li.resolved::before, .timeline li.alert_resolved::before, .timeline li.alert_recovered::before, .timeline li.draft_created::before { background: var(--color-ok); }
 .timeline li.alert_merged::before, .timeline li.split::before, .timeline li.merged::before, .timeline li.tasks_triggered::before { background: var(--color-accent); }
-.timeline li.investigation_skipped::before, .timeline li.silenced::before { background: var(--color-text-muted); }
+.timeline li.investigation_skipped::before, .timeline li.silenced::before, .timeline li.notify_skipped::before { background: var(--color-text-muted); }
 .timeline time { flex: none; width: 110px; }
 .conversation { padding-bottom: 12px; }
 .task { margin: 4px 0 8px; }

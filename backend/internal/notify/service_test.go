@@ -190,6 +190,38 @@ func TestDispatchByRules(t *testing.T) {
 	}
 }
 
+// RuleEvent 只换匹配规则用的事件：人点的调查按“手动调查完成”找规则，发出去的内容和 Webhook 里的 event 不变。
+func TestDispatchByRuleEvent(t *testing.T) {
+	rec := &recorder{reply: `{"code":0,"msg":"success"}`}
+	s, _ := newTestService(t, rec)
+	ctx := context.Background()
+	feishu, _ := s.CreateChannel(ctx, ChannelInput{Name: "运维群", Kind: KindFeishu, Secret: ChannelSecret{URL: feishuURL}}, "admin")
+	hook, _ := s.CreateChannel(ctx, ChannelInput{Name: "工单", Kind: KindWebhook, Secret: ChannelSecret{URL: "https://hooks.example.com/soa"}}, "admin")
+	rules, err := s.SaveRules(ctx, "demo", "dev", []RuleInput{
+		{ChannelID: feishu.ID, Events: []string{EventInvestigated}},
+		{ChannelID: hook.ID, Events: []string{EventInvestigatedManual, EventInvestigated}},
+	}, "admin")
+	if err != nil || len(rules) != 2 || strings.Join(rules[1].Events, ",") != EventInvestigated+","+EventInvestigatedManual {
+		t.Fatalf("规则应能选“手动调查完成”，并按页面顺序排：%+v %v", rules, err)
+	}
+
+	manual := sample()
+	manual.RuleEvent = EventInvestigatedManual
+	got := s.Dispatch(ctx, "demo", "dev", manual)
+	if len(got) != 1 || got[0].Kind != KindWebhook || !got[0].OK() {
+		t.Fatalf("手动调查只发勾了“手动调查完成”的规则：%+v", got)
+	}
+	if rec.count() != 1 || !strings.Contains(rec.bodies[0], `"event":"investigated"`) {
+		t.Errorf("Webhook 里的 event 仍是 investigated：%v", rec.bodies)
+	}
+	if got := s.Dispatch(ctx, "demo", "dev", sample()); len(got) != 2 {
+		t.Errorf("自动调查照旧按“调查完成”发两处：%+v", got)
+	}
+	if plan := s.Plan(ctx, "demo", "dev"); len(plan.Events[EventInvestigatedManual]) != 1 || len(plan.Events[EventInvestigated]) != 2 {
+		t.Errorf("发送预览要分开算：%+v", plan.Events)
+	}
+}
+
 // 发测试消息：用表单里的设置（不保存），结果记在已保存的渠道上；出错时不泄露地址里的令牌。
 func TestTestChannel(t *testing.T) {
 	rec := &recorder{status: http.StatusBadRequest, reply: "invalid_payload"}

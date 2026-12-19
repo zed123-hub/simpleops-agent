@@ -74,9 +74,11 @@ func (m *scriptedBudgetModel) WithTools([]*schema.ToolInfo) (model.ToolCallingCh
 // 模拟 Agent 的循环：每轮带上前面全部内容再加一段工具结果。调用前检查要在超过上限之前拦下，
 // 累计用量加上最后整理答复的预留都不超过上限（早先只按上一轮用量估，实测 1.2 万的上限用到过 13179）。
 func TestBudgetGuardStopsBeforeExceeding(t *testing.T) {
+	// 上限要放得下两轮：每轮的输入、思考型模型的输出预留，再加最后整理答复的预留（正文 + 思考余量）。
+	const budget = 40000
 	for _, streaming := range []bool{false, true} {
 		inner := &scriptedBudgetModel{}
-		guard := newBudgetGuard(20000)
+		guard := newBudgetGuard(budget)
 		var m model.ToolCallingChatModel = &budgetModel{inner: inner, guard: guard}
 		toolInfo := &schema.ToolInfo{Name: "query_logs", Desc: strings.Repeat("查询日志的说明", 50)}
 		m, _ = m.WithTools([]*schema.ToolInfo{toolInfo})
@@ -114,7 +116,7 @@ func TestBudgetGuardStopsBeforeExceeding(t *testing.T) {
 			t.Fatalf("streaming=%v：应在超过上限前拦下", streaming)
 		}
 		used := guard.Used()
-		if room := 20000 - used - guard.EstimateInput(input); used > 20000 || room < minAnswerOutput {
+		if room := budget - used - guard.EstimateInput(input); used > budget || room < minAnswerOutput {
 			t.Fatalf("streaming=%v：拦下时应留够整理答复的额度，已用 %d、剩 %d", streaming, used, room)
 		}
 		if inner.calls < 2 {

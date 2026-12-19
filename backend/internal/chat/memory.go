@@ -162,6 +162,18 @@ func (s *Service) recentBudget(choice agent.ModelChoice) int {
 	return choice.BudgetFor(s.memory.RecentTokens, recentShare)
 }
 
+// toolResultTokens 是本轮工具结果累计多少 token 以后开始压缩较早的结果（agent/compact.go）。
+// 从头到尾没人看着的回答（任务、故障自动调查）用更小的门槛：它们有 token 上限，
+// 旧结果每调用一次模型都要重发，早点压缩能在同样的额度里多查几步。
+// tool_result_tokens 设成 0（关掉压缩）时这里也不压缩；无人值守的门槛只会更小，不会更大。
+func (s *Service) toolResultTokens(unattended bool) int {
+	configured := s.opts.ToolResultTokens
+	if !unattended || configured <= 0 || s.opts.UnattendedToolResultTokens <= 0 {
+		return configured
+	}
+	return min(configured, s.opts.UnattendedToolResultTokens)
+}
+
 // foldMemory 未压缩的消息超过预算时，把较早的几条并进摘要。
 func (s *Service) foldMemory(ctx context.Context, conversationID uint) error {
 	conv, err := s.getConversation(ctx, conversationID)

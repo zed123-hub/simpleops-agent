@@ -139,19 +139,24 @@ func (rc *runContext) queryPrometheus(ctx context.Context, in queryPrometheusInp
 		return rc.record(item, map[string]any{"series": []seriesSummary{}})
 	}
 
-	summaries := summarizeSeries(series, rc.location)
-	for i := range summaries { // 标签值里偶尔有带密码的地址（例如 instance="user:pass@host"），先打码
+	common, summaries := summarizeSeries(series, rc.location)
+	// 标签值里偶尔有带密码的地址（例如 instance="user:pass@host"），先打码
+	common, _ = sensitive.MaskSecrets(common)
+	for i := range summaries {
 		summaries[i].Labels, _ = sensitive.MaskSecrets(summaries[i].Labels)
 	}
 	item.Status = evidence.StatusOK
 	item.Summary = describeSummaries(summaries, isRange)
 	// 详情里列出交给模型的全部数字，答复里的每个数都能在来源里核对到。
-	item.Detail = truncate(describeDetail(summaries, isRange, step), 4000)
+	item.Detail = truncate(describeDetail(common, summaries, isRange, step), 4000)
 
 	data := map[string]any{
 		"query_type":   map[bool]string{true: "range", false: "instant"}[isRange],
 		"series_total": len(series),
 		"series":       capSummaries(summaries),
+	}
+	if common != "" {
+		data["common_labels"] = common
 	}
 	if isRange {
 		data["step"] = step.String()
@@ -190,14 +195,21 @@ func (rc *runContext) sourceLink(source *inventory.Middleware, promQL string, st
 }
 
 // summarizeSeries 把每条序列压缩成统计摘要，按最新值从大到小排序。
-func summarizeSeries(series []prometheus.Series, location *time.Location) []seriesSummary {
-	result := make([]seriesSummary, 0, len(series))
+// 有两条以上序列时，所有序列都一样的标签（job、namespace、pod 之类）只在 common 里写一次，
+// 每条序列的 Labels 只写不一样的部分：12-19 的一次调查里 39 条序列每条都重复 8 个相同的标签，
+// 这些字每调用一次模型就重发一次，白白占掉 token，人也看不出各条序列差在哪。
+func summarizeSeries(series []prometheus.Series, location *time.Location) (common string, result []seriesSummary) {
+	shared := commonLabels(series)
+	if len(shared) > 0 {
+		common = formatLabels(shared)
+	}
+	result = make([]seriesSummary, 0, len(series))
 	for _, s := range series {
 		if len(s.Samples) == 0 {
 			continue
 		}
 		summary := seriesSummary{
-			Labels: formatLabels(s.Labels),
+			Labels: formatLabels(withoutLabels(s.Labels, shared)),
 			Latest: round(s.Samples[len(s.Samples)-1].Value),
 			Points: len(s.Samples),
 		}
@@ -225,7 +237,46 @@ func summarizeSeries(series []prometheus.Series, location *time.Location) []seri
 		result = append(result, summary)
 	}
 	sort.SliceStable(result, func(i, j int) bool { return result[i].Latest > result[j].Latest })
-	return result
+	return common, result
+}
+
+// commonLabels 返回所有序列取值都一样的标签。只有一条序列时不提取（整条序列的标签照原样写）。
+func commonLabels(series []prometheus.Series) map[string]string {
+	var withSamples []prometheus.Series
+	for _, s := range series {
+		if len(s.Samples) > 0 {
+			withSamples = append(withSamples, s)
+		}
+	}
+	if len(withSamples) < 2 {
+		return nil
+	}
+	shared := map[string]string{}
+	for k, v := range withSamples[0].Labels {
+		shared[k] = v
+	}
+	for _, s := range withSamples[1:] {
+		for k, v := range shared {
+			if got, ok := s.Labels[k]; !ok || got != v {
+				delete(shared, k)
+			}
+		}
+	}
+	return shared
+}
+
+// withoutLabels 返回 labels 去掉 drop 里那些键以后的副本。
+func withoutLabels(labels, drop map[string]string) map[string]string {
+	if len(drop) == 0 {
+		return labels
+	}
+	rest := make(map[string]string, len(labels))
+	for k, v := range labels {
+		if _, ok := drop[k]; !ok {
+			rest[k] = v
+		}
+	}
+	return rest
 }
 
 // capSummaries 只把前若干条序列交给模型，避免结果过长。
@@ -255,13 +306,16 @@ func describeSummaries(list []seriesSummary, isRange bool) string {
 }
 
 // describeDetail 生成来源详情：交给模型的每条序列一行，写全所有统计值和采样点数。
-// 摘要只列 3 条，详情和模型看到的完全一致（最多 maxSeriesForModel 条）。
-func describeDetail(list []seriesSummary, isRange bool, step time.Duration) string {
+// 摘要只列 3 条，详情和模型看到的完全一致（最多 maxSeriesForModel 条）。common 是各条序列共同的标签，没有时为空。
+func describeDetail(common string, list []seriesSummary, isRange bool, step time.Duration) string {
 	var b strings.Builder
 	if isRange {
 		fmt.Fprintf(&b, "区间查询，采样间隔 %s，共 %d 条序列\n", step, len(list))
 	} else {
 		fmt.Fprintf(&b, "瞬时查询，共 %d 条序列\n", len(list))
+	}
+	if common != "" {
+		fmt.Fprintf(&b, "各条序列共同的标签：%s（下面每行只写不一样的标签）\n", common)
 	}
 	for _, s := range capSummaries(list) {
 		if isRange && s.Max != nil {

@@ -30,15 +30,20 @@ type loopModel struct {
 	onCall   func(int) // 每次要求调用工具前调用（参数是第几次），用来在中途“关掉页面”
 	inputs   [][]*schema.Message
 	answered bool // 是否被要求整理过阶段性答复
+	// answerMax 是整理阶段性答复那次调用限制的输出长度（没限制时为 0）
+	answerMax int
 }
 
-func (m *loopModel) next(input []*schema.Message) *schema.Message {
+func (m *loopModel) next(input []*schema.Message, opts []model.Option) *schema.Message {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.inputs = append(m.inputs, input)
 	usage := &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: m.prompt, CompletionTokens: 100, TotalTokens: m.prompt + 100}}
 	if last := input[len(input)-1]; last.Role == schema.User && strings.Contains(last.Content, "已经达到") {
 		m.answered = true
+		if limit := model.GetCommonOptions(nil, opts...).MaxTokens; limit != nil {
+			m.answerMax = *limit
+		}
 		msg := schema.AssistantMessage(m.partial, nil)
 		usage.FinishReason = m.finish
 		msg.ResponseMeta = usage
@@ -58,12 +63,12 @@ func (m *loopModel) next(input []*schema.Message) *schema.Message {
 	return msg
 }
 
-func (m *loopModel) Generate(_ context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
-	return m.next(input), nil
+func (m *loopModel) Generate(_ context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	return m.next(input, opts), nil
 }
 
-func (m *loopModel) Stream(_ context.Context, input []*schema.Message, _ ...model.Option) (*schema.StreamReader[*schema.Message], error) {
-	return schema.StreamReaderFromArray([]*schema.Message{m.next(input)}), nil
+func (m *loopModel) Stream(_ context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	return schema.StreamReaderFromArray([]*schema.Message{m.next(input, opts)}), nil
 }
 
 func (m *loopModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) { return m, nil }
@@ -163,6 +168,45 @@ func TestStagedAnswerFallsBackWhenEmpty(t *testing.T) {
 		if !strings.Contains(res.Answer, want) {
 			t.Fatalf("答复里应有 %q：%q", want, res.Answer)
 		}
+	}
+}
+
+// 按 token 上限停下时，要给最后整理阶段性答复留够输出：正文加思考余量。
+// rc.8 只留 1000，真到顶时只剩一两千可写，思考型模型想一会儿就写满了，正文是空的（12-19 重新调查，结束原因 length）。
+func TestTokenBudgetLeavesRoomForStagedAnswer(t *testing.T) {
+	m := &loopModel{prompt: 20000, partial: "目前有 8 个连接 [E1]。"}
+	res, err := NewRunner(nil, true).Run(context.Background(), loopInput(m, &echoTool{}, Limits{MaxTokens: 150_000}, false), (&sinkLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.answered || !res.Partial || !strings.Contains(res.Answer, "目前有 8 个连接") {
+		t.Fatalf("到了 token 上限应让模型整理阶段性答复：answered=%v partial=%v answer=%q", m.answered, res.Partial, res.Answer)
+	}
+	if want := maxAnswerOutput + answerThinkingRoom; m.answerMax != want {
+		t.Fatalf("整理阶段性答复应能写 %d（正文 + 思考余量），实际限制为 %d", want, m.answerMax)
+	}
+	if total := res.Usage.Total(); total > 150_000 {
+		t.Fatalf("累计用量不能超过上限：%d", total)
+	}
+}
+
+// 程序直接列结果时，每条写成“标题（工具）：一行摘要”，摘要过长就截断。
+func TestListedAnswerIsReadable(t *testing.T) {
+	long := strings.Repeat("apiVersion: v1\nkind: Pod\n", 40)
+	records := []toolRecord{
+		{label: "查询 Prometheus", arguments: `{"promql":"up","title":"当前最近5分钟规则组漏评次数"}`,
+			content: `{"evidence_ids":["E1"],"status":"ok","summary":"{rule_group=\"a\"} = 0；{rule_group=\"b\"} = 0"}`},
+		{label: "Kubernetes：pods_get", arguments: `{"name":"prometheus-kps-0"}`,
+			content: fmt.Sprintf(`{"evidence_ids":["E2"],"status":"ok","summary":%q}`, long)},
+	}
+	text := listedAnswer("模型没能整理出答复", records)
+	if !strings.Contains(text, "- 当前最近5分钟规则组漏评次数（查询 Prometheus）：{rule_group=\"a\"} = 0；{rule_group=\"b\"} = 0 [E1]") {
+		t.Fatalf("应以模型起的标题开头：%s", text)
+	}
+	line := text[strings.Index(text, "- Kubernetes"):]
+	line = line[:strings.Index(line, "\n")]
+	if strings.Contains(line, "\\n") || len([]rune(line)) > listedSummaryRunes+60 || !strings.HasSuffix(line, "[E2]") {
+		t.Fatalf("长摘要应压成一行并截断，后面照常带编号：%q", line)
 	}
 }
 

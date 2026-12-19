@@ -128,3 +128,25 @@ func TestMemoryWindowUsesTokenBudget(t *testing.T) {
 		t.Fatalf("预算 450、每条 100 时应带最近 4 条（从提问开始），得到 %d 条", len(history))
 	}
 }
+
+// 无人值守的回答用更小的压缩门槛；有人看着的照旧；关掉压缩（0）时两边都不压缩。
+func TestToolResultTokensForUnattended(t *testing.T) {
+	cases := []struct {
+		configured, unattended int
+		wantWatched, wantAlone int
+	}{
+		{60000, 20000, 60000, 20000},
+		{15000, 20000, 15000, 15000}, // 配置的本来就更小：用配置的
+		{60000, 0, 60000, 60000},     // 不另设
+		{0, 20000, 0, 0},             // 关掉压缩
+	}
+	for _, c := range cases {
+		s := &Service{opts: Options{ToolResultTokens: c.configured, UnattendedToolResultTokens: c.unattended}}
+		if got := s.toolResultTokens(false); got != c.wantWatched {
+			t.Errorf("%+v 有人看着：%d", c, got)
+		}
+		if got := s.toolResultTokens(true); got != c.wantAlone {
+			t.Errorf("%+v 无人值守：%d", c, got)
+		}
+	}
+}

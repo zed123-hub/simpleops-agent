@@ -29,6 +29,10 @@ import (
 const (
 	// mcpResultForModel 是交给模型的结果最多多少字，太长会挤占模型的上下文。
 	mcpResultForModel = 8000
+	// mcpResultUnattended 是没人看着的回答（故障自动调查、任务）里交给模型的结果最多多少字。
+	// 这些回答有 token 上限，而每条结果在后面每调用一次模型时都要重发一遍（12-19 的一次调查里整份 Pod YAML、
+	// 一大段日志就是这样把 30 万用掉的）。截断处有标记，模型需要细节时可以换更精确的参数再查。
+	mcpResultUnattended = 4000
 	// mcpDetailForUser 是来源详情里保存的结果最多多少字。
 	mcpDetailForUser = 4000
 )
@@ -155,8 +159,12 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 	case strings.TrimSpace(text) == "":
 		return finish(evidence.StatusEmpty, "调用成功，但没有返回内容", "", nil)
 	default:
+		limit := mcpResultForModel
+		if t.rc.unattended {
+			limit = mcpResultUnattended
+		}
 		return finish(evidence.StatusOK, truncate(oneLine(text), 300), "",
-			map[string]any{"result": truncate(text, mcpResultForModel)})
+			map[string]any{"result": truncate(text, limit)})
 	}
 }
 

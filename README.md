@@ -26,7 +26,7 @@
 下次遇到同类问题，它从这些经验出发，不用从头查。
 
 **3. 默认只读，自己部署。**
-只用你交给它的只读账号，什么也改不了。它装在你自己的服务器上，资料和记录都存在你自己的数据库里；要让数据完全不出内网，可以接本地模型。
+只用你交给它的只读账号，什么也改不了；删除、重启、提权这类命令在代码里永远拒绝，不靠模型自觉。它装在你自己的服务器上，资料和记录都存在你自己的数据库里；要让数据完全不出内网，可以接本地模型。
 
 ## 它做了什么
 
@@ -52,7 +52,7 @@
 
 ### 安装
 
-> **现在只有预发布版本 v1.0.0-rc.4。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.4`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.4/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.4`。
+> **现在只有预发布版本 v1.0.0-rc.9。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.9`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.9/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.9`。
 
 RHEL、Rocky、AlmaLinux、openEuler 等：
 
@@ -73,23 +73,25 @@ Docker：
 
 ```bash
 curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/docker-compose.yml
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/init-env.sh
+sh init-env.sh
 docker compose up -d
 ```
 
-`simpleops-agent-setup` 不提问，启动服务后打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。Docker 方式会把 Agent 和一个 PostgreSQL 容器一起起好。
+`simpleops-agent-setup` 不提问，启动服务后打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。Docker 方式会把 Agent 和一个 PostgreSQL 容器一起起好；`init-env.sh` 在第一次启动前随机生成数据库密码，写进同一目录的 `.env`（不运行它 `docker compose` 会报错提示）。
 其他发行版用 `simpleops-agent-linux-amd64.tar.gz`，解压后运行 `sudo bash deploy/install.sh`。
 
 ### 第一次打开
 
-用浏览器打开打印出来的网址（默认是 `http://服务器地址:18800`），用默认管理员登录：用户名 `SimpleOps`，密码 `SimpleOps`。
+用浏览器打开打印出来的网址（默认是 `http://<服务器地址>:18800`），用默认管理员登录：用户名 `SimpleOps`，密码 `SimpleOps`。
 第一页是“连接数据库”：填 PostgreSQL 的地址、账号、密码，测试连接，保存（库 `simpleops` 由程序自己建），程序重启后再登录一次。
 然后跟着上手引导走三步：接上模型，登记 Agent 所在的这台机器，问第一个问题。Docker 方式的数据库已经接好，登录后直接进引导。
 
-> 默认密码是公开的。试用可以不改，放到真实环境之前请先在左下角头像菜单里改掉。其他注意事项见 [SECURITY.md](SECURITY.md)。
+> 默认密码是公开的。还在用它时，管理员登录后页面顶部会一直显示红条。试用可以不改，放到真实环境之前请先在左下角头像菜单里改掉。其他注意事项见 [SECURITY.md](SECURITY.md)。
 
 ### 知识库平台（可选）
 
-项目文档、运维手册和复盘放在知识库平台 [SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里，Agent 回答和调查时会去查。它是另一个程序，在自己的仓库里发布（版本号和 Agent 一起走），有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。
+项目文档、运维手册和复盘放在知识库平台 [SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里，Agent 回答和调查时会去查。它是另一个程序，在自己的仓库里发布，有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。版本号和 Agent 分开走，Agent 每个版本的[更新说明](CHANGELOG.md)里写明配哪个知识库版本（现在是 Agent v1.0.0-rc.9 配知识库 v1.0.0-rc.5）。
 不装它 Agent 也能完整使用；已有知识库（RAGFlow、Dify 等）的，也可以经 MCP 接进来。装法和怎么接到 Agent 见[装知识库平台](docs/manual/zh/install-upgrade.md#装知识库平台可选)。
 
 [快速上手](docs/manual/zh/quickstart.md) · [使用手册](docs/manual/zh/index.md) · [怎么给它只读账号](docs/给项目管理者.md) · [安全与数据去向](docs/manual/zh/security.md)
@@ -103,7 +105,9 @@ v1.0 是第一个公开版本，在 Linux x86_64 上验证过。下面几项开�
 
 开发助手（协助起草概要设计、详细设计、参数表）是 Beta，以后的版本里界面和用法可能会改；不用的话可以[在配置里关掉](docs/manual/zh/devworks.md#关掉开发助手)。
 
-程序自己只提供 HTTP，需要 HTTPS 时请放在 Nginx、Caddy 等反向代理后面，配置见[配 HTTPS](docs/manual/zh/install-upgrade.md#配-https)。
+用按 token 收钱的外部模型时，自动调查和任务每次有 token 上限（自动调查默认 30 万，网页上可改），到了就根据已经查到的结果给出阶段性答复；本地模型不限 token，跑得久时提醒一次。
+
+别的电脑要访问时请用 HTTPS：在 `config.yaml` 的 `server.tls` 里填证书和私钥，或者放在 Nginx、Caddy 等反向代理后面，见[配 HTTPS](docs/manual/zh/install-upgrade.md#配-https)。
 
 ## 文档
 

@@ -2,7 +2,7 @@
 //
 // 假服务模拟一个“监控系统”的 MCP，提供三个工具：
 //
-//	get_alerts        只读：返回当前告警（正常工具）（severity=with-secret 时结果里带密码，测打码）
+//	get_alerts        只读：返回当前告警（正常工具）（severity=with-secret 时结果里带密码，测打码；severity=long 时返回 1 万字，测截断）
 //	failing_query     只读：总是返回工具错误（IsError）
 //	delete_dashboard  写操作：用来验证没登记允许的工具 Agent 看不到、也调不了
 package mcptest
@@ -10,6 +10,7 @@ package mcptest
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -50,6 +51,9 @@ func (f *Fake) newServer() *mcp.Server {
 			}
 			if args.Severity == "with-secret" { // 项目方的服务把配置原样返回（测打码用）
 				text = "数据源 mysql://report:Sup3rSecret9@db-01:3306/app，password: Hunter2xyz，已发送 15234567890 字节"
+			}
+			if args.Severity == "long" { // 整份 YAML 那样的长结果（测交给模型时的截断）
+				text = strings.Repeat("告警详情", 2500)
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 		})

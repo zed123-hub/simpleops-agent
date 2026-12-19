@@ -478,7 +478,11 @@ type target struct {
 
 // Dispatch 按环境的规则发出一条通知，返回每个渠道的结果（没有匹配的规则时为空）。
 func (s *Service) Dispatch(ctx context.Context, projectID, environment string, m Message) []Delivery {
-	targets, problem := s.targets(ctx, projectID, environment, m.Event)
+	ruleEvent := m.RuleEvent
+	if ruleEvent == "" {
+		ruleEvent = m.Event
+	}
+	targets, problem := s.targets(ctx, projectID, environment, ruleEvent)
 	if problem != nil {
 		return []Delivery{*problem}
 	}

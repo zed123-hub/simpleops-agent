@@ -9,10 +9,13 @@ import (
 // 通知事件：每个环境的规则按事件决定发不发、发给谁。
 const (
 	EventNew          = "incident_new" // 新故障：收到告警、建了故障记录（自动调查刚开始）
-	EventInvestigated = "investigated" // 调查完成：带调查结论（重新调查完成也算）
-	EventResolved     = "resolved"     // 已解决：有人确认原因并解决
-	EventTaskResult   = "task_result"  // 任务结果：任务运行完，按任务的通知开关决定发不发
-	EventTest         = "test"         // 页面上点“发测试消息”
+	EventInvestigated = "investigated" // 调查完成：带调查结论（新故障自动调查、告警恢复后又发生时自动重新调查）
+	// EventInvestigatedManual 是有人在故障页面点“调查 / 重新调查”以后调查完成。消息内容和“调查完成”一样，
+	// 只是单独一个规则选项：点的人就在页面上看着结果，默认不必再往群里发（新建规则时不勾）。
+	EventInvestigatedManual = "investigated_manual"
+	EventResolved           = "resolved"    // 已解决：有人确认原因并解决
+	EventTaskResult         = "task_result" // 任务结果：任务运行完，按任务的通知开关决定发不发
+	EventTest               = "test"        // 页面上点“发测试消息”
 )
 
 // Events 是规则里可以选的事件，顺序就是页面上的顺序。
@@ -22,6 +25,7 @@ var Events = []struct {
 }{
 	{EventNew, "新故障"},
 	{EventInvestigated, "调查完成"},
+	{EventInvestigatedManual, "手动调查完成"},
 	{EventResolved, "已解决"},
 	{EventTaskResult, "任务结果"},
 }
@@ -54,6 +58,9 @@ type Field struct {
 // 群机器人发卡片或 Markdown（正文太长时截断，完整内容在故障页面），邮件用 Email 里排好的版本。
 type Message struct {
 	Event string
+	// RuleEvent 是按哪种事件挑规则，为空时就是 Event。手动调查完成时 Event 照旧是“调查完成”（消息内容、
+	// Webhook 里的 event 都不变，接收方不用改），只发给勾了“手动调查完成”的规则。
+	RuleEvent string
 	// Title 是一行标题，最前面总是 “[SimpleOps …]”：钉钉、飞书安全设置选“自定义关键词”时填 SimpleOps 就能收到。
 	Title  string
 	Level  string // critical / warning / info / resolved，决定卡片颜色
