@@ -196,7 +196,7 @@ func TestListedAnswerIsReadable(t *testing.T) {
 	records := []toolRecord{
 		{label: "查询 Prometheus", arguments: `{"promql":"up","title":"当前最近5分钟规则组漏评次数"}`,
 			content: `{"evidence_ids":["E1"],"status":"ok","summary":"{rule_group=\"a\"} = 0；{rule_group=\"b\"} = 0"}`},
-		{label: "Kubernetes：pods_get", arguments: `{"name":"prometheus-kps-0"}`,
+		{label: "Kubernetes：pods_get", arguments: `{"name":"prometheus-0"}`,
 			content: fmt.Sprintf(`{"evidence_ids":["E2"],"status":"ok","summary":%q}`, long)},
 	}
 	text := listedAnswer("模型没能整理出答复", records)

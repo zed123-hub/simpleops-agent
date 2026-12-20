@@ -174,7 +174,7 @@ async function save() {
 
 <template>
   <Modal :title="editing ? t('修改开发单') : t('新建开发单')" width="760px" @close="emit('close')">
-    <label class="field"><span>{{ t('名称') }}</span><input v-model="form.name" maxlength="100" :placeholder="t('例如：DemoShop 三机环境')" /></label>
+    <label class="field"><span>{{ t('名称') }}</span><input v-model="form.name" maxlength="100" :placeholder="t('例如：三机 Kubernetes 环境')" /></label>
     <label class="field">
       <span class="label-line">{{ t('需求说明') }} <HelpTip :text="devHelp.requirement" /></span>
       <textarea v-model="form.requirement" rows="6" maxlength="20000" :placeholder="t('要建什么、给谁用、规模和约束、已经定下来的东西（IP 段、版本、账号规则）……')"></textarea>

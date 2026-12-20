@@ -17,7 +17,7 @@ func TestChatPromptGolden(t *testing.T) {
 	loc := time.FixedZone("JST", 9*3600)
 	at := time.Date(2026, 12, 9, 1, 20, 0, 0, time.UTC)
 	fold := []Message{
-		{Role: RoleUser, AskedBy: "tansei", Content: "web07 磁盘怎么样？", CreatedAt: at},
+		{Role: RoleUser, AskedBy: "alice", Content: "web07 磁盘怎么样？", CreatedAt: at},
 		{Role: RoleAssistant, Content: "/var 使用率 **92%** [E1][E2]。", CreatedAt: at.Add(time.Minute)},
 		{Role: RoleUser, Content: strings.Repeat("长", foldMessageChars+10), CreatedAt: at.Add(2 * time.Minute)},
 	}

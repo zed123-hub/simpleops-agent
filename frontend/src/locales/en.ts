@@ -2122,7 +2122,7 @@ const en: Record<string, string> = {
   "开发单已建好，从第一个阶段开始起草": "Dev work created. Start drafting from the first stage",
   "修改开发单": "Edit dev work",
   "新建开发单": "New dev work",
-  "例如：DemoShop 三机环境": "e.g. DemoShop three-VM environment",
+  "例如：三机 Kubernetes 环境": "e.g. Three-VM Kubernetes environment",
   "要建什么、给谁用、规模和约束、已经定下来的东西（IP 段、版本、账号规则）……": "What to build, for whom, scale and constraints, and what is already decided (IP ranges, versions, account rules)…",
   "例如：VMware 三台 CentOS 虚拟机 / AWS / 阿里云": "e.g. three CentOS VMs on VMware / AWS / Alibaba Cloud",
   "不填就是你自己": "Defaults to you",
