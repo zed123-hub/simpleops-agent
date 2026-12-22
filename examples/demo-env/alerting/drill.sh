@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 告警演练：在演示虚拟机上安全地制造五类告警，时间到了自动恢复（项目一侧的工具，不属于 SimpleOps Agent）。
+# 告警演练：在演示机器上安全地制造五类告警，时间到了自动恢复（项目一侧的工具，不属于 SimpleOps Agent）。
 #
 #   bash alerting/drill.sh port    [分钟]   应用端口挂了：storefront 缩到 0 个副本（默认 3 分钟）
 #   bash alerting/drill.sh cpu     [分钟]   CPU > 90%：每个核跑一个最低优先级（nice 19）的空循环（默认 5 分钟）

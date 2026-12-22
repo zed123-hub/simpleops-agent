@@ -10,6 +10,7 @@ import { ApiError, setToken } from '../../api/http'
 import type { Me } from '../../api/types'
 import logoUrl from '../../assets/brand/logo.png'
 import { t } from '../../shared/i18n'
+import LanguageSwitch from '../../shared/ui/LanguageSwitch.vue'
 
 defineProps<{ notice?: string; /** 产品名（知识库平台写 Knowledge），显示在 SimpleOps 后面 */ product?: string }>()
 const emit = defineEmits<{ loggedIn: [me: Me] }>()
@@ -52,9 +53,12 @@ onMounted(() => (username.value ? passwordInput.value : userInput.value)?.focus(
     <form class="auth-card" @submit.prevent="submit">
       <div class="brand">
         <img class="logo" :src="logoUrl" alt="" />
-        <strong>SimpleOps<template v-if="product"> {{ product }}</template></strong>
+        <strong>{{ product ? `SimpleOps ${product}` : 'SimpleOps' }}</strong>
       </div>
-      <h2>{{ t('登录') }}</h2>
+      <div class="title">
+        <h2>{{ t('登录') }}</h2>
+        <LanguageSwitch />
+      </div>
       <p v-if="notice" class="banner">{{ notice }}</p>
 
       <label class="field">
@@ -81,7 +85,8 @@ onMounted(() => (username.value ? passwordInput.value : userInput.value)?.focus(
 .auth-card { width: 360px; max-width: 100%; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 28px 28px 22px; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .logo { width: 40px; height: 40px; flex: none; }
-h2 { margin: 18px 0 4px; font-size: 20px; }
+.title { display: flex; align-items: baseline; margin: 18px 0 4px; }
+h2 { margin: 0; font-size: 20px; }
 .banner { margin: 8px 0 0; }
 .field input { width: 100%; }
 .error-text { margin: 12px 0 0; }

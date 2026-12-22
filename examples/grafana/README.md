@@ -6,7 +6,7 @@ Grafana 12 起 Explore 只有 Editor、Admin 能进，所以这里提供两个�
 | 文件 | 看板 uid | 用在 | 内容 |
 | --- | --- | --- | --- |
 | `simpleops-query.json` | `simpleops-query` | Prometheus | 时间段内的曲线，加上时间段结束时的当前值表格 |
-| `simpleops-logs.json` | `simpleops-logs` | Loki | 日志行；如果是 `count_over_time` 这类统计查询，看“统计”面板 |
+| `simpleops-logs.json` | `simpleops-logs` | Loki | 日志行；如果是 `count_over_time` 这类统计查询，看“统计”面板（这时“日志”面板没有数据是正常的） |
 
 ## 用法
 
@@ -24,4 +24,5 @@ Grafana 12 起 Explore 只有 Editor、Admin 能进，所以这里提供两个�
 - 两个看板都有“数据源”变量 `ds`，默认用 Grafana 里同类型的默认数据源。有多个 Prometheus 时，在模板后面加 `&var-ds={datasource_uid}`，并填好 `grafana_link`。
 - 查询语句用 `${expr:raw}` 代入，Grafana 不会给它加转义，PromQL 和 LogQL 里的引号、反斜杠都照原样保留。
 - 只读的人可以改查询语句和时间段来看，但保存不了。看板以这里的 JSON 为准。
+- 看板上不放说明文字，打开就是图表；说明都在这份 README 和看板的描述（description）里。
 - 权限由 Grafana 管：每个人用自己的账号打开（企业里一般走单点登录，按用户组分配 Viewer 角色）。链接里只有查询语句和时间段，没有任何凭据。

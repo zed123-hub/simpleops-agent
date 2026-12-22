@@ -1,7 +1,7 @@
 // Package jobs 是后台任务队列：要排队慢慢做的事（告警自动调查、知识库建索引、定期清理）都放进来。
 //
 // 现在用 PostgreSQL 的 jobs 表实现（不需要另装 Redis 或消息队列）：
-//   - 取任务用 SELECT … FOR UPDATE SKIP LOCKED，多个 Agent 实例同时取也不会取到同一个；
+//   - 取任务用 SELECT … FOR UPDATE SKIP LOCKED，多个实例同时取也不会取到同一个；
 //   - 同一种任务的同一个对象（dedupe_key）排队中最多一个，重复排队会被合并；
 //   - 执行中的任务有租约，实例崩了，超过租约后别的实例会接手；
 //   - 失败按次数退避重试，超过上限标记失败，原因留在 last_error 里。
@@ -63,6 +63,8 @@ type Queue interface {
 	Fail(ctx context.Context, id int64, cause error) error
 	// Abandon 标记失败且不再重试（例如要处理的对象已经被删除）。
 	Abandon(ctx context.Context, id int64, cause error) error
+	// Active 返回某个对象（Dedupe 键）的任务还在不在排队或执行。业务记录写着“排队中”、队列里却没有它时，说明排队那一刻服务断了。
+	Active(ctx context.Context, kind, dedupe string) (bool, error)
 }
 
 // Option 是排队时的可选设置。
@@ -168,6 +170,15 @@ func (q *PGQueue) Abandon(ctx context.Context, id int64, cause error) error {
 		truncate(cause.Error(), 2000), id).Error
 }
 
+// Active 返回某个对象的任务还在不在排队或执行。
+func (q *PGQueue) Active(ctx context.Context, kind, dedupe string) (bool, error) {
+	var active bool
+	err := q.db.WithContext(ctx).Raw(`
+		SELECT EXISTS (SELECT 1 FROM jobs WHERE kind = ? AND dedupe_key = ? AND status IN ('queued', 'running'))`,
+		kind, dedupe).Scan(&active).Error
+	return active, err
+}
+
 // Cleanup 删除一段时间以前已经结束（完成或失败）的任务，定期清理时调用。
 func (q *PGQueue) Cleanup(ctx context.Context, olderThan time.Duration) (int64, error) {
 	res := q.db.WithContext(ctx).Exec(`DELETE FROM jobs WHERE status IN ('done', 'failed') AND finished_at < now() - make_interval(secs => ?)`,
@@ -188,7 +199,7 @@ func (e permanentError) Unwrap() error { return e.err }
 func Permanent(err error) error { return permanentError{err} }
 
 // Worker 在后台不停地取任务、执行。一个 Worker 一次只执行一个任务：
-// 演示虚拟机资源有限，故障调查、建索引都一个一个来。需要并行时多建几个 Worker。
+// 默认按小机器来，故障调查、建索引都一个一个来。需要并行时多建几个 Worker。
 type Worker struct {
 	Name     string             // 日志里显示的名字，例如“故障调查”
 	Queue    Queue              // 从哪个队列取
@@ -255,15 +266,20 @@ func (w *Worker) runOne(ctx context.Context, kinds []string, workerID string) bo
 		return false
 	}
 	done := context.WithoutCancel(ctx)
+	var markErr error
 	switch {
 	case err == nil:
-		w.Queue.Complete(done, job.ID)
+		markErr = w.Queue.Complete(done, job.ID)
 	case errors.As(err, new(permanentError)):
 		log.Printf("后台任务 #%d（%s）失败，不再重试：%v", job.ID, job.Kind, err)
-		w.Queue.Abandon(done, job.ID, err)
+		markErr = w.Queue.Abandon(done, job.ID, err)
 	default:
 		log.Printf("后台任务 #%d（%s）第 %d 次失败：%v", job.ID, job.Kind, job.Attempts, err)
-		w.Queue.Fail(done, job.ID, err)
+		markErr = w.Queue.Fail(done, job.ID, err)
+	}
+	// 结果没写进库时，任务还是“执行中”，租约到期后会被再执行一次：留下记录，重复执行时查得到原因。
+	if markErr != nil {
+		log.Printf("后台任务 #%d（%s）的结果没写进数据库，租约到期后可能会再执行一次：%v", job.ID, job.Kind, markErr)
 	}
 	return true
 }

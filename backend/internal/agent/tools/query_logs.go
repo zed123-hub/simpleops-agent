@@ -174,7 +174,7 @@ func (rc *runContext) logLines(ctx context.Context, source logsource.Source, ite
 	return rc.record(item, data)
 }
 
-// logCounts 整理统计结果，和 Prometheus 的区间查询一样给每条序列的最新、最小、最大、平均。
+// logCounts 整理统计结果，和 Prometheus 的区间查询一样给每条序列的开头、最新、最小、最大、平均、变化最大的一步和走势。
 func (rc *runContext) logCounts(item evidence.Evidence, result logsource.Result, step time.Duration) Output {
 	series := make([]prometheus.Series, 0, len(result.Series))
 	for _, s := range result.Series {
@@ -189,7 +189,8 @@ func (rc *runContext) logCounts(item evidence.Evidence, result logsource.Result,
 		item.Summary = "查询成功，但这段时间没有符合条件的日志"
 		return rc.record(item, map[string]any{"query_type": "count", "series": []seriesSummary{}})
 	}
-	common, summaries := summarizeSeries(series, rc.location)
+	// 不找“没有数据”的部分：日志条数的序列在没有匹配日志的时间本来就没有点，不是采集中断
+	common, summaries := summarizeSeries(series, rc.location, window{})
 	common, _ = sensitive.MaskSecrets(common)
 	for i := range summaries {
 		summaries[i].Labels, _ = sensitive.MaskSecrets(summaries[i].Labels)

@@ -15,7 +15,7 @@ import (
 //	{
 //	  "name": "订单接口超时",              必填，告警名
 //	  "status": "firing",                firing（默认）或 resolved
-//	  "severity": "critical",            critical / warning（默认）/ info，也认 high、disaster 等写法
+//	  "severity": "critical",            critical / warning（默认）/ info，也认 high、disaster、P0、P1、emergency 等写法
 //	  "summary": "一句话说明",
 //	  "description": "详细说明",
 //	  "target": "vm-01",                 出问题的对象（主机、服务）

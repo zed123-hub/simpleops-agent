@@ -17,7 +17,10 @@ import (
 // 为 nil 或里面没有 index.html 时不提供网页（例如开发时前端由 Vite 单独运行）。
 //
 // 前端是单页应用：/knowledge/3 这样的地址并没有对应文件，
-// 所以找不到文件时一律返回 index.html，交给前端自己处理。
+// 所以找不到文件时返回 index.html，交给前端自己处理。只有 /assets/ 下找不到时回 404：
+// 那是升级后还开着的旧页面来要已经没有的脚本，回网页的话浏览器会把它当脚本执行。
+//
+// 文字类文件压缩后再传，见 static_gzip.go。
 //
 // 主页面（index.html）带一条 CSP（见 mainCSP）：脚本只能来自本站，图片只能是本站或页面自己生成的 blob:/data:，
 // 模型答复或文档里就算混进了外站图片、脚本，浏览器也不会加载。
@@ -35,6 +38,7 @@ func serveWeb(router *gin.Engine, web fs.FS) {
 	// 编进程序的文件没有修改时间。用启动时间代替：浏览器照常做“没变就不重新下载”的检查，
 	// 升级后程序重启，时间变了，浏览器会重新取。
 	started := time.Now()
+	compressed := &gzipCache{}
 
 	router.NoRoute(func(c *gin.Context) {
 		method := c.Request.Method
@@ -46,6 +50,10 @@ func serveWeb(router *gin.Engine, web fs.FS) {
 		name := strings.TrimPrefix(path.Clean("/"+c.Request.URL.Path), "/")
 		file, info := openWebFile(web, name)
 		if file == nil {
+			if strings.HasPrefix(name, "assets/") {
+				errorJSON(c, http.StatusNotFound, "文件不存在：SimpleOps 可能刚升级过，请刷新页面")
+				return
+			}
 			name = "index.html"
 			if file, info = openWebFile(web, name); file == nil {
 				errorJSON(c, http.StatusNotFound, "页面不存在")
@@ -67,7 +75,17 @@ func serveWeb(router *gin.Engine, web fs.FS) {
 		if modified.IsZero() {
 			modified = started
 		}
-		http.ServeContent(c.Writer, c.Request, name, modified, file)
+		c.Header("Cache-Control", webCacheControl(name))
+		var content io.ReadSeeker = file
+		if compressible(name, info.Size()) {
+			c.Header("Vary", "Accept-Encoding")
+			if small := compressed.open(c.Request, name, file, info); small != nil {
+				c.Header("Content-Encoding", "gzip")
+				content = small
+			}
+		}
+		// 文件类型按 name 的后缀定，压缩后也不会认错。
+		http.ServeContent(c.Writer, c.Request, name, modified, content)
 	})
 }
 

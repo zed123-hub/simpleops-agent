@@ -1,6 +1,7 @@
 <!--
   资源管理页面：只对左侧栏当前选中的环境生效的东西都在这里（按“作用范围”归位）。
-  顺序：项目和环境 · 服务器 · 中间件 · 内置工具 · MCP 接入 · 告警来源，顶部一排跳转。
+  顶部页签，一次只看一类：项目和环境 · 服务器 · 中间件 · 内置工具 · MCP 接入 · 告警来源。
+  上次看的页签记在浏览器里；服务器、中间件、MCP 接入、告警来源四个页签有搜索、卡片/列表切换，超过 20 个分页（useListView.ts）。
     - 一套 SimpleOps Agent 只管一个项目：项目卡片只能改名字和说明，没有“新增项目”；环境用表单新增、编辑（JSON 留作高级）；
     - 没有统一的“新增资源”按钮了：每一栏标题右边有自己的“新增…”，打开对应种类的编辑框
       （点示例 → 改成实际的值 → 保存，后端完整校验后立即生效）；MCP 服务用表单，也能切到“JSON（高级）”；
@@ -9,10 +10,15 @@
     - 内置工具开关，每个工具写明用到哪些登记的东西（例如查询 Prometheus 用中间件里登记的 Prometheus）；
     - 卡片上的“编辑”打开这条资源的 JSON，“删除”需要确认；“凭据”交私钥、令牌；“编辑完整 JSON”一次改整个登记文件。
   每次保存前后端都会自动备份旧文件（数据目录的 inventory-backups/）。
-  别的页面要跳到某一栏时传 focus（{ section, n }，n 每变一次定位一次），例如侧栏“管理项目和环境…”、故障页“告警接入”。
+  别的页面要跳到某一栏时传 focus（{ section, n }，n 每变一次切换一次页签），例如侧栏“管理项目和环境…”、故障页“告警接入”。
 -->
+<script lang="ts">
+/** 已经用过的 focus.n（组件重新创建也留着，见下面 watch(focus)） */
+const usedFocus = { n: 0 }
+</script>
+
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import {
   changeInventory,
   getCapabilities,
@@ -44,10 +50,13 @@ import CredentialManager from './CredentialManager.vue'
 import EnvNotify from './EnvNotify.vue'
 import { pretty } from './examples'
 import { resourceHelp } from './help'
+import ListPager from './ListPager.vue'
+import ListTools from './ListTools.vue'
 import McpCards from './McpCards.vue'
 import MoveHostDialog from './MoveHostDialog.vue'
 import ResourceEditor from './ResourceEditor.vue'
 import { resourceSections, type ResourceFocus, type ResourceSection } from './sections'
+import { searchText, useListView } from './useListView'
 
 const props = defineProps<{ scope: Scope; focus?: ResourceFocus | null }>()
 const emit = defineEmits<{ changed: []; openSettings: [] }>()
@@ -137,24 +146,32 @@ async function toggle(kind: CapabilityKind, target: string, enabled: boolean, la
 }
 
 watch(() => props.scope, refresh)
-onMounted(async () => {
-  await refresh()
-  if (props.focus) jumpTo(props.focus.section)
-})
+onMounted(refresh)
 
-// —— 顶部跳转栏 / 从别的页面跳到某一栏 ——
-const sectionEls: Partial<Record<ResourceSection, HTMLElement>> = {}
-const highlight = ref<ResourceSection | ''>('')
-function setSectionEl(id: ResourceSection, el: unknown) {
-  if (el instanceof HTMLElement) sectionEls[id] = el
+// —— 页签：上次看的记在浏览器里；别的页面传 focus 时切到那一栏 ——
+const TAB_KEY = 'simpleops-agent-resource-tab'
+const isSection = (v: unknown): v is ResourceSection => resourceSections.some((s) => s.id === v)
+const savedTab = localStorage.getItem(TAB_KEY)
+const active = ref<ResourceSection>(isSection(savedTab) ? savedTab : 'scopes')
+const pageEl = ref<HTMLElement | null>(null)
+function selectTab(id: ResourceSection) {
+  if (active.value !== id) pageEl.value?.scrollTo({ top: 0 })
+  active.value = id
+  localStorage.setItem(TAB_KEY, id)
 }
-async function jumpTo(id: ResourceSection) {
-  await nextTick()
-  sectionEls[id]?.scrollIntoView({ block: 'start', behavior: 'smooth' })
-  highlight.value = id
-  setTimeout(() => (highlight.value = ''), 1600)
-}
-watch(() => props.focus?.n, () => props.focus && jumpTo(props.focus.section))
+/**
+ * focus 只在 n 变了时用一次。页面每次打开都会重新创建这个组件，而外层留着上次的 focus，
+ * 所以把用过的 n 记在组件外面，免得从侧栏直接点“资源管理”时又切回上次跳过来的那一栏。
+ */
+watch(
+  () => props.focus?.n,
+  () => {
+    if (!props.focus || props.focus.n === usedFocus.n) return
+    usedFocus.n = props.focus.n
+    selectTab(props.focus.section)
+  },
+  { immediate: true },
+)
 
 /** 从完整登记里取出某个资源的原始 JSON（包含凭据引用，页面表格里不显示这些） */
 async function rawItem(kind: ResourceKind, id: string): Promise<unknown> {
@@ -211,11 +228,11 @@ async function openDocument() {
 }
 
 async function remove(kind: ResourceKind, id: string, label: string) {
-  const extra = kind === 'environment' || kind === 'project' ? t('\n它下面的所有资源都会一起删除，已有的会话将无法继续提问。') : ''
+  const extra = kind === 'environment' || kind === 'project' ? t('\n它下面的所有资源都会一起删除，启用中的任务会一起暂停，已有的会话将无法继续提问。') : ''
   if (!window.confirm(t('删除{label}“{id}”？{extra}\n（删除前会自动备份登记文件）', { label, id, extra }))) return
   try {
-    await changeInventory({ op: 'delete', kind, project_id: props.scope.project_id, environment: props.scope.environment, id })
-    toast(t('已删除'))
+    const res = await changeInventory({ op: 'delete', kind, project_id: props.scope.project_id, environment: props.scope.environment, id })
+    toast(res.paused_tasks ? t('已删除，并暂停了它的 {n} 个任务', { n: res.paused_tasks }) : t('已删除'))
     await afterChange()
   } catch (e) {
     toast((e as Error).message)
@@ -266,7 +283,7 @@ function toolUses(name: string): { text: string; warn?: boolean } | null {
         ? { text: t('用到：服务器的只读 SSH 账号（{n} 台）', { n: hosts.value.length }) }
         : { text: t('还没有登记服务器，这个工具现在用不上'), warn: true }
     case 'search_knowledge':
-      return { text: t('用到：知识库（所有环境共用，在“知识库”页管理）') }
+      return { text: t('用到：知识库（在“知识库”页连接和选择）') }
     default:
       return null
   }
@@ -281,10 +298,30 @@ const count = (id: ResourceSection) =>
     alerts: alertSources.value.length,
     scopes: undefined,
   })[id]
+
+// —— 四个能多起来的页签：搜索、卡片/列表、分页 ——
+const hostList = useListView('hosts', () => hosts.value, (h) =>
+  searchText(h.name, h.id, h.address, h.ssh_user, h.roles, h.description, h.prometheus_labels, h.log_labels),
+)
+const middlewareList = useListView('middlewares', () => middlewares.value, (m) =>
+  searchText(m.name, m.id, m.type, m.url, m.description, m.access, m.username),
+)
+const mcpList = useListView('mcp', () => mcpServers.value, (m) =>
+  searchText(m.name, m.id, m.transport, m.description, m.allowed_tools, m.knowledge_search_tool),
+)
+const alertList = useListView('alerts', () => alertSources.value, (a) =>
+  searchText(a.name, a.id, a.type, a.description, a.webhook_path),
+)
+
+/** 翻页后回到页签顶上，不然停在上一页的底部 */
+function setPage(list: { page: number }, page: number) {
+  list.page = page
+  pageEl.value?.scrollTo({ top: 0 })
+}
 </script>
 
 <template>
-  <div class="page">
+  <div ref="pageEl" class="page">
     <div class="page-inner">
       <div class="row head">
         <h2>{{ t('资源管理') }}</h2>
@@ -298,20 +335,28 @@ const count = (id: ResourceSection) =>
           <button :disabled="!writable" :title="resourceHelp.document" @click="openDocument"><Icon name="code" /> {{ t('编辑完整 JSON') }}</button>
         </div>
       </div>
-      <nav class="jump">
-        <button v-for="s in resourceSections" :key="s.id" class="plain small" @click="jumpTo(s.id)">
-          {{ s.label }}<span v-if="count(s.id) !== undefined" class="jump-count">{{ count(s.id) }}</span>
+      <nav class="tabs res-tabs" role="tablist">
+        <button
+          v-for="s in resourceSections"
+          :key="s.id"
+          role="tab"
+          :aria-selected="active === s.id"
+          :class="{ active: active === s.id }"
+          @click="selectTab(s.id)"
+        >
+          {{ s.label }}<span v-if="count(s.id) !== undefined" class="tab-count">{{ count(s.id) }}</span>
         </button>
       </nav>
       <p v-if="!writable" class="banner">{{ t('当前只能查看，不能修改：{readonlyReason}', { readonlyReason }) }}</p>
       <p v-if="error" class="banner error">{{ error }}</p>
 
-      <section :ref="(el) => setSectionEl('scopes', el)" class="block" :class="{ highlight: highlight === 'scopes' }">
-        <h3>
-          {{ t('项目和环境') }} <HelpTip :text="resourceHelp.scopes" />
+      <section v-if="active === 'scopes'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.scopes" />
+          <span class="muted small">{{ t('这个环境的设置和通知规则；切换环境用左侧栏。') }}</span>
           <span class="spacer"></span>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'environment' }"><Icon name="plus" :size="13" /> {{ t('新增环境') }}</button>
-        </h3>
+          <button class="small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'environment' }"><Icon name="plus" :size="13" /> {{ t('新增环境') }}</button>
+        </div>
         <p v-if="projectCount > 1" class="banner">{{ t('资源登记里有 {n} 个项目。一套 SimpleOps Agent 只管一个项目：别的项目请另装一套 Agent 再登记过去，这里删掉（不能再新增项目）。', { n: projectCount }) }}</p>
         <div class="res-grid scopes">
           <div class="card res-card">
@@ -378,18 +423,55 @@ const count = (id: ResourceSection) =>
         </div>
       </section>
 
-      <section :ref="(el) => setSectionEl('hosts', el)" class="block" :class="{ highlight: highlight === 'hosts' }">
-        <h3>
-          {{ t('服务器') }} <span class="count">{{ hosts.length }}</span> <HelpTip :text="resourceHelp.hosts" />
-          <span class="spacer"></span>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'host' }"><Icon name="plus" :size="13" /> {{ t('新增服务器') }}</button>
-        </h3>
-        <div v-if="!hosts.length" class="card empty-row">
-          <span class="muted">{{ t('还没有登记服务器。') }}</span>
+      <section v-if="active === 'hosts'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.hosts" />
+          <ListTools
+            v-if="hostList.total"
+            v-model:query="hostList.query"
+            :view="hostList.view"
+            :total="hostList.total"
+            :matched="hostList.matched"
+            :placeholder="t('搜索名字、地址、角色、标签…')"
+            @update:view="hostList.setView"
+          />
+          <span v-else class="spacer"></span>
           <button class="small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'host' }"><Icon name="plus" :size="13" /> {{ t('新增服务器') }}</button>
         </div>
+        <div v-if="!hostList.total" class="card empty-row">
+          <span class="muted">{{ t('还没有登记服务器。') }}</span>
+        </div>
+        <div v-else-if="!hostList.matched" class="card empty-row"><span class="muted">{{ t('没有匹配的服务器。') }}</span></div>
+        <div v-else-if="hostList.view === 'list'" class="card table-card">
+          <table class="res-table">
+            <thead>
+              <tr>
+                <th>{{ t('名称') }}</th>
+                <th>{{ t('地址') }}</th>
+                <th>{{ t('SSH 账号') }}</th>
+                <th>{{ t('角色') }}</th>
+                <th>{{ t('说明') }}</th>
+                <th class="ops"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="h in hostList.shown" :key="h.ref">
+                <td class="name-cell"><strong>{{ h.name }}</strong> <code class="muted">{{ h.id }}</code></td>
+                <td class="nowrap"><code>{{ h.address }}:{{ h.ssh_port }}</code></td>
+                <td class="nowrap">{{ h.ssh_user }}</td>
+                <td><span v-for="r in h.roles ?? []" :key="r" class="badge role">{{ r }}</span></td>
+                <td class="desc" :title="h.description || undefined">{{ h.description }}</td>
+                <td class="ops">
+                  <button class="icon" :title="t('搬到别的环境')" :disabled="!writable" @click="moving = h.id"><Icon name="arrow-right" /></button>
+                  <button class="icon" :title="t('编辑')" :disabled="!writable" @click="edit('host', h.id)"><Icon name="edit" /></button>
+                  <button class="icon danger" :title="t('删除')" :disabled="!writable" @click="remove('host', h.id, t('服务器'))"><Icon name="trash" /></button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-else class="res-grid">
-          <div v-for="h in hosts" :key="h.ref" class="card res-card">
+          <div v-for="h in hostList.shown" :key="h.ref" class="card res-card">
             <div class="res-head">
               <div class="res-title">
                 <Icon name="server" :size="14" class="muted" />
@@ -414,20 +496,55 @@ const count = (id: ResourceSection) =>
             </dl>
           </div>
         </div>
+        <ListPager :page="hostList.page" :page-count="hostList.pageCount" :matched="hostList.matched" @update:page="(p) => setPage(hostList, p)" />
       </section>
 
-      <section :ref="(el) => setSectionEl('middlewares', el)" class="block" :class="{ highlight: highlight === 'middlewares' }">
-        <h3>
-          {{ t('中间件') }} <span class="count">{{ middlewares.length }}</span> <HelpTip :text="resourceHelp.middlewares" />
-          <span class="spacer"></span>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'middleware' }"><Icon name="plus" :size="13" /> {{ t('新增中间件') }}</button>
-        </h3>
-        <div v-if="!middlewares.length" class="card empty-row">
-          <span class="muted">{{ t('还没有登记中间件。') }}</span>
+      <section v-if="active === 'middlewares'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.middlewares" />
+          <ListTools
+            v-if="middlewareList.total"
+            v-model:query="middlewareList.query"
+            :view="middlewareList.view"
+            :total="middlewareList.total"
+            :matched="middlewareList.matched"
+            :placeholder="t('搜索名字、类型、地址…')"
+            @update:view="middlewareList.setView"
+          />
+          <span v-else class="spacer"></span>
           <button class="small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'middleware' }"><Icon name="plus" :size="13" /> {{ t('新增中间件') }}</button>
         </div>
+        <div v-if="!middlewareList.total" class="card empty-row">
+          <span class="muted">{{ t('还没有登记中间件。') }}</span>
+        </div>
+        <div v-else-if="!middlewareList.matched" class="card empty-row"><span class="muted">{{ t('没有匹配的中间件。') }}</span></div>
+        <div v-else-if="middlewareList.view === 'list'" class="card table-card">
+          <table class="res-table">
+            <thead>
+              <tr>
+                <th>{{ t('名称') }}</th>
+                <th>{{ t('类型') }}</th>
+                <th>{{ t('地址') }}</th>
+                <th>{{ t('Agent 怎么访问') }}</th>
+                <th class="ops"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in middlewareList.shown" :key="m.ref">
+                <td class="name-cell" :title="m.description || undefined"><strong>{{ m.name }}</strong> <code class="muted">{{ m.id }}</code></td>
+                <td class="nowrap"><span class="badge">{{ m.type }}</span></td>
+                <td class="url-cell" :title="m.url || undefined"><a v-if="m.url" :href="m.url" @click="onLink($event, m.url)" @contextmenu="showContextMenu($event, linkMenu(m.url))">{{ m.url }}</a></td>
+                <td>{{ tbAccess(m.access) }}<span v-if="m.username" class="muted small">{{ t('（账号 {username}）', { username: m.username }) }}</span></td>
+                <td class="ops">
+                  <button class="icon" :title="t('编辑')" :disabled="!writable" @click="edit('middleware', m.id)"><Icon name="edit" /></button>
+                  <button class="icon danger" :title="t('删除')" :disabled="!writable" @click="remove('middleware', m.id, t('中间件'))"><Icon name="trash" /></button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
         <div v-else class="res-grid">
-          <div v-for="m in middlewares" :key="m.ref" class="card res-card">
+          <div v-for="m in middlewareList.shown" :key="m.ref" class="card res-card">
             <div class="res-head">
               <div class="res-title">
                 <strong>{{ m.name }}</strong>
@@ -447,10 +564,14 @@ const count = (id: ResourceSection) =>
             </dl>
           </div>
         </div>
+        <ListPager :page="middlewareList.page" :page-count="middlewareList.pageCount" :matched="middlewareList.matched" @update:page="(p) => setPage(middlewareList, p)" />
       </section>
 
-      <section :ref="(el) => setSectionEl('builtins', el)" class="block" :class="{ highlight: highlight === 'builtins' }">
-        <h3>{{ t('内置工具') }} <span class="count">{{ builtins.length }}</span> <HelpTip :text="resourceHelp.builtins" /></h3>
+      <section v-if="active === 'builtins'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.builtins" />
+          <span class="muted small">{{ t('Agent 自带的只读工具，开关只对这个环境生效。') }}</span>
+        </div>
         <div class="card builtins">
           <div v-for="tool in builtins" :key="tool.name" class="builtin">
             <div class="text">
@@ -475,45 +596,76 @@ const count = (id: ResourceSection) =>
         </div>
       </section>
 
-      <section :ref="(el) => setSectionEl('mcp', el)" class="block" :class="{ highlight: highlight === 'mcp' }">
-        <h3>
-          {{ t('MCP 接入') }} <span class="count">{{ mcpServers.length }}</span> <HelpTip :text="resourceHelp.mcp" />
-          <span class="spacer"></span>
-          <button v-if="mcpServers.length" class="plain small" :disabled="probing" @click="loadCapabilities(true)">
+      <section v-if="active === 'mcp'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.mcp" />
+          <ListTools
+            v-if="mcpList.total"
+            v-model:query="mcpList.query"
+            :view="mcpList.view"
+            :total="mcpList.total"
+            :matched="mcpList.matched"
+            :placeholder="t('搜索名字、工具名…')"
+            @update:view="mcpList.setView"
+          />
+          <span v-else class="spacer"></span>
+          <button v-if="mcpServers.length" class="small" :disabled="probing" @click="loadCapabilities(true)">
             <Icon name="refresh" :size="13" /> {{ probing ? t('检查中…') : t('检查连接') }}
           </button>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'mcp_server' }">
+          <button class="small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'mcp_server' }">
             <Icon name="plus" :size="13" /> {{ t('新增 MCP 接入') }}
           </button>
-        </h3>
+        </div>
         <p v-if="capsError" class="banner error">{{ t('读取开关状态失败：{capsError}', { capsError }) }}</p>
+        <div v-if="!mcpList.total" class="card empty-row">
+          <span class="muted">{{ t('这个环境还没有 MCP 接入。') }}</span>
+        </div>
+        <div v-else-if="!mcpList.matched" class="card empty-row"><span class="muted">{{ t('没有匹配的 MCP 接入。') }}</span></div>
         <McpCards
-          :servers="mcpServers"
+          v-else
+          :servers="mcpList.shown"
           :switches="mcpSwitches"
           :writable="writable"
           :saving="saving"
+          :view="mcpList.view"
           @toggle="toggle"
           @edit="(id) => edit('mcp_server', id)"
           @remove="(id) => remove('mcp_server', id, t('MCP 接入'))"
-          @add="editor = { mode: 'add', kind: 'mcp_server' }"
         />
+        <ListPager :page="mcpList.page" :page-count="mcpList.pageCount" :matched="mcpList.matched" @update:page="(p) => setPage(mcpList, p)" />
       </section>
 
-      <section :ref="(el) => setSectionEl('alerts', el)" class="block" :class="{ highlight: highlight === 'alerts' }">
-        <h3>
-          {{ t('告警来源') }} <span class="count">{{ alertSources.length }}</span> <HelpTip :text="resourceHelp.alertSources" />
-          <span class="spacer"></span>
-          <button class="plain small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'alert_source' }"><Icon name="plus" :size="13" /> {{ t('新增告警来源') }}</button>
-        </h3>
+      <section v-if="active === 'alerts'" class="block" role="tabpanel">
+        <div class="tab-bar">
+          <HelpTip :text="resourceHelp.alertSources" />
+          <ListTools
+            v-if="alertList.total"
+            v-model:query="alertList.query"
+            :view="alertList.view"
+            :total="alertList.total"
+            :matched="alertList.matched"
+            :placeholder="t('搜索名字、格式、推送地址…')"
+            @update:view="alertList.setView"
+          />
+          <span v-else class="spacer"></span>
+          <button class="small" :disabled="!writable" @click="editor = { mode: 'add', kind: 'alert_source' }"><Icon name="plus" :size="13" /> {{ t('新增告警来源') }}</button>
+        </div>
+        <div v-if="!alertList.total" class="card empty-row">
+          <span class="muted">{{ t('这个环境还没有告警来源，监控告警进不来。') }}</span>
+        </div>
+        <div v-else-if="!alertList.matched" class="card empty-row"><span class="muted">{{ t('没有匹配的告警来源。') }}</span></div>
         <AlertSources
-          :sources="alertSources"
+          v-else
+          :sources="alertList.shown"
           :writable="writable"
-          @add="editor = { mode: 'add', kind: 'alert_source' }"
+          :view="alertList.view"
           @edit="(id) => edit('alert_source', id)"
           @remove="(id) => remove('alert_source', id, t('告警来源'))"
         />
-        <p class="muted small foot">{{ t('登记文件：') }}<code>{{ inventoryPath }}</code></p>
+        <ListPager :page="alertList.page" :page-count="alertList.pageCount" :matched="alertList.matched" @update:page="(p) => setPage(alertList, p)" />
       </section>
+
+      <p class="muted small foot">{{ t('登记文件：') }}<code>{{ inventoryPath }}</code></p>
     </div>
 
     <ResourceEditor
@@ -543,16 +695,11 @@ const count = (id: ResourceSection) =>
 .head { gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .head h2 { white-space: nowrap; margin: 0; }
 .scope-chip { margin-left: 6px; font-size: 12.5px; padding: 2px 10px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent); white-space: nowrap; }
-.jump { display: flex; flex-wrap: wrap; gap: 2px; margin: 0 0 6px -8px; position: sticky; top: -28px; z-index: 3; background: var(--color-bg); padding: 6px 0; } /* -28px = .page 上内边距，吸顶时贴住可视区顶边，后面滚动的内容不会从上方露出 */
-.jump button { color: var(--color-text-muted); gap: 5px; }
-.jump button:hover:not(:disabled) { color: var(--color-text); }
-.jump-count { font-size: 11px; color: var(--color-text-muted); background: var(--color-surface-2); padding: 0 6px; border-radius: 999px; }
-.block { scroll-margin-top: 52px; border-radius: var(--radius); transition: box-shadow 0.3s; }
-.block.highlight { box-shadow: 0 0 0 3px var(--color-accent-soft); }
-.block h3 { margin-top: 24px; }
-.block h3 button { font-weight: 400; }
-.count { font-size: 12px; font-weight: 400; color: var(--color-text-muted); background: var(--color-surface-2); padding: 0 8px; border-radius: 999px; }
-.foot { margin-top: 10px; }
+.res-tabs { position: sticky; top: -28px; z-index: 3; background: var(--color-bg); padding-top: 6px; flex-wrap: wrap; } /* -28px = .page 上内边距，吸顶时贴住可视区顶边，后面滚动的内容不会从上方露出 */
+.res-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+.tab-count { font-size: 11px; font-weight: 400; color: var(--color-text-muted); background: var(--color-surface-2); padding: 0 6px; border-radius: 999px; }
+.tab-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; min-height: 32px; }
+.foot { margin-top: 18px; }
 .builtins { padding: 2px 16px; }
 .builtin { display: flex; align-items: center; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--color-border); }
 .builtin:last-child { border-bottom: none; }

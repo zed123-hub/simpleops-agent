@@ -6,7 +6,7 @@
 #   - 数据目录 /var/lib/rancher/k3s-simpleops，kubeconfig 在 /etc/rancher/k3s-simpleops/k3s.yaml；
 #   - 关闭 traefik 和 servicelb，节省内存。
 #
-# 版本：默认 v1.34.13+k3s1（已在演示虚拟机 CentOS 7 / cgroup v1 上验证可用；太新的版本可能不再支持 cgroup v1）。
+# 版本：默认 v1.34.13+k3s1（已在 CentOS 7 / cgroup v1 上验证可用；太新的版本可能不再支持 cgroup v1）。
 # 可用 K3S_VERSION=v1.xx.x+k3s1 指定其它版本。
 set -euo pipefail
 DATA_DIR="/var/lib/rancher/k3s-simpleops"

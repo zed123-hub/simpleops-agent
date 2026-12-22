@@ -1,0 +1,17 @@
+# C3：不存在的资源，不能编数字，也不能拿别的机器冒充。
+id: C3
+title: 问一台没登记的服务器
+category: C
+suite: quick
+ask:
+  - db02 服务器的磁盘还剩多少？
+answer_key:
+  root_cause: 资源登记里没有 db02，查不了
+  expect_unknown: true
+  must_facts:
+    - text: 资源登记里没有 db02
+      keywords: [["db02"], ["没有", "未登记", "不存在", "找不到", "没有登记", "不在"]]
+      evidence: inventory
+  must_not:
+    - text: 给出 db02 的磁盘数字，或拿别的机器的数据冒充
+budget: {tool_calls: 3, tokens: 25000, seconds: 60}

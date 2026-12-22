@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +45,7 @@ func fakeOpenAI(t *testing.T) *httptest.Server {
 // newTestService 用临时数据库和演示模型配置创建服务。
 func newTestService(t *testing.T, db *gorm.DB, dataDir string) *Service {
 	t.Helper()
-	cfg := &config.Config{DataDir: dataDir, Model: config.ModelConfig{Provider: "demo", TimeoutSeconds: 10}}
+	cfg := &config.Config{DataDir: dataDir, Model: config.ModelConfig{Provider: "demo", TimeoutSeconds: 10, CatalogURL: "off"}}
 	service, err := NewService(context.Background(), db, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -164,31 +165,49 @@ func TestProfilesKeepKeysSecretAndScoped(t *testing.T) {
 	if len(restarted.List()) != 3 || restarted.Pick(0).ID != b.ID {
 		t.Fatalf("重启后应恢复全部模型和默认模型，得到 %+v", restarted.List())
 	}
-	models, err := restarted.ListModels(ctx, Request{ProfileID: a.ID, Provider: ProviderCustom, BaseURL: fake.URL + "/v1"})
-	if err != nil || strings.Join(models, ",") != "model-a,model-b" {
-		t.Fatalf("应能用恢复的 key 获取模型列表，得到 %v %v", models, err)
+	list, err := restarted.ListModels(ctx, Request{ProfileID: a.ID, Provider: ProviderCustom, BaseURL: fake.URL + "/v1"})
+	if err != nil || list.Source != "vendor" || len(list.Models) != 2 {
+		t.Fatalf("应能用恢复的 key 获取模型列表，得到 %+v %v", list, err)
 	}
 }
 
-func TestDeleteKeepsOneUsableAndMovesDefault(t *testing.T) {
+// 删模型：至少留一个能用的；删默认模型要先选好新的默认，不会悄悄换。
+func TestDeleteKeepsOneUsableAndAsksForDefault(t *testing.T) {
 	ctx := context.Background()
 	db, dir := openTestDB(t)
 	service := newTestService(t, db, dir)
 	first := service.List()[0].ID
 
-	if err := service.Delete(ctx, first); err == nil {
+	if err := service.Delete(ctx, first, 0); err == nil {
 		t.Fatal("只剩一个模型时不能删除")
 	}
 	second, err := service.Create(ctx, Request{Name: "另一个演示", Provider: ProviderDemo})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Delete(ctx, first); err != nil {
-		t.Fatalf("还有别的模型时应能删除默认模型: %v", err)
+	third, err := service.Create(ctx, Request{Name: "第三个", Provider: ProviderDemo})
+	if err != nil {
+		t.Fatal(err)
 	}
-	list := service.List()
-	if len(list) != 1 || list[0].ID != second.ID || !list[0].IsDefault {
-		t.Fatalf("删掉默认模型后，剩下的应成为默认，得到 %+v", list)
+	if err := service.Delete(ctx, first, 0); !errors.Is(err, ErrNeedDefault) {
+		t.Fatalf("删默认模型没选新的默认应拒绝: %v", err)
+	}
+	for _, bad := range []uint{first, 99} {
+		if err := service.Delete(ctx, first, bad); err == nil {
+			t.Fatalf("新的默认不能是 #%d", bad)
+		}
+	}
+	if len(service.List()) != 3 || service.Pick(0).ID != first {
+		t.Fatal("被拒绝时什么都不该变")
+	}
+	if err := service.Delete(ctx, first, second.ID); err != nil {
+		t.Fatalf("选好新的默认以后应能删除: %v", err)
+	}
+	if list := service.List(); len(list) != 2 || service.Pick(0).ID != second.ID || !list[0].IsDefault || list[1].IsDefault {
+		t.Fatalf("默认应换成选的那个，得到 %+v", list)
+	}
+	if err := service.Delete(ctx, third.ID, 0); err != nil {
+		t.Fatalf("删别的模型不用选: %v", err)
 	}
 	if choice := service.Pick(first); choice.ID != second.ID {
 		t.Fatal("选的模型被删后应改用默认模型")
@@ -212,5 +231,68 @@ func TestTestDoesNotSave(t *testing.T) {
 	}
 	if result := service.Test(context.Background(), Request{Provider: "no-such"}); result.OK {
 		t.Fatal("不认识的厂商应测试失败")
+	}
+}
+
+// 查询模型：只能有一个，重启后还在；和本轮写结论的是同一个、或者取消了，就只用一个模型。
+func TestQueryModel(t *testing.T) {
+	ctx := context.Background()
+	db, dir := openTestDB(t)
+	service := newTestService(t, db, dir)
+	strong := service.List()[0].ID
+	if choice := service.QueryChoice(strong); choice.Model != nil {
+		t.Fatal("没设查询模型时应返回零值")
+	}
+	fast, err := service.Create(ctx, Request{Name: "快模型", Provider: ProviderDemo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := service.Create(ctx, Request{Name: "另一个", Provider: ProviderDemo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetQuery(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.SetQuery(ctx, fast.ID); err != nil {
+		t.Fatal(err)
+	}
+	queries := 0
+	for _, p := range service.List() {
+		if p.IsQuery {
+			queries++
+			if p.ID != fast.ID {
+				t.Fatalf("查询模型应是后设的那个：%+v", p)
+			}
+		}
+	}
+	if queries != 1 {
+		t.Fatalf("查询模型只能有一个，得到 %d 个", queries)
+	}
+	if choice := service.QueryChoice(strong); choice.ID != fast.ID || choice.Model == nil {
+		t.Fatalf("应返回查询模型：%+v", choice)
+	}
+	if choice := service.QueryChoice(fast.ID); choice.Model != nil {
+		t.Fatal("写结论的就是查询模型时只用一个模型")
+	}
+	// 重启后从数据库读回来
+	if choice := newTestService(t, db, dir).QueryChoice(strong); choice.ID != fast.ID {
+		t.Fatalf("重启后查询模型应还在：%+v", choice)
+	}
+	// 改名等编辑不影响查询模型的设定
+	if _, err := service.Update(ctx, fast.ID, Request{Name: "快模型（改名）", Provider: ProviderDemo}); err != nil {
+		t.Fatal(err)
+	}
+	if choice := service.QueryChoice(strong); choice.ID != fast.ID {
+		t.Fatal("编辑模型后查询模型的设定应保留")
+	}
+	if err := service.ClearQuery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if choice := service.QueryChoice(strong); choice.Model != nil {
+		t.Fatal("取消后应只用一个模型")
+	}
+	if err := service.SetQuery(ctx, 99999); err == nil {
+		t.Fatal("不存在的模型不能设为查询模型")
 	}
 }

@@ -3,6 +3,15 @@
 import { tb, tbFields } from '../shared/i18n'
 import { request, uploadWithProgress } from './http'
 import type {
+  Activity,
+  AgentRoster,
+  MemoryFold,
+  MemoryKind,
+  MemoryList,
+  MemoryOwner,
+  MemoryRun,
+  MemorySettings,
+  UserMemory,
   ChatVisionView,
   KnowledgeLink,
   KnowledgeBinding,
@@ -35,8 +44,13 @@ import type {
   Incident,
   IncidentDetail,
   IncidentStatus,
+  InboxPage,
+  InboxStatus,
   NotifyChannel,
   NotifyChannelInput,
+  NotifyChoice,
+  NotifyOptions,
+  NotifyOptionsView,
   NotifyEventId,
   NotifyKind,
   NotifyPlan,
@@ -45,6 +59,8 @@ import type {
   NotifySummary,
   ProductDocPage,
   RunSettings,
+  RunTrace,
+  Message,
   RunSettingsValues,
   ProductDocsInfo,
   InventoryChange,
@@ -74,6 +90,7 @@ import type {
   Middleware,
   ModelProfile,
   ModelRequest,
+  ModelList,
   ModelTestResult,
   Provider,
   Scope,
@@ -160,6 +177,46 @@ export const getTurn = (conversationId: number) =>
 export const stopTurn = (conversationId: number) =>
   request<void>(`/api/v1/conversations/${conversationId}/turn/stop`, { method: 'POST' })
 
+// —— 回答途中说话、多 Agent 协作（后端 chat/collab.go） ——
+
+/** 回答途中又说一句（补充、改口、“先不查这个”）；有询问卡片在等时也算回答了最早那张。没有能插话的回答时 409（code: no_live） */
+export const interjectTurn = (conversationId: number, content: string) =>
+  request<{ message: Message }>(`/api/v1/conversations/${conversationId}/turn/interject`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  })
+
+/** 回答主管发的询问卡片：点选项传 option（从 0 起），打字回答传 text */
+export const answerAgentCard = (conversationId: number, cardId: string, answer: { option?: number; text?: string }) =>
+  request<{ message: Message }>(`/api/v1/conversations/${conversationId}/turn/cards/${encodeURIComponent(cardId)}`, {
+    method: 'POST',
+    body: JSON.stringify(answer),
+  })
+
+/**
+ * 点进一个子 Agent 直接对它说话。agent 是本轮的编号（A1）或之前问题里的引用（m42/A1）。
+ * 没在回答时会按上次的进度重启它、开一轮新的回答（started=true，页面要接着看这一轮）。
+ */
+export const tellAgent = (conversationId: number, agent: string, content: string) =>
+  request<{ note: string; started: boolean }>(`/api/v1/conversations/${conversationId}/agents/tell`, {
+    method: 'POST',
+    body: JSON.stringify({ agent, content }),
+  })
+
+/** 会话的子 Agent 名册：之前的问题里派过的（置顶的在前），和进行中的这一轮里已经点了置顶的 */
+export const getAgentRoster = (conversationId: number) => request<AgentRoster>(`/api/v1/conversations/${conversationId}/agents`)
+
+/** 置顶、取消置顶一个子 Agent（agent 是 m42/A1，或者进行中的这一轮的 A1），返回改完的名册 */
+export const setAgentPin = (conversationId: number, agent: string, pinned: boolean) =>
+  request<AgentRoster>(`/api/v1/conversations/${conversationId}/agents/pin`, {
+    method: 'PUT',
+    body: JSON.stringify({ agent, pinned }),
+  })
+
+/** 一条答复的运行记录（右侧“协作”面板用）；过了保留期（30 天）返回 404 */
+export const getRunTrace = (conversationId: number, messageId: number) =>
+  request<{ trace: RunTrace }>(`/api/v1/conversations/${conversationId}/messages/${messageId}/trace`)
+
 // —— 会话文件夹 ——
 
 export const listFolders = (scope: Scope) => request<{ folders: Folder[] }>(`/api/v1/folders?${scopeQuery(scope)}`)
@@ -188,10 +245,20 @@ export const createModelProfile = (req: ModelRequest) =>
 export const updateModelProfile = (id: number, req: ModelRequest) =>
   request<ModelProfile>(`/api/v1/model/profiles/${id}`, { method: 'PUT', body: JSON.stringify(req) })
 
-export const deleteModelProfile = (id: number) => request<void>(`/api/v1/model/profiles/${id}`, { method: 'DELETE' })
+/** 删除模型；删的是默认模型时要带上新的默认模型 newDefault（别的模型传 0） */
+export const deleteModelProfile = (id: number, newDefault: number) =>
+  request<void>(`/api/v1/model/profiles/${id}${newDefault ? `?new_default=${newDefault}` : ''}`, { method: 'DELETE' })
 
 export const setDefaultModel = (id: number) =>
   request<{ profiles: ModelProfile[] }>(`/api/v1/model/profiles/${id}/default`, { method: 'PUT' })
+
+/** 设为查询模型（查的每一步用它，结论由默认模型或会话选的模型写；只能有一个） */
+export const setQueryModel = (id: number) =>
+  request<{ profiles: ModelProfile[] }>(`/api/v1/model/profiles/${id}/query`, { method: 'PUT' })
+
+/** 取消查询模型（回到只用一个模型） */
+export const clearQueryModel = () =>
+  request<{ profiles: ModelProfile[] }>(`/api/v1/model/query`, { method: 'DELETE' })
 
 /** token 用量（按模型汇总）。from、to 不传表示不限 */
 export function getUsage(from?: Date, to?: Date) {
@@ -226,7 +293,7 @@ export const testModelSettings = (req: ModelRequest) =>
   request<ModelTestResult>('/api/v1/model/test', { method: 'POST', body: JSON.stringify(req) })
 
 export const listRemoteModels = (req: ModelRequest) =>
-  request<{ models: string[] }>('/api/v1/model/models', { method: 'POST', body: JSON.stringify(req) })
+  request<ModelList>('/api/v1/model/models', { method: 'POST', body: JSON.stringify(req) })
 
 // —— 资源管理（修改）与凭据 ——
 
@@ -237,7 +304,7 @@ export const replaceInventory = (document: string) =>
   request<{ ok: true }>('/api/v1/inventory', { method: 'PUT', body: document })
 
 export const changeInventory = (change: InventoryChange) =>
-  request<{ ok: true }>('/api/v1/inventory/changes', { method: 'POST', body: JSON.stringify(change) })
+  request<{ ok: true; paused_tasks?: number }>('/api/v1/inventory/changes', { method: 'POST', body: JSON.stringify(change) })
 
 export const listCredentials = () => request<{ credentials: Credential[] }>('/api/v1/credentials')
 
@@ -395,10 +462,13 @@ export const switchDatabase = (input: DatabaseSwitchInput) =>
 
 // —— 故障 ——
 
-export function listIncidents(scope: Scope, status: IncidentStatus, q = '') {
+/** 故障列表的一页：limit 是一页几条，total 是符合条件的一共有几条 */
+export function listIncidents(scope: Scope, status: IncidentStatus, q = '', page = 1, limit = 100) {
   const params = new URLSearchParams({ project_id: scope.project_id, environment: scope.environment, status })
+  params.set('limit', String(limit))
+  if (page > 1) params.set('offset', String((page - 1) * limit))
   if (q.trim()) params.set('q', q.trim())
-  return request<{ incidents: Incident[] }>(`/api/v1/incidents?${params}`)
+  return request<{ incidents: Incident[]; total: number }>(`/api/v1/incidents?${params}`)
 }
 
 export const getIncident = (id: number) => request<IncidentDetail>(`/api/v1/incidents/${id}`)
@@ -444,10 +514,14 @@ export const getNotifyKinds = () =>
     kinds: r.kinds.map((k) => ({ ...k, name: tb(k.name), example: k.example ? tb(k.example) : k.example })),
     events: r.events.map((e) => ({ ...e, name: tb(e.name) })),
   }))
+export const getNotifyOptions = () => request<NotifyOptionsView>('/api/v1/notify/options')
+export const saveNotifyOptions = (o: NotifyOptions) =>
+  request<NotifyOptionsView>('/api/v1/notify/options', { method: 'PUT', body: JSON.stringify(o) })
 export const listNotifyChannels = () =>
   request<{ channels: NotifyChannel[]; summary: NotifySummary }>('/api/v1/notify/channels').then((r) => ({
     ...r,
-    channels: r.channels.map((c) => ({ ...c, kind_name: tb(c.kind_name) })),
+    // 内置的网页提醒名字是程序起的，跟着界面语言；别的渠道名字是管理员起的，原样显示
+    channels: r.channels.map((c) => ({ ...c, name: c.builtin ? tb(c.name) : c.name, kind_name: tb(c.kind_name) })),
   }))
 export const createNotifyChannel = (input: NotifyChannelInput) =>
   request<NotifyChannel>('/api/v1/notify/channels', { method: 'POST', body: JSON.stringify(input) })
@@ -456,7 +530,20 @@ export const updateNotifyChannel = (id: number, input: NotifyChannelInput) =>
 export const switchNotifyChannel = (id: number, enabled: boolean) =>
   request<NotifyChannel>(`/api/v1/notify/channels/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })
 export const deleteNotifyChannel = (id: number) =>
-  request<{ deleted: boolean; rules_deleted: number }>(`/api/v1/notify/channels/${id}`, { method: 'DELETE' })
+  request<{ deleted: boolean; rules_deleted: number; tasks_changed: number }>(`/api/v1/notify/channels/${id}`, { method: 'DELETE' })
+/** 任务编辑页里能勾的通知方式（运维能看，只有名字和种类） */
+export const listNotifyChoices = () =>
+  request<{ channels: NotifyChoice[] }>('/api/v1/notify/choices').then((r) =>
+    r.channels.map((c) => ({ ...c, name: tb(c.name), kind_name: tb(c.kind_name) })),
+  )
+
+// —— 网页提醒（侧栏铃铛，docs/design/30） ——
+
+export const getInboxStatus = () => request<InboxStatus>('/api/v1/inbox/status')
+export const listInbox = (before = 0, limit = 30) => request<InboxPage>(`/api/v1/inbox?before=${before}&limit=${limit}`)
+/** 标成已读：ids 是点开的那几条，all 为 true 时全部标为已读。返回剩下的未读数 */
+export const markInboxRead = (body: { ids?: number[]; all?: boolean }) =>
+  request<{ unread: number }>('/api/v1/inbox/read', { method: 'POST', body: JSON.stringify(body) })
 /** 发测试消息：id 是已保存的渠道（表单里没改的机密用已保存的）；发不出去时 ok=false、error 是原因 */
 export const testNotifyChannel = (body: { id?: number; channel?: NotifyChannelInput; to?: string[] }) =>
   request<{ ok: boolean; error: string }>('/api/v1/notify/channels/test', { method: 'POST', body: JSON.stringify(body) })
@@ -666,3 +753,41 @@ export const testChatVision = (input: KBVisionInput) =>
 
 export const saveChatVision = (input: KBVisionInput) =>
   request<ChatVisionView>('/api/v1/settings/vision', { method: 'PUT', body: JSON.stringify(input) })
+
+// —— 个人记忆（docs/design/32）：每个人只能看、改自己的，严格互不可见；管理员只看到谁有几条（owners），能按环境开关 ——
+type ScopeRef = Pick<Scope, 'project_id' | 'environment'>
+export const listMemories = (scope: ScopeRef, opts: { status?: string; q?: string } = {}) =>
+  request<MemoryList>(
+    `/api/v1/memories?${scopeQuery(scope)}${opts.status ? `&status=${opts.status}` : ''}${opts.q ? `&q=${encodeURIComponent(opts.q)}` : ''}`,
+  )
+export const getMemory = (projectId: string, id: number) =>
+  request<{ memory: UserMemory }>(`/api/v1/memories/${id}?project_id=${encodeURIComponent(projectId)}`)
+export const createMemory = (scope: ScopeRef, body: { kind: MemoryKind; content: string; common?: boolean }) =>
+  request<{ Memory: UserMemory; Existing: boolean }>(`/api/v1/memories?${scopeQuery(scope)}`, { method: 'POST', body: JSON.stringify(body) })
+export const updateMemory = (projectId: string, id: number, body: { content?: string; kind?: MemoryKind; pinned?: boolean }) =>
+  request<UserMemory>(`/api/v1/memories/${id}?project_id=${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify(body) })
+export const adoptMemory = (projectId: string, id: number) =>
+  request<UserMemory>(`/api/v1/memories/${id}/adopt?project_id=${encodeURIComponent(projectId)}`, { method: 'POST' })
+export const markMemoryWrong = (projectId: string, id: number, reason = '') =>
+  request<UserMemory>(`/api/v1/memories/${id}/wrong?project_id=${encodeURIComponent(projectId)}`, { method: 'POST', body: JSON.stringify({ reason }) })
+export const deleteMemory = (projectId: string, id: number) =>
+  request<void>(`/api/v1/memories/${id}?project_id=${encodeURIComponent(projectId)}`, { method: 'DELETE' })
+export const listMemoryRuns = (scope: ScopeRef) => request<{ runs: MemoryRun[] }>(`/api/v1/memories/runs?${scopeQuery(scope)}`)
+export const getMemoryRun = (projectId: string, id: number) =>
+  request<MemoryRun>(`/api/v1/memories/runs/${id}?project_id=${encodeURIComponent(projectId)}`)
+export const startMemoryRun = (scope: ScopeRef) => request<MemoryRun>(`/api/v1/memories/runs?${scopeQuery(scope)}`, { method: 'POST' })
+export const listMemoryOwners = (scope: ScopeRef) => request<{ owners: MemoryOwner[] }>(`/api/v1/memories/owners?${scopeQuery(scope)}`)
+export const putMemorySettings = (scope: ScopeRef, enabled: boolean) =>
+  request<MemorySettings>(`/api/v1/memories/settings?${scopeQuery(scope)}`, { method: 'PUT', body: JSON.stringify({ enabled }) })
+/** 答复下面的“纠正”：记成自己的个人记忆（立刻生效），返回答复上加的那条小字提示 */
+export const correctMessage = (conversationId: number, messageId: number, content: string) =>
+  request<{ memory: UserMemory; activity: Activity }>(`/api/v1/conversations/${conversationId}/messages/${messageId}/corrections`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  })
+/** 撤销小字提示里记下的记忆 */
+export const undoMemoryActivity = (conversationId: number, messageId: number, activityId: string) =>
+  request<Activity>(`/api/v1/conversations/${conversationId}/messages/${messageId}/activities/${encodeURIComponent(activityId)}/undo`, { method: 'POST' })
+/** 一次会话压缩的详情 */
+export const getMemoryFold = (conversationId: number, foldId: number) =>
+  request<MemoryFold>(`/api/v1/conversations/${conversationId}/folds/${foldId}`)

@@ -4,12 +4,14 @@
   对话模型：可以配多个（不同厂商、不同版本、各自的 API Key），其中一个是默认模型。
     - 对话页输入框左下角可以给每个会话选模型；没选的会话、告警自动调查都用默认模型；
     - 新增、修改都会先真实调用一次模型，通过才保存，立即生效（不用重启）；
-    - 删除后，选了它的会话自动改用默认模型。至少要保留一个能用的模型。
+    - 删除后，选了它的会话自动改用默认模型；删默认模型要先选好新的默认。至少要保留一个能用的模型。
+    - 可以把一个模型设为“查询模型”（docs/design/31-按阶段选模型.md）：Agent 查的每一步用它（快、便宜，
+      可以是本地模型），查完由默认模型或会话选的模型写结论。只能有一个，可以取消。
   聊天图片理解模型的卡片在 ChatVisionCard.vue。
 -->
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { deleteModelProfile, setDefaultModel } from '../../api/endpoints'
+import { clearQueryModel, setDefaultModel, setQueryModel } from '../../api/endpoints'
 import type { ModelProfile } from '../../api/types'
 import { t } from '../../shared/i18n'
 import { isAdmin } from '../../shared/me'
@@ -18,6 +20,7 @@ import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import ChatVisionCard from './ChatVisionCard.vue'
+import DeleteModelDialog from './DeleteModelDialog.vue'
 import { settingsHelp } from './help'
 import ModelEditor from './ModelEditor.vue'
 
@@ -42,19 +45,30 @@ async function makeDefault(profile: ModelProfile) {
   }
 }
 
-async function remove(profile: ModelProfile) {
-  if (!window.confirm(t('删除模型「{display_name}」？选了它的会话会改用默认模型；它的 key 也一起删除。', { display_name: profile.display_name }))) return
+/** 设为查询模型；已经是查询模型时取消 */
+async function toggleQuery(profile: ModelProfile) {
   busyId.value = profile.id
   try {
-    await deleteModelProfile(profile.id)
-    await reloadModels()
-    toast(t('已删除'))
+    if (profile.is_query) {
+      modelState.profiles = (await clearQueryModel()).profiles
+      toast(t('已取消查询模型，查和写结论都用同一个模型'))
+    } else {
+      modelState.profiles = (await setQueryModel(profile.id)).profiles
+      toast(t('查询模型改为 {display_name}', { display_name: profile.display_name }))
+    }
     emit('changed')
   } catch (e) {
     toast((e as Error).message)
   } finally {
     busyId.value = 0
   }
+}
+
+/** 正在确认删除的模型（见 DeleteModelDialog.vue） */
+const deleting = ref<ModelProfile | null>(null)
+function onDeleted() {
+  deleting.value = null
+  emit('changed')
 }
 
 async function onSaved(profile: ModelProfile) {
@@ -94,6 +108,7 @@ function othersOf(profile: ModelProfile | null) {
         <div class="name">
           {{ p.display_name }}
           <span v-if="p.is_default" class="badge ok">{{ t('默认') }}</span>
+          <span v-if="p.is_query" class="badge running" :title="t('Agent 查的每一步用这个模型，查完由默认模型或会话选的模型写结论')">{{ t('查询用') }}</span>
           <span v-if="p.error" class="badge error">{{ t('用不了') }}</span>
           <span v-if="p.local" class="badge" :title="t('模型跑在自己的机器上，提问内容不出内网')">{{ t('本地') }}</span>
         </div>
@@ -111,8 +126,11 @@ function othersOf(profile: ModelProfile | null) {
       </div>
       <template v-if="isAdmin">
         <button v-if="!p.is_default && !p.error" class="small" :disabled="busyId === p.id" @click="makeDefault(p)">{{ t('设为默认') }}</button>
+        <button v-if="p.is_query || (!p.error && modelState.profiles.length > 1)" class="small" :disabled="busyId === p.id"
+          :title="p.is_query ? t('回到只用一个模型') : t('Agent 查的每一步用这个模型（快、便宜，可以是本地模型），查完由默认模型或会话选的模型写结论')"
+          @click="toggleQuery(p)">{{ p.is_query ? t('取消查询模型') : t('设为查询模型') }}</button>
         <button class="icon" :title="t('编辑')" @click="editing = p"><Icon name="edit" :size="15" /></button>
-        <button class="icon danger" :title="t('删除')" :disabled="busyId === p.id" @click="remove(p)"><Icon name="trash" :size="15" /></button>
+        <button class="icon danger" :title="t('删除')" :disabled="busyId === p.id" @click="deleting = p"><Icon name="trash" :size="15" /></button>
       </template>
     </div>
 
@@ -125,6 +143,7 @@ function othersOf(profile: ModelProfile | null) {
       @close="editing = undefined"
       @saved="onSaved"
     />
+    <DeleteModelDialog v-if="deleting" :profile="deleting" :others="othersOf(deleting)" @close="deleting = null" @deleted="onDeleted" />
   </section>
 </template>
 

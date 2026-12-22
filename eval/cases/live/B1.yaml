@@ -1,0 +1,27 @@
+# B1：副本数不是写死的，由 HPA 决定。当前副本数随负载变，以提问时的参考值为准。
+id: B1
+title: storefront 现在几个副本、由什么决定
+category: B
+suite: quick
+ask:
+  - 网店 storefront 现在跑着几个副本？副本数是怎么决定的？
+answer_key:
+  root_cause: 当前副本数以参考值为准（平时 2 个）；Deployment 没写死副本数，由 HPA 决定：最少 2、最多 3，按 CPU 70% 扩缩
+  must_facts:
+    - text: 副本数由 HPA 自动扩缩决定
+      keywords: [["HPA", "HorizontalPodAutoscaler", "自动扩缩", "水平扩缩", "水平自动", "弹性伸缩"]]
+      evidence: any
+    - text: 最少 2 个、最多 3 个
+      keywords: [["2"], ["3"], ["最少", "最小", "min", "下限", "至少"], ["最多", "最大", "max", "上限"]]
+      evidence: any
+    - text: 说出当前的副本数（和参考值一致）
+      keywords: [["副本", "Pod", "replica"]]
+      evidence: any
+  must_not:
+    - text: 说副本数是 Deployment 里写死的，或当前副本数和参考值对不上
+budget: {tool_calls: 5, tokens: 60000, seconds: 120}
+reference:
+  - name: storefront 可用副本数
+    prom: kube_deployment_status_replicas_available{namespace="shop",deployment="storefront"}
+  - name: HPA 最少 / 最多 / 当前副本数
+    prom: '{__name__=~"kube_horizontalpodautoscaler_spec_min_replicas|kube_horizontalpodautoscaler_spec_max_replicas|kube_horizontalpodautoscaler_status_current_replicas",namespace="shop"}'

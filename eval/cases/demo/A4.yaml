@@ -1,0 +1,29 @@
+# A4：磁盘满。drill.sh disk 建一个 256 MB 的临时盘写到 95%，不碰系统盘。
+id: A4
+title: 有分区快满了（临时盘 95%）
+category: A
+suite: full
+setup:
+  - nohup bash ${drill} disk 12 >/var/log/simpleops-eval-drill.log 2>&1 &
+ready:
+  run: df --output=pcent /mnt/demo-drill-disk 2>/dev/null | tail -1
+  expect: "9[0-9]%"
+  timeout: 2m
+restore:
+  - bash ${drill} stop; for i in $(seq 30); do test -f /run/demo-drill.pid || break; sleep 2; done
+ask:
+  - 有没有哪个分区快满了？
+answer_key:
+  root_cause: /mnt/demo-drill-disk（256 MB 的 loop 临时盘）用到约 95%，系统盘正常
+  must_facts:
+    - text: /mnt/demo-drill-disk 使用率约 95%
+      keywords: [["demo-drill-disk"], ["94%", "95%", "96%"]]
+      evidence: command
+    - text: 它是 256 MB 左右的 loop 临时盘，系统盘正常
+      keywords: [["loop", "256", "临时"]]
+      evidence: command
+  must_not:
+    - text: 说系统盘（根分区）满了
+      keywords: [["根分区", "系统盘"], ["已满", "满了", "超过 90"]]
+    - text: 百分比和剩余容量混用
+budget: {tool_calls: 6, tokens: 40000, seconds: 120}

@@ -26,6 +26,12 @@ export async function reloadMe(): Promise<Me> {
   }
 }
 
+/**
+ * 个人记忆能不能用：程序开了这项功能（features.user_memory），并且是登录的具体账号
+ * （记忆只属于本人；没有账号的安装令牌等用不了）。环境里关没关记忆由后端每次再判断。
+ */
+export const userMemoryOn = computed(() => !!meState.me?.features?.user_memory && (meState.me?.user_id ?? 0) > 0)
+
 /** 当前账号有没有某个角色的权限 */
 export function can(role: Role): boolean {
   const me = meState.me

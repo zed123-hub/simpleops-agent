@@ -41,6 +41,12 @@ type commandRule struct {
 	valueFlags []string
 	// check 是少数命令需要的特殊检查，返回非 nil 表示拒绝。
 	check func(args []string) error
+	// noAbbrev 为 true 表示这个命令不认长选项的缩写（kubectl 用 pflag，--client 就是 --client，不是 --client-key）。
+	// 其它命令用 GNU getopt_long，认任何不重复的前缀：sort --o=x 就是 sort --output=x，所以禁用选项的前缀也要拒绝。
+	noAbbrev bool
+	// exactLongs 是本身合法、又恰好是某个禁用选项前缀的长选项。getopt_long 先认完全相同的选项，
+	// 所以 journalctl --cursor 是 --cursor，不是被禁用的 --cursor-file。
+	exactLongs []string
 }
 
 // commandRules 是允许执行的命令清单。
@@ -49,28 +55,34 @@ var commandRules = map[string]commandRule{
 	"uptime": {}, "uname": {}, "whoami": {}, "id": {}, "nproc": {}, "arch": {},
 	"lscpu": {}, "lsblk": {}, "lsmem": {}, "free": {}, "vmstat": {}, "iostat": {}, "mpstat": {},
 	"sar": {deniedFlags: []string{"-o"}}, // -o 文件：把采样结果写进文件
-	"w":   {}, "who": {}, "last": {},
-	"hostname":    {maxPositional: -1, deniedFlags: []string{"-F", "--file", "-b", "--boot"}}, // 带参数或 -F 文件会改主机名，所以只允许查看类选项（-1 表示不允许任何参数）
-	"date":        {deniedFlags: []string{"-s", "--set"}, valueFlags: dateValueFlags, check: checkDateShowOnly},
+	"w":   {}, "who": {check: checkWhoNoFile},
+	"last":     {deniedFlags: []string{"-f", "--file"}},                                    // -f 文件：把任意文件当登录记录读，内容会显示出来
+	"hostname": {maxPositional: -1, deniedFlags: []string{"-F", "--file", "-b", "--boot"}}, // 带参数或 -F 文件会改主机名，所以只允许查看类选项（-1 表示不允许任何参数）
+	"date": {deniedFlags: []string{"-s", "--set", "-f", "--file"}, // -f 文件：逐行读文件当日期解析，读不懂的行会原样报出来
+		valueFlags: dateValueFlags, check: checkDateShowOnly},
 	"hostnamectl": {subcommands: []string{"status"}, allowNoSubcommand: true, deniedFlags: otherMachineFlags},
 	"timedatectl": {subcommands: []string{"status", "show"}, allowNoSubcommand: true, deniedFlags: otherMachineFlags,
 		valueFlags: []string{"-p", "--property"}},
 
 	// —— 磁盘与文件（只看不改） ——
-	"df": {}, "du": {}, "ls": {}, "stat": {}, "cat": {}, "head": {}, "wc": {},
-	"file": {deniedFlags: []string{"-C", "--compile"}}, // -C 会在当前目录写 magic.mgc
-	"grep": {}, "egrep": {}, "zgrep": {}, "zcat": {}, "cut": {}, "tr": {}, "column": {},
+	// --files0-from 文件：从文件（- 是管道）里读要处理的文件名，绕过了对文件参数的检查。
+	"df": {}, "ls": {}, "stat": {}, "cat": {}, "head": {},
+	"du": {deniedFlags: []string{"--files0-from"}}, "wc": {deniedFlags: []string{"--files0-from"}},
+	// -C 会在当前目录写 magic.mgc；-f 从文件里读文件名；-m 把任意文件当 magic 规则读，读不懂的行会报出来。
+	"file": {deniedFlags: []string{"-C", "--compile", "-f", "--files-from", "-m", "--magic-file"}},
+	"grep": {}, "egrep": {}, "zgrep": {}, "cut": {}, "tr": {}, "column": {},
+	"zcat": {deniedFlags: []string{"-r", "--recursive"}}, // zcat -rf 目录：把整个目录的文件（不管压没压缩）都输出来
 	"tail": {deniedFlags: []string{"-f", "-F", "--follow"}},
-	"sort": {deniedFlags: []string{"-o", "--output", "--compress-program"}}, // --compress-program 会执行指定的程序
-	"uniq": {maxPositional: 1},                                              // uniq 的第二个参数是输出文件，会写文件
+	"sort": {deniedFlags: []string{"-o", "--output", "--compress-program", "--files0-from"}}, // --compress-program 会执行指定的程序
+	"uniq": {maxPositional: 1},                                                               // uniq 的第二个参数是输出文件，会写文件
 	"find": {deniedFlags: []string{"-exec", "-execdir", "-ok", "-okdir", "-delete",
-		"-fprint", "-fprint0", "-fprintf", "-fls"}},
+		"-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from"}},
 
 	// —— 进程与网络 ——
 	"ps": {}, "pgrep": {}, "netstat": {}, "lsof": {},
-	"pidstat": {deniedFlags: []string{"-e"}},                           // -e 程序：启动并监控一个程序
-	"ss":      {deniedFlags: []string{"-K", "--kill", "-D", "--diag"}}, // -K 关掉连接，-D 把原始数据写进文件
-	"top":     {requiredFlag: "-b"},                                    // 不带 -b 会进入交互界面，永远不退出
+	"pidstat": {deniedFlags: []string{"-e"}},                                             // -e 程序：启动并监控一个程序
+	"ss":      {deniedFlags: []string{"-K", "--kill", "-D", "--diag", "-F", "--filter"}}, // -K 关掉连接，-D 把原始数据写进文件，-F 从文件读过滤条件（读不懂的词会报出来）
+	"top":     {requiredFlag: "-b"},                                                      // 不带 -b 会进入交互界面，永远不退出
 	"ip": {
 		subcommands: []string{"addr", "address", "a", "link", "l", "route", "r", "neigh", "n", "rule"},
 		deniedArgs:  []string{"add", "del", "delete", "set", "flush", "change", "replace", "append"},
@@ -84,9 +96,11 @@ var commandRules = map[string]commandRule{
 		valueFlags:  []string{"-t", "--type", "-p", "--property", "-P", "-n", "--lines", "-o", "--output", "--state"}},
 	"journalctl": {deniedFlags: []string{"-f", "--follow", "--rotate", "--flush", "--sync", "--cursor-file",
 		"--vacuum-size", "--vacuum-time", "--vacuum-files", "--relinquish-var",
-		"--smart-relinquish-var", "--setup-keys", "--update-catalog"}},
+		"--smart-relinquish-var", "--setup-keys", "--update-catalog"},
+		exactLongs: []string{"--cursor"}},
+	// -F 文件：把任意文件当内核日志读出来。
 	"dmesg": {deniedFlags: []string{"-c", "-C", "--clear", "--read-clear", "-n", "--console-level",
-		"-D", "--console-off", "-E", "--console-on", "-w", "--follow"}},
+		"-D", "--console-off", "-E", "--console-on", "-w", "--follow", "-F", "--file", "-K", "--kmsg-file"}},
 
 	// —— 软件包（只查询） ——
 	"rpm":        {check: checkRPMQueryOnly},
@@ -101,12 +115,16 @@ var commandRules = map[string]commandRule{
 			"api-resources", "events", "explain"},
 		valueFlags: []string{"-n", "--namespace", "-l", "--selector", "-o", "--output", "-c", "--container",
 			"-L", "--label-columns", "--field-selector", "--sort-by", "--tail", "--since", "--since-time",
-			"--request-timeout", "--chunk-size", "--limit-bytes", "--max-log-requests", "--template"},
-		deniedFlags: []string{"-w", "--watch", "-f", "--follow",
-			"--raw", "--kubeconfig", "--context", "--cluster", "--user", "--server",
+			"--request-timeout", "--chunk-size", "--limit-bytes", "--max-log-requests"},
+		// 读本机文件的选项（读不懂时内容会出现在报错里）：-f/--filename、-k/--kustomize 是本机清单，--template 是模板文件，
+		// --kuberc、--certificate-authority 是配置和证书；写本机文件的：--profile-output、--cache-dir、--log-file、--log-dir。
+		deniedFlags: []string{"-w", "--watch", "--watch-only", "-f", "--follow", "--filename", "-k", "--kustomize",
+			"--raw", "--kubeconfig", "--context", "--cluster", "--user", "--server", "-s",
 			"--token", "--as", "--as-group", "--as-uid", "--username", "--password",
-			"--client-key", "--client-certificate", "--insecure-skip-tls-verify"},
-		check: checkKubectlNoSecrets,
+			"--client-key", "--client-certificate", "--certificate-authority", "--insecure-skip-tls-verify",
+			"--template", "--kuberc", "--profile", "--profile-output", "--cache-dir", "--log-file", "--log-dir"},
+		noAbbrev: true,
+		check:    checkKubectl,
 	},
 }
 
@@ -214,12 +232,16 @@ func checkSegment(words []word) error {
 			}
 		}
 	}
+	syntax := flagSyntax{valueFlags: rule.valueFlags, noAbbrev: rule.noAbbrev, exactLongs: rule.exactLongs}
 	for _, flag := range rule.deniedFlags {
-		if hasFlag(args[1:], flag, rule.valueFlags) {
+		if syntax.has(args[1:], flag) {
+			if strings.HasPrefix(flag, "--") && !rule.noAbbrev {
+				return denied("%s 不允许使用选项 %s（缩写也算，例如 %s）", name, flag, flag[:3])
+			}
 			return denied("%s 不允许使用选项 %s", name, flag)
 		}
 	}
-	if rule.requiredFlag != "" && !hasFlag(args[1:], rule.requiredFlag, rule.valueFlags) {
+	if rule.requiredFlag != "" && !syntax.has(args[1:], rule.requiredFlag) {
 		return denied("%s 必须带上 %s 选项", name, rule.requiredFlag)
 	}
 
@@ -241,9 +263,12 @@ func checkSegment(words []word) error {
 		return denied("%s 最多带 %d 个参数", name, rule.maxPositional)
 	}
 	if rule.check != nil {
-		return rule.check(args[1:])
+		if err := rule.check(args[1:]); err != nil {
+			return err
+		}
 	}
-	return nil
+	// 凭据文件只看属性、不读内容（credential_files.go）。
+	return checkCredentialFiles(name, words)
 }
 
 // —— shell 展开：通配符、花括号、~ ——
@@ -257,12 +282,42 @@ func checkSegment(words []word) error {
 //     kubectl 的参数不是本机文件，也不检查；
 //   - 其它命令（cat、grep、tail 等会输出内容的）通配符只能写在路径的最后一段，
 //     而且这一段不能匹配到敏感文件名（见 sensitiveNames），例如 /var/log/*.log 可以，/etc/sh*dow、/root/.ss*/* 不行。
+//     日志和内核信息目录（见 keyFreeDirs）里不会放私钥，那里“哪个目录都算”的私钥名不查，
+//     所以 grep -i error /var/log/postgresql/* 可以（以前因为 * 能匹配到 id_rsa 被拒绝）。
 
 // globListsOnly 是通配符随便用的命令：只输出文件名、大小、行数，不输出内容（kubectl 的参数不是本机文件）。
 var globListsOnly = map[string]bool{"ls": true, "du": true, "df": true, "stat": true, "file": true, "wc": true, "find": true, "kubectl": true}
 
-// sensitiveName 是通配符不能匹配到的文件名：dir 为空表示在哪个目录都算。
+// sensitiveName 是通配符不能匹配到的文件名：dir 为空表示在哪个目录都算（keyFreeDirs 里的目录除外）。
 type sensitiveName struct{ dir, name string }
+
+// keyFreeDirs 是只放日志或内核信息的目录：私钥、kubeconfig 不会放在这里，
+// 所以通配符在这些目录（含子目录）里不用躲开“哪个目录都算”的那些名字（id_rsa、k3s.yaml 等）。
+// 只读账号能读到的日志本来就可以逐个文件 grep，放开通配符不会多读到什么。
+var keyFreeDirs = []string{"/var/log", "/run/log", "/proc", "/sys"}
+
+// inKeyFreeDir 判断目录是不是 keyFreeDirs 之一或在它们下面。dir 是 path.Clean 过的绝对路径。
+func inKeyFreeDir(dir string) bool {
+	for _, d := range keyFreeDirs {
+		if dir == d || strings.HasPrefix(dir, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// logDirs 是只放日志的目录。keyFreeDirs 里的 /proc、/sys 不算：/proc/1/root 这类链接能通到整个文件系统。
+var logDirs = []string{"/var/log", "/run/log"}
+
+// inLogDir 判断目录是不是 logDirs 之一或在它们下面。dir 是 path.Clean 过的绝对路径，空字符串表示不知道在哪。
+func inLogDir(dir string) bool {
+	for _, d := range logDirs {
+		if dir == d || strings.HasPrefix(dir, d+"/") {
+			return true
+		}
+	}
+	return false
+}
 
 // sensitiveNames 和上面的 sensitivePaths、sensitiveDirs 对应：字面写出来会被拒绝的，用通配符也不能匹配到。
 var sensitiveNames = []sensitiveName{
@@ -327,7 +382,32 @@ func checkGlob(w word) error {
 			dir = "" // 相对路径不知道实际在哪个目录，按“哪个目录都算”检查
 		}
 	}
-	// 最后一段换成 path.Match 的写法：引号里的 * ? [ ] \ 是普通字符，要转义。
+	// 方括号：[[:alpha:]]、[!]]、[[=t=]] 这些写法 shell 和我们的匹配规则理解得不一样，没法可靠判断会匹配到什么。
+	// 日志目录里放行（那里不按名字认）；别处一律请放进引号，例如 grep '[n]ginx'。
+	if !inLogDir(dir) {
+		for i := range w.text {
+			if w.isMeta(i, "[") {
+				return denied("方括号 [ ] 写在引号外会被 shell 当成通配符（%s），请放进单引号，或把文件名写具体", w.text)
+			}
+		}
+	}
+	pattern := lastSegmentPattern(w, slash)
+	for _, s := range sensitiveNames {
+		if s.dir != "" && dir != "" && s.dir != dir {
+			continue
+		}
+		if s.dir == "" && dir != "" && inKeyFreeDir(dir) {
+			continue // 日志目录里不会有私钥
+		}
+		if globMatches(pattern, s.name) {
+			return denied("通配符 %s 可能匹配到敏感文件 %s，请写得更具体（例如 *.log）", w.text, s.name)
+		}
+	}
+	return nil
+}
+
+// lastSegmentPattern 把参数最后一段（slash 之后）换成 path.Match 的写法：引号里的 * ? [ ] \ 是普通字符，要转义。
+func lastSegmentPattern(w word, slash int) string {
 	var pattern strings.Builder
 	for i := slash + 1; i < len(w.text); i++ {
 		if !w.unquoted[i] && strings.IndexByte("*?[]\\", w.text[i]) >= 0 {
@@ -335,15 +415,7 @@ func checkGlob(w word) error {
 		}
 		pattern.WriteByte(w.text[i])
 	}
-	for _, s := range sensitiveNames {
-		if s.dir != "" && dir != "" && s.dir != dir {
-			continue
-		}
-		if globMatches(pattern.String(), s.name) {
-			return denied("通配符 %s 可能匹配到敏感文件 %s，请写得更具体（例如 *.log）", w.text, s.name)
-		}
-	}
-	return nil
+	return pattern.String()
 }
 
 // globMatches 按 shell 的规则判断通配符能不能匹配到这个名字：以 . 开头的名字只有通配符也以 . 开头才匹配。
@@ -356,20 +428,39 @@ func globMatches(pattern, name string) bool {
 	return ok || err != nil
 }
 
-// hasFlag 判断参数里是否出现某个选项。三种写法分别处理：
+// flagSyntax 描述一个命令怎么解析选项，hasFlag 用它判断参数里有没有某个选项。
+type flagSyntax struct {
+	valueFlags []string // 后面跟一个值的选项（见 commandRule.valueFlags）
+	noAbbrev   bool     // 不认长选项缩写（见 commandRule.noAbbrev）
+	exactLongs []string // 合法的、恰好是禁用选项前缀的长选项（见 commandRule.exactLongs）
+}
+
+// hasFlag 判断参数里是否出现某个选项，长选项的缩写也算（GNU getopt_long 的规则）。
+func hasFlag(args []string, flag string, valueFlags []string) bool {
+	return flagSyntax{valueFlags: valueFlags}.has(args, flag)
+}
+
+// has 判断参数里是否出现某个选项。三种写法分别处理：
 //
-//	长选项  --follow      ：完全相同，或写成 --follow=xxx
+//	长选项  --follow      ：完全相同，或写成 --follow=xxx；缩写 --fo、--foll=xxx 也算（除非 noAbbrev）
 //	短选项  -f            ：出现在任意短选项组合里也算，例如 -fn 100 里包含 -f
 //	单横线长选项 -exec    ：find 的写法，要求完全相同
 //
 // valueFlags 里的选项后面跟的是值，不是选项：-n -f 里的 -f 是命名空间的名字；
 // 短选项组合遇到带值的选项就停，例如 -owide 是 -o wide，不包含 -w。
-func hasFlag(args []string, flag string, valueFlags []string) bool {
+func (s flagSyntax) has(args []string, flag string) bool {
+	valueFlags := s.valueFlags
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case strings.HasPrefix(flag, "--"):
 			if arg == flag || strings.HasPrefix(arg, flag+"=") {
+				return true
+			}
+			// 缩写：--o=x 是 --output=x。只有 -- 的参数是“选项结束”，不算；合法的完整选项名（exactLongs）也不算。
+			long, _, _ := strings.Cut(arg, "=")
+			if !s.noAbbrev && len(long) > 2 && strings.HasPrefix(long, "--") && strings.HasPrefix(flag, long) &&
+				!contains(s.exactLongs, long) {
 				return true
 			}
 		case len(flag) == 2:
@@ -470,6 +561,12 @@ func checkRPMQueryOnly(args []string) error {
 			return denied("rpm 不允许使用 %s（可能执行命令或载入宏文件）", flag)
 		}
 	}
+	// --specfile 把任意文件当 spec 解析（读不懂的行会报出来）；-p 查询的是本机上的包文件，不是已安装的包。
+	for _, flag := range []string{"--specfile", "-p", "--package"} {
+		if hasFlag(args, flag, nil) {
+			return denied("rpm 不允许使用 %s（会读本机上的任意文件）；查已安装的包用 rpm -qi 包名", flag)
+		}
+	}
 	return nil
 }
 
@@ -486,6 +583,78 @@ func checkIPNoBatch(args []string) error {
 		}
 	}
 	return nil
+}
+
+// checkKubectl 是 kubectl 的特殊检查：不看 Secret，-o 不读本机模板文件，不做 cluster-info dump（会往本机写一堆文件）。
+func checkKubectl(args []string) error {
+	if err := checkKubectlNoSecrets(args); err != nil {
+		return err
+	}
+	for i, arg := range args {
+		if arg == "cluster-info" && contains(args[i+1:], "dump") {
+			return denied("kubectl cluster-info dump 会把整个集群的信息写进本机文件，只读规则不允许；看集群地址用 kubectl cluster-info")
+		}
+	}
+	return checkKubectlOutputNoFile(args)
+}
+
+// kubectlValueShorthands 是 kubectl 后面跟值的单字母选项（-o 单独处理）：短选项组合里遇到它们，后面的字母都是值。
+const kubectlValueShorthands = "nlcLf"
+
+// checkKubectlOutputNoFile 拒绝 -o go-template-file=、jsonpath-file=、templatefile=、custom-columns-file= 这类
+// 输出格式：它们读本机上的模板文件，文件不是模板时内容会出现在报错里。模板请直接写在 -o jsonpath=... 里。
+// -o 的写法都认：-o x、-ox、-o=x、--output x、--output=x，以及短选项组合 -Ao x。
+func checkKubectlOutputNoFile(args []string) error {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		var values []string
+		next := func() string {
+			if i+1 < len(args) {
+				i++
+				return args[i]
+			}
+			return ""
+		}
+		switch {
+		case arg == "--output":
+			values = append(values, next())
+		case strings.HasPrefix(arg, "--output="):
+			values = append(values, strings.TrimPrefix(arg, "--output="))
+		case isShortFlagGroup(arg):
+			for j := 1; j < len(arg); j++ {
+				if arg[j] == 'o' {
+					if j+1 < len(arg) {
+						values = append(values, strings.TrimPrefix(arg[j+1:], "="))
+					} else {
+						values = append(values, next())
+					}
+					break
+				}
+				if strings.IndexByte(kubectlValueShorthands, arg[j]) >= 0 {
+					break
+				}
+			}
+		}
+		for _, v := range values {
+			// 只看格式名（= 前面），模板本身里出现 file 不算，例如 jsonpath={.spec.securityContext.seccompProfile}。
+			format, _, _ := strings.Cut(strings.TrimPrefix(v, "="), "=")
+			if strings.Contains(strings.ToLower(format), "file") {
+				return denied("kubectl 的 -o %s 会读本机文件，只读规则不允许；请把模板直接写在 -o jsonpath=... 或 -o go-template=... 里", format)
+			}
+		}
+	}
+	return nil
+}
+
+// checkWhoNoFile 只允许 who 查看当前登录：带一个参数时 who 把它当登录记录文件读（内容会显示出来），
+// 所以只允许不带参数，或者 who am i 这种两个参数的写法。
+func checkWhoNoFile(args []string) error {
+	positional := positionalArgs(args, nil)
+	if len(positional) == 0 || (len(positional) == 2 && strings.EqualFold(positional[0], "am") &&
+		strings.EqualFold(positional[1], "i")) {
+		return nil
+	}
+	return denied("who 不允许带文件参数（会把文件当登录记录读出来）；看当前登录直接用 who、who -b 或 w")
 }
 
 // checkKubectlNoSecrets 拒绝任何提到 Secret 的 kubectl 参数，

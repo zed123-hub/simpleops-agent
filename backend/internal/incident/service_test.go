@@ -2,7 +2,9 @@ package incident
 
 import (
 	"context"
+	"fmt"
 	"github.com/zed123-hub/simpleops-agent/internal/storage/storagetest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +27,7 @@ type fakeAsker struct {
 	questions []string
 	limits    []agent.Limits
 	answer    string
+	seenBy    []string // 答完那一刻谁的页面正看着
 }
 
 func (f *fakeAsker) CreateIncidentConversation(_ context.Context, _ inventory.Scope, title string) (*chat.Conversation, error) {
@@ -41,7 +44,7 @@ func (f *fakeAsker) AskWithLimits(_ context.Context, _ uint, question string, _ 
 	defer f.mu.Unlock()
 	f.questions = append(f.questions, question)
 	f.limits = append(f.limits, limits)
-	return &chat.Message{Content: f.answer, Sources: &evidence.SourceReport{Items: []evidence.Evidence{{
+	return &chat.Message{Content: f.answer, SeenBy: f.seenBy, Sources: &evidence.SourceReport{Items: []evidence.Evidence{{
 		ID: "E1", Kind: evidence.KindCommand, Title: "命令：kubectl get deploy storefront", Status: evidence.StatusOK,
 		Query: "kubectl -n demo-shop get deploy storefront", QueriedAt: time.Now(),
 		Link: "http://grafana.local:3000/d/demo",
@@ -59,7 +62,32 @@ type fakeNotifier struct {
 	mu     sync.Mutex
 	sent   []sentNotice
 	manual bool
+	// linkOff 模拟“设定 › 通知”里没打开“通知里带 SimpleOps 链接”（真服务的默认）。
+	// 这里默认带，方便其他测试核对链接。
+	linkOff bool
+	// inbox 为 true 时那条规则发到网页提醒；reminders 是另外在网页提醒里留的（Remind），remindOff 模拟网页提醒停用了。
+	inbox     bool
+	reminders []reminder
+	remindOff bool
 }
+
+// reminder 是一条网页提醒：给谁看、内容。
+type reminder struct {
+	user string
+	msg  notify.Message
+}
+
+func (f *fakeNotifier) Remind(_ context.Context, _, _, user string, m notify.Message) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.remindOff {
+		return false, nil
+	}
+	f.reminders = append(f.reminders, reminder{user, m})
+	return true, nil
+}
+
+func (f *fakeNotifier) IncludeLink(context.Context) bool { return !f.linkOff }
 
 func (f *fakeNotifier) Dispatch(_ context.Context, _, _ string, m notify.Message) []notify.Delivery {
 	f.mu.Lock()
@@ -67,6 +95,9 @@ func (f *fakeNotifier) Dispatch(_ context.Context, _, _ string, m notify.Message
 	f.sent = append(f.sent, sentNotice{msg: m})
 	if m.Event != notify.EventInvestigated || (m.RuleEvent == notify.EventInvestigatedManual && !f.manual) {
 		return nil
+	}
+	if f.inbox {
+		return []notify.Delivery{{ChannelID: 2, ChannelName: "网页提醒", Kind: notify.KindInbox}}
 	}
 	return []notify.Delivery{{ChannelID: 1, ChannelName: "测试邮件", Kind: notify.KindEmail, Recipients: []string{"owner@example.com"}}}
 }
@@ -163,6 +194,23 @@ func portDown(status string) alerting.Alert {
 	}
 }
 
+// 时间线上写的上限：token 上限留空时写“不限 token”，别的上限照写。
+func TestLimitsText(t *testing.T) {
+	for _, c := range []struct {
+		l     agent.Limits
+		local bool
+		want  string
+	}{
+		{agent.Limits{MaxIterations: 12, MaxTokens: 300000}, false, "最多 12 轮、300000 token、10 分钟"},
+		{agent.Limits{MaxIterations: 12}, false, "最多 12 轮、不限 token、10 分钟"},
+		{agent.Limits{MaxIterations: 12}, true, "最多 12 轮（本地模型：不限 token、不按时长掐断，跑得久会提醒）"},
+	} {
+		if got := limitsText(c.l, 10*time.Minute, c.local); got != c.want {
+			t.Errorf("应写 %q，实际 %q", c.want, got)
+		}
+	}
+}
+
 // 同一告警多次到达只建一条故障；恢复通知只做标记，不关闭故障；没有对应故障的恢复通知被忽略。
 func TestIngestDeduplicates(t *testing.T) {
 	env := newTestEnv(t)
@@ -231,8 +279,8 @@ func TestInvestigateAndNotify(t *testing.T) {
 	}
 	sent := env.notifier.events(notify.EventInvestigated)[0]
 	notice := sent.msg
-	if notice.Link != "http://agent.local:18800/#/incidents/1" ||
-		!strings.Contains(notice.Title, "演示项目") || notice.Email == nil {
+	if notice.Link != "http://agent.local:18800/#/incidents/1" || notice.Title != "[SimpleOps 故障 #1][严重] 应用 storefront 的端口无法访问" ||
+		!strings.HasPrefix(notice.Meta, "演示项目 / 开发环境 · 告警 DemoAppPortDown（严重）") || notice.Ref != "故障 #1" || notice.Email == nil {
 		t.Errorf("通知内容不对：%+v", notice)
 	}
 	subject, text, html := notice.Email.Subject, notice.Email.Text, notice.Email.HTML
@@ -299,6 +347,7 @@ func TestNoAutoInvestigate(t *testing.T) {
 // 人在页面上点的调查按“手动调查完成”匹配规则：没勾就不发，只在时间线记一笔，不算通知失败；勾了才发。
 func TestManualInvestigationNotifyRule(t *testing.T) {
 	env := newTestEnv(t)
+	env.asker.seenBy = []string{"张三"} // 点的人一直在页面上看着，不用另外在网页提醒里留
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	env.service.Start(ctx)
@@ -334,6 +383,91 @@ func TestManualInvestigationNotifyRule(t *testing.T) {
 	})
 	if d, _ := env.service.Get(ctx, id); d.NotifiedAt == nil {
 		t.Error("发出去之后应记下通知时间")
+	}
+}
+
+// 调查完还在网页提醒里留一条，不看通知规则：自动调查给所有登录的人；人点的只给他，他一直看着就不用。规则已经发到网页提醒的不重复。
+func TestInvestigationReminder(t *testing.T) {
+	cases := []struct {
+		name   string
+		by     string // 在页面上点调查的人，空 = 告警来了自动调查
+		seenBy []string
+		inbox  bool // 通知规则就是发到网页提醒
+		off    bool // 网页提醒停用了
+		want   []string
+		line   string // 时间线上写给谁
+	}{
+		{name: "自动调查", want: []string{""}, line: "已通知（调查完成）：网页提醒 → 所有登录的人"},
+		{name: "自动调查，有人在看", seenBy: []string{"张三"}, want: []string{""}, line: "网页提醒 → 所有登录的人"},
+		{name: "自动调查，规则已经发到网页提醒", inbox: true},
+		{name: "自动调查，网页提醒停用", off: true},
+		{name: "人点的，走开了", by: "张三", want: []string{"张三"}, line: "已通知（手动调查完成）：网页提醒 → 张三"},
+		{name: "人点的，只有别人在看", by: "张三", seenBy: []string{"李四"}, want: []string{"张三"}, line: "网页提醒 → 张三"},
+		{name: "人点的，一直看着", by: "张三", seenBy: []string{"李四", "张三"}},
+		{name: "脚本点的，没有人在等，当自动调查", by: "安装令牌（巡检脚本）", want: []string{""}, line: "网页提醒 → 所有登录的人"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.asker.seenBy, env.notifier.inbox, env.notifier.remindOff = c.seenBy, c.inbox, c.off
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			env.service.Start(ctx)
+			source := "am"
+			if c.by != "" {
+				source = "manual"
+			}
+			res, err := env.service.Ingest(ctx, env.scope, env.source(t, source), []alerting.Alert{portDown(alerting.StatusFiring)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := res.Created[0]
+			if c.by != "" {
+				if _, err := env.service.Investigate(ctx, id, c.by); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var d *Detail
+			waitFor(t, func() bool { // 按规则发（或不发）的那一笔最后写
+				d, _ = env.service.Get(ctx, id)
+				return d.NotifiedAt != nil || hasEvent(d.Events, EventNotifySkipped, "手动调查完成")
+			})
+			env.notifier.mu.Lock()
+			defer env.notifier.mu.Unlock()
+			var got []string
+			for _, r := range env.notifier.reminders {
+				got = append(got, r.user)
+				if r.msg.Event != notify.EventInvestigated || r.msg.Route != fmt.Sprintf("#/incidents/%d", id) || !strings.Contains(r.msg.Body, "副本数为 0") {
+					t.Errorf("提醒里应是调查结论，点开去这条故障：%+v", r.msg)
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("提醒给了 %q，应为 %q", got, c.want)
+			}
+			if c.line != "" && !hasEvent(d.Events, EventNotified, c.line) || c.line == "" && hasEvent(d.Events, EventNotified, "网页提醒 → ") {
+				t.Errorf("时间线应写 %q：%+v", c.line, d.Events)
+			}
+		})
+	}
+}
+
+// 故障页里的追问答完了而提问的人不在：按会话找到故障，只提醒他，点开回到这条故障。不认识的会话什么都不做。
+func TestRemindAsker(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	res, _ := env.service.Ingest(ctx, env.scope, env.source(t, "manual"), []alerting.Alert{portDown(alerting.StatusFiring)})
+	id := res.Created[0]
+	env.service.db.Model(&Incident{}).Where("id = ?", id).Update("conversation_id", 42)
+
+	env.service.RemindAsker(ctx, chat.Unseen{ConversationID: 42, Kind: chat.KindIncident, User: "张三", Answer: "已经恢复了 [E1]"})
+	env.service.RemindAsker(ctx, chat.Unseen{ConversationID: 43, Kind: chat.KindIncident, User: "张三", Answer: "别的会话"})
+	if len(env.notifier.reminders) != 1 {
+		t.Fatalf("应只提醒一次：%+v", env.notifier.reminders)
+	}
+	got := env.notifier.reminders[0]
+	want := fmt.Sprintf("故障 #%d · 有新答复 · 应用 storefront 的端口无法访问", id)
+	if got.user != "张三" || got.msg.Title != want || got.msg.Route != fmt.Sprintf("#/incidents/%d", id) || got.msg.Body != "已经恢复了 [E1]" {
+		t.Errorf("提醒的内容不对：%+v", got)
 	}
 }
 
@@ -373,9 +507,9 @@ func TestResolve(t *testing.T) {
 		t.Error("不应重复解决")
 	}
 
-	open, _ := env.service.List(ctx, ListFilter{Scope: env.scope, Status: StatusOpen})
-	history, _ := env.service.List(ctx, ListFilter{Scope: env.scope, Status: StatusResolved, Query: "副本数"})
-	if len(open) != 0 || len(history) != 1 {
+	open, openTotal, _ := env.service.List(ctx, ListFilter{Scope: env.scope, Status: StatusOpen})
+	history, _, _ := env.service.List(ctx, ListFilter{Scope: env.scope, Status: StatusResolved, Query: "副本数"})
+	if len(open) != 0 || openTotal != 0 || len(history) != 1 {
 		t.Errorf("进行中应为 0、历史应为 1（按原因能搜到）：%d %d", len(open), len(history))
 	}
 
@@ -399,7 +533,7 @@ func waitFor(t *testing.T, cond func() bool) {
 
 // 邮件里的结论按 Markdown 排版，夹带的原始 HTML 不会原样输出。
 func TestMarkdownToHTML(t *testing.T) {
-	out := markdownToHTML("**结论**：副本数为 0 [E1]\n\n```promql\nup == 0\n```\n\n<script>alert(1)</script>")
+	out := notify.MarkdownToHTML("**结论**：副本数为 0 [E1]\n\n```promql\nup == 0\n```\n\n<script>alert(1)</script>")
 	if !strings.Contains(out, "<strong>结论</strong>") || !strings.Contains(out, "<pre style=") || strings.Contains(out, "<script>") {
 		t.Errorf("Markdown 转换不对：%s", out)
 	}
@@ -462,7 +596,7 @@ func TestRefireReinvestigates(t *testing.T) {
 
 	// 按编号搜索
 	for _, kw := range []string{"#1", "1"} {
-		list, err := env.service.List(ctx, ListFilter{Scope: env.scope, Query: kw})
+		list, _, err := env.service.List(ctx, ListFilter{Scope: env.scope, Query: kw})
 		if err != nil || len(list) != 1 || list[0].ID != 1 {
 			t.Errorf("按编号 %q 应找到故障 #1：%v %v", kw, list, err)
 		}
@@ -482,5 +616,43 @@ func TestRefireDisabled(t *testing.T) {
 	d, _ := env.service.Get(ctx, 1)
 	if last := d.Events[len(d.Events)-1]; last.Kind != EventFiredAgain || !strings.Contains(last.Message, "不自动重新调查") {
 		t.Errorf("关掉时应写明不自动重新调查：%+v", last)
+	}
+}
+
+// “设定 › 通知”没打开“通知里带 SimpleOps 链接”（默认）：通知、邮件里都没有故障页面的地址，
+// 结论照常发，邮件里也不留“故障页面：”“打开故障页面”这样的空行。
+func TestNoticeWithoutSiteLink(t *testing.T) {
+	env := newTestEnv(t)
+	env.notifier.linkOff = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.service.Start(ctx)
+
+	res, err := env.service.Ingest(ctx, env.scope, env.source(t, "am"), []alerting.Alert{portDown(alerting.StatusFiring)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool {
+		detail, _ := env.service.Get(ctx, res.Created[0])
+		return detail.NotifiedAt != nil
+	})
+	for _, event := range []string{notify.EventNew, notify.EventInvestigated} {
+		for _, n := range env.notifier.events(event) {
+			m := n.msg
+			if m.Link != "" {
+				t.Errorf("%s 通知不该带链接：%q", event, m.Link)
+			}
+			if link, _ := m.Data["link"].(string); link != "" {
+				t.Errorf("%s 通知的结构化内容不该带链接：%q", event, link)
+			}
+			if m.Email != nil && (strings.Contains(m.Email.Text, "agent.local") || strings.Contains(m.Email.HTML, "agent.local") ||
+				strings.Contains(m.Email.Text, "故障页面：") || strings.Contains(m.Email.HTML, "打开故障页面</a>")) {
+				t.Errorf("%s 邮件里不该有故障页面的地址：\n%s", event, m.Email.Text)
+			}
+		}
+	}
+	sent := env.notifier.events(notify.EventInvestigated)
+	if len(sent) != 1 || !strings.Contains(sent[0].msg.Body, "副本数为 0") {
+		t.Fatalf("结论应照常发出：%+v", sent)
 	}
 }

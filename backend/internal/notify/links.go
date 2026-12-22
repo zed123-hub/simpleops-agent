@@ -211,6 +211,7 @@ func (m Message) withoutLinks() Message {
 	out := m
 	out.Title = g.text(m.Title)
 	out.Intro = g.text(m.Intro)
+	out.Meta = g.text(m.Meta)
 	out.BodyTitle = g.text(m.BodyTitle)
 	out.Body = g.text(m.Body)
 	out.Footer = g.text(m.Footer)

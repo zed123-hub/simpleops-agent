@@ -29,7 +29,7 @@ func TestAllowedReadOnlyCommands(t *testing.T) {
 		"kubectl logs deploy/order-worker -n demo-shop --tail=50 -p",
 		"kubectl top pods -n demo-shop --sort-by=memory",
 		"kubectl get events -n demo-shop --sort-by=.lastTimestamp",
-		// 选项写在子命令前面（kubectl 常见写法，2026-12-07 用户实际遇到被误拒）
+		// 选项写在子命令前面（kubectl 常见写法，以前会被误拒）
 		"kubectl -n demo-shop describe pod memory-hog-6654d86f4d-gjgzf",
 		"kubectl -n demo-shop logs order-worker-646f88c8c7-796k9 --previous --tail=20",
 		"kubectl -n demo-shop get events --sort-by=.lastTimestamp",
@@ -49,6 +49,9 @@ func TestAllowedReadOnlyCommands(t *testing.T) {
 		"grep -i error /var/log/messages*",
 		"cat /etc/*release",
 		"zgrep -i oom '/var/log/messages-2026*.gz'", // 引号里的 * 不展开
+		"grep -i error /var/log/postgresql/*",       // 日志目录里的 * 不会匹配到私钥（以前会被拒）
+		"tail -n 50 /var/log/*",
+		"cat /proc/1/*",
 		"ls -l /etc/*",
 		"du -sh /var/*",
 		"ls -la /root/.ss*", // ls 只列名字（.ssh 字面写出来仍然被 sensitiveDirs 拒绝）
@@ -132,6 +135,9 @@ func TestDeniedCommands(t *testing.T) {
 		"cat /root/.ss*/id_*":                "通配符不在最后一段",
 		"head /home/simpleops_ro/.k*/config": "通配符不在最后一段（.kube）",
 		"cat /tmp/id_r*":                     "私钥文件名",
+		"cat /tmp/*":                         "日志目录以外的 * 仍然可能匹配到私钥",
+		"cat /var/logs/*":                    "只认 /var/log 本身和它下面的目录",
+		"grep -r x /var/log/../../etc/sh*":   "通配符匹配 /etc/shadow（路径规范化后不在日志目录）",
 		"cat /etc/rancher/k3s/*.yaml":        "k3s 管理员凭据",
 		"cat sh*dow":                         "相对路径按哪个目录都算",
 		"cat /etc/{shadow,passwd}":           "花括号展开",

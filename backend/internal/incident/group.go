@@ -8,8 +8,9 @@ package incident
 //
 // “同一对象”按新告警所属告警来源的规则判断（inventory.GroupingRule）：labels 里任何一项相同
 // （instance / host / node 这类按机器比较），或告警系统的分组键相同。
-// 归进来的告警不单独调查：还没开始调查的，和第一条告警一起交给同一次调查；调查已经结束的，不另发通知，
-// 只有级别比原来高时按“恢复后又发生”同一套间隔规则重新调查（邮件标题写“新增告警”）。
+// 归进来的告警不单独调查：还没开始调查的，和第一条告警一起交给同一次调查；调查已经结束的，不另发通知。
+// 只有级别比原来高（例如警告的故障里又来一条严重的）时例外：马上通知一次，并且重新调查，不受
+// “恢复后又发生”的间隔限制（见 escalate）——故障的级别只升不降，一条故障最多升高两次，不会刷屏。
 // 归并是按规则猜的，猜错了可以在页面上拆分（Split）、合并（Merge）。
 
 import (
@@ -109,16 +110,20 @@ func objectKeys(labels map[string]string, target, groupKey string, rule inventor
 
 // findGroup 找新告警可以归进去的故障：同一环境、窗口内新建、还没解决、没被合并走，
 // 而且有和新告警同一对象的告警。有多条时取最近新建的。返回故障和归进来的原因。
-func (s *Service) findGroup(ctx context.Context, scope inventory.Scope, rule inventory.GroupingRule, a alerting.Alert) (*Incident, string, error) {
+// silenced 表示新告警自己命中了维护静默。没命中的不归进静默期间建的故障：那条故障不调查、不通知，归进去就没人知道了。
+func (s *Service) findGroup(ctx context.Context, scope inventory.Scope, rule inventory.GroupingRule, a alerting.Alert, silenced bool) (*Incident, string, error) {
 	mine := objectKeys(a.Labels, a.Target, a.GroupKey, rule)
 	if len(mine) == 0 {
 		return nil, "", nil
 	}
-	var candidates []Incident
-	if err := s.db.WithContext(ctx).
+	q := s.db.WithContext(ctx).
 		Where("project_id = ? AND environment = ? AND status = ? AND merged_into IS NULL AND created_at >= ?",
-			scope.ProjectID, scope.Environment, StatusOpen, time.Now().Add(-rule.Window)).
-		Order("created_at DESC").Limit(50).Find(&candidates).Error; err != nil {
+			scope.ProjectID, scope.Environment, StatusOpen, time.Now().Add(-rule.Window))
+	if !silenced {
+		q = q.Where("silence_id IS NULL")
+	}
+	var candidates []Incident
+	if err := q.Order("created_at DESC").Limit(50).Find(&candidates).Error; err != nil {
 		return nil, "", fmt.Errorf("查询可以归并的故障失败: %w", err)
 	}
 	for i := range candidates {
@@ -188,11 +193,12 @@ func jsonText(m map[string]string) any {
 
 // attach 把新告警挂到已有故障下。同一来源同一指纹的告警已经在别的未解决故障里时返回唯一约束错误
 // （另一个实例刚记过），调用方按“重复推送”处理。
-// sil 是这条告警命中的维护静默（照样归并，但不因为它重新调查）。
+// sil 是这条告警命中的维护静默：照样归并，但不改故障的级别，也不因为它通知、重新调查。
 func (s *Service) attach(ctx context.Context, inc *Incident, source inventory.AlertSource, a alerting.Alert, matchedBy string, sil *Silence) error {
 	scope := inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}
 	ra := newRelatedAlert(inc.ID, scope, source, a, matchedBy)
-	escalated := severityRank(a.Severity) > severityRank(inc.Severity)
+	before := *inc // 下面的 Updates 会把新的级别写回 inc，比较、写说明要用原来的
+	escalated := sil == nil && severityRank(a.Severity) > severityRank(before.Severity)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(ra).Error; err != nil {
 			return err
@@ -206,7 +212,7 @@ func (s *Service) attach(ctx context.Context, inc *Incident, source inventory.Al
 				updates[k] = v
 			}
 		}
-		if a.StartsAt.Before(inc.FirstSeenAt) {
+		if a.StartsAt.Before(before.FirstSeenAt) {
 			updates["first_seen_at"] = a.StartsAt
 		}
 		return tx.Model(inc).Updates(updates).Error
@@ -219,45 +225,96 @@ func (s *Service) attach(ctx context.Context, inc *Incident, source inventory.Al
 	}
 
 	note := fmt.Sprintf("归并进告警 %s（%s，来源 %s）：%s。%s", a.Name, sevName(a.Severity), source.Name, ra.Title, matchedBy)
-	reinvestigate := false
 	switch {
 	case sil != nil:
-		note += "。" + s.silenceNote(sil, scope)
+		s.addEvent(ctx, inc.ID, EventAlertMerged, note+"。"+s.silenceNote(sil, scope))
+	case escalated:
+		s.escalate(ctx, &before, source, a.Severity, note)
 	default:
-		reinvestigate, note = s.attachNote(ctx, inc, source, a, escalated, note)
-	}
-	s.addEvent(ctx, inc.ID, EventAlertMerged, note)
-	if reinvestigate {
-		s.db.WithContext(ctx).Model(inc).Updates(map[string]any{"investigation": InvestigationPending, "investigation_error": ""})
-		s.enqueue(ctx, inc.ID, ReasonEscalated, "", source.GroupingRule().Wait)
+		s.addEvent(ctx, inc.ID, EventAlertMerged, note+attachNote(before.Investigation))
 	}
 	return nil
 }
 
-// attachNote 决定归并进来的告警要不要引起重新调查（级别升高、调查已经结束、隔够了时间），返回时间线说明。
-func (s *Service) attachNote(ctx context.Context, inc *Incident, source inventory.AlertSource, a alerting.Alert, escalated bool, note string) (bool, string) {
-	reinvestigate := false
-	switch inc.Investigation {
+// attachNote 是级别没有升高的告警归并进来之后，时间线上写的“接下来怎么办”。
+func attachNote(investigation string) string {
+	switch investigation {
 	case InvestigationPending:
-		note += "，和这条故障的其他告警一起调查"
+		return "，和这条故障的其他告警一起调查"
 	case InvestigationRunning:
-		note += "。正在调查，这条告警没赶上这次调查，需要时调查结束后点“重新调查”"
+		return "。正在调查，这条告警没赶上这次调查，需要时调查结束后点“重新调查”"
 	case InvestigationSkipped:
-		note += "，不单独调查"
-	default: // 调查已经结束
-		switch {
-		case !escalated:
-			note += "。调查已经结束，不单独调查、不另发通知"
-		default:
-			if ok, why := s.shouldReinvestigate(ctx, inc, source); ok {
-				reinvestigate = true
-				note += fmt.Sprintf("。级别比原来高（%s → %s），重新调查（调查完通知负责人）", sevName(inc.Severity), sevName(a.Severity))
-			} else {
-				note += fmt.Sprintf("。级别比原来高（%s → %s），但没有重新调查（%s）", sevName(inc.Severity), sevName(a.Severity), why)
-			}
-		}
+		return "，不单独调查"
 	}
-	return reinvestigate, note
+	return "。调查已经结束，不单独调查、不另发通知"
+}
+
+// escalate 处理“故障的级别升高了”（归并进更严重的告警，或者同一条告警自己变严重）：
+// 马上按“新故障”的通知规则通知一次，再看要不要重新调查。before 是升高之前的故障，severity 是现在的级别，
+// note 是时间线上前半句。
+//
+//	还在排队     ──▶ 这次调查会带上它，不另外排
+//	正在调查     ──▶ 没赶上，等这次调查结束再查一次（finishInvestigation）
+//	已经结束     ──▶ 马上再排一次
+//
+// 静默期间的告警不改故障的级别，也不走到这里：不然它把故障抬成“严重”以后，真的严重告警再来就算“没升高”，没人知道。
+// 不看距上次调查多久：以前按 4 小时间隔算，而能归并进来的只有 10 分钟内的故障，结果永远不会重新调查，严重告警没人知道。
+func (s *Service) escalate(ctx context.Context, before *Incident, source inventory.AlertSource, severity, note string) {
+	note += fmt.Sprintf("。级别比原来高（%s → %s）", sevName(before.Severity), sevName(severity))
+	allowed, why := s.canReinvestigate(ctx, before, source)
+	wait := source.GroupingRule().Wait
+	next := ""
+	switch {
+	case before.Investigation == InvestigationPending:
+		next = "和这条故障的其他告警一起调查"
+	case !allowed:
+		next = "没有重新调查（" + why + "）"
+	case before.Investigation == InvestigationRunning:
+		next = "正在调查，这条没赶上，这次调查结束后再查一次"
+	default:
+		next = "重新调查（调查完通知负责人）"
+	}
+	kind := EventEscalated
+	if !allowed {
+		kind = EventEscalatedOnly
+	}
+	s.addEvent(ctx, before.ID, kind, note+"，"+next)
+
+	fresh, err := s.get(ctx, before.ID)
+	if err != nil {
+		return
+	}
+	s.notifyEscalated(ctx, *fresh, before.Severity, next)
+	// 正在调查的由 finishInvestigation 接着排；这里再看一眼现在的状态：可能就在刚才这一会儿结束了。
+	if allowed && fresh.Investigation != InvestigationPending && fresh.Investigation != InvestigationRunning {
+		s.requeue(ctx, fresh.ID, ReasonEscalated, wait)
+	}
+}
+
+// requeue 把调查已经结束的故障再排一次队。已经解决、已经在排队或正在调查的不排（几处同时来排时只有一处排上）。
+func (s *Service) requeue(ctx context.Context, id uint, reason string, wait time.Duration) bool {
+	res := s.db.WithContext(ctx).Model(&Incident{}).
+		Where("id = ? AND status = ? AND investigation NOT IN ?", id, StatusOpen, []string{InvestigationPending, InvestigationRunning}).
+		Updates(map[string]any{"investigation": InvestigationPending, "investigation_error": ""})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return false
+	}
+	s.enqueue(ctx, id, reason, "", wait)
+	return true
+}
+
+// lastEvent 返回故障时间线上最新一条的编号，没有时为 0。
+func (s *Service) lastEvent(ctx context.Context, id uint) uint {
+	var last uint
+	s.db.WithContext(ctx).Model(&Event{}).Where("incident_id = ?", id).Select("COALESCE(MAX(id), 0)").Scan(&last)
+	return last
+}
+
+// escalatedSince 判断时间线第 seen 条之后故障的级别有没有升高过（没赶上这次调查，要再查一次）。
+func (s *Service) escalatedSince(ctx context.Context, id, seen uint) bool {
+	var n int64
+	s.db.WithContext(ctx).Model(&Event{}).Where("incident_id = ? AND kind = ? AND id > ?", id, EventEscalated, seen).Count(&n)
+	return n > 0
 }
 
 // recompute 按关联告警重新算故障上的汇总：告警条数、次数合计、首次 / 最近发生、告警状态、最严重的那条。
@@ -368,7 +425,7 @@ func (s *Service) Split(ctx context.Context, incidentID, alertID uint, by string
 	if created.Investigation == InvestigationPending {
 		s.enqueue(ctx, created.ID, "", "", 0)
 	} else {
-		s.addEvent(ctx, created.ID, EventInvestigationDone, "告警来源设置为不自动调查，可以在页面上点“开始调查”")
+		s.addEvent(ctx, created.ID, EventInvestigationSkipped, "告警来源设置为不自动调查，可以在页面上点“开始调查”")
 	}
 	old, err := s.get(ctx, incidentID)
 	if err != nil {
@@ -429,7 +486,7 @@ func (s *Service) Merge(ctx context.Context, targetID uint, ids []uint, by strin
 			moved += int(res.RowsAffected)
 			if err := tx.Model(inc).Updates(map[string]any{
 				"status": StatusResolved, "merged_into": targetID, "root_cause": fmt.Sprintf("已合并到故障 #%d", targetID),
-				"resolved_by": by, "resolved_at": now,
+				"resolved_by": by, "resolved_at": now, "investigation": leaveQueue,
 			}).Error; err != nil {
 				return err
 			}

@@ -135,7 +135,7 @@ func TestPartialAnswerRespectsBudget(t *testing.T) {
 	inner := &scriptedBudgetModel{}
 	guard := newBudgetGuard(20000)
 	guard.used = 5000
-	answer, err := r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard)
+	answer, err := r.partialAnswer(context.Background(), inner, "说明", messages, records, 0, "token 上限（20000）", sink, &Usage{}, guard)
 	if err != nil || inner.calls != 1 || len(inner.maxTokens) != 1 || inner.maxTokens[0] != maxAnswerOutput+answerThinkingRoom {
 		t.Fatalf("额度够时应调用一次模型并限制输出为 %d：calls=%d max=%v err=%v", maxAnswerOutput+answerThinkingRoom, inner.calls, inner.maxTokens, err)
 	}
@@ -146,11 +146,55 @@ func TestPartialAnswerRespectsBudget(t *testing.T) {
 	inner = &scriptedBudgetModel{}
 	guard = newBudgetGuard(20000)
 	guard.used = 19900
-	answer, err = r.partialAnswer(context.Background(), inner, "说明", messages, records, "token 上限（20000）", sink, &Usage{}, guard)
+	answer, err = r.partialAnswer(context.Background(), inner, "说明", messages, records, 0, "token 上限（20000）", sink, &Usage{}, guard)
 	if err != nil || inner.calls != 0 {
 		t.Fatalf("额度不够时不应调用模型：calls=%d err=%v", inner.calls, err)
 	}
 	if !strings.Contains(answer, "共 12 行，错误 3 行 [E1]") || !strings.Contains(answer, "未经模型分析") {
 		t.Fatalf("应直接列出查到的结果和编号：%q", answer)
+	}
+
+	// 每次调用的输入就要 1.5 万：列出结果后还要说清楚建议调到多少（按“查 5 步再整理答复”估，向上取整到万）
+	inner = &scriptedBudgetModel{}
+	guard = newBudgetGuard(20000)
+	guard.used, guard.lastPrompt = 19900, 15000
+	answer, _ = r.partialAnswer(context.Background(), inner, "说明", messages, records, 0, "token 上限（20000）", sink, &Usage{}, guard)
+	if inner.calls != 0 || !strings.Contains(answer, "约 15000 token") || !strings.Contains(answer, "建议把上限调到 110000 以上") {
+		t.Fatalf("列出结果时应附上建议的上限：%q", answer)
+	}
+}
+
+// Eino 每次调用模型都用 model.WithTools 选项传工具：第一次的估算要算上工具定义；之后多带了工具（挑工具时加载了新的），
+// 增加的工具定义也要算进下一次的估算。没带选项时沿用 WithTools 记下的。
+func TestBudgetGuardCountsToolsFromCallOptions(t *testing.T) {
+	small := &schema.ToolInfo{Name: "query_logs", Desc: "查日志"}
+	big := &schema.ToolInfo{Name: "mcp_k8s__pods_get", Desc: strings.Repeat("读取 Pod 的完整定义", 100)}
+	if got := toolsIn(nil); got != -1 {
+		t.Fatalf("没带工具选项时应返回 -1，得到 %d", got)
+	}
+	g := newBudgetGuard(100000)
+	input := []*schema.Message{schema.SystemMessage("系统提示"), schema.UserMessage("db01 为什么报警？")}
+	if _, err := g.before(input, toolsIn([]model.Option{model.WithTools([]*schema.ToolInfo{small})})); err != nil {
+		t.Fatal(err)
+	}
+	if want := estimateMessages(input) + estimateTools([]*schema.ToolInfo{small}); g.lastEstimate != want {
+		t.Fatalf("第一次的估算应含工具定义：应为 %d，得到 %d", want, g.lastEstimate)
+	}
+	g.record(&schema.TokenUsage{PromptTokens: g.lastEstimate, CompletionTokens: 100}, false, false)
+
+	call := schema.ToolCall{ID: "1", Function: schema.FunctionCall{Name: "query_logs", Arguments: `{}`}}
+	input = append(input, schema.AssistantMessage("", []schema.ToolCall{call}), schema.ToolMessage("共 3 行", "1"))
+	both := []*schema.ToolInfo{small, big}
+	if _, err := g.before(input, toolsIn([]model.Option{model.WithTools(both)})); err != nil {
+		t.Fatal(err)
+	}
+	if want := estimateMessages(input) + estimateTools(both); g.lastEstimate != want {
+		t.Fatalf("记下的估算应按这一次带的工具算：应为 %d，得到 %d", want, g.lastEstimate)
+	}
+	added := estimateTools(both) - estimateTools([]*schema.ToolInfo{small})
+	g.record(&schema.TokenUsage{PromptTokens: g.lastEstimate, CompletionTokens: 100}, false, false)
+	g.tools = estimateTools([]*schema.ToolInfo{small}) // 下一次又只带一个工具：工具定义减少，估算跟着减少
+	if got, want := g.estimateInput(input), g.lastPrompt-added; got != want {
+		t.Fatalf("工具变少时估算应减掉少带的那部分：应为 %d，得到 %d", want, got)
 	}
 }

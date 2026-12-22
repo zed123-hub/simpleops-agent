@@ -67,7 +67,7 @@ const groups: { label: string; items: Item[] }[] = [
   {
     label: t('系统'),
     items: [
-      { id: 'notify', label: t('通知'), icon: 'mail', hint: t('故障通知发到哪里：邮件、飞书、企业微信、钉钉等'), visible: () => isAdmin.value },
+      { id: 'notify', label: t('通知'), icon: 'mail', hint: t('通知方式：网页提醒、邮件、飞书、企业微信、钉钉等'), visible: () => isAdmin.value },
       { id: 'users', label: t('用户管理'), icon: 'users', hint: t('账号和角色（只有根账号）'), visible: () => isRoot.value },
       { id: 'database', label: t('数据库'), icon: 'database', hint: t('版本、表结构、备份、更换地址'), visible: () => isAdmin.value },
       { id: 'audit', label: t('操作日志'), icon: 'edit', hint: t('谁在什么时候改了什么'), visible: () => isAdmin.value },

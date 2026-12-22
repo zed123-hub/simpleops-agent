@@ -12,6 +12,8 @@ func TestRouteAction(t *testing.T) {
 	cases := map[string]string{
 		"PUT /inventory":                   "inventory.update",
 		"PUT /model/profiles/:id/default":  "model.profiles.default.update",
+		"PUT /model/profiles/:id/query":    "model.profiles.query.update",
+		"DELETE /model/query":              "model.query.delete",
 		"DELETE /knowledge/eval-cases/:id": "knowledge.eval-cases.delete",
 		"POST /incidents/:id/investigate":  "incidents.investigate.create",
 	}

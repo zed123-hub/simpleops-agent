@@ -160,6 +160,14 @@ func (s Schedule) NextN(after time.Time, loc *time.Location, n int) []time.Time 
 	return out
 }
 
+// PerDay 返回一天最多运行几次（按天、周、月的规则都算 1 次）。
+func (s Schedule) PerDay() int {
+	if s.Every == EveryHours && s.Hours > 0 {
+		return 24 / s.Hours
+	}
+	return 1
+}
+
 // Period 返回大致的运行间隔（判断“错过了多久算补跑”用）。
 func (s Schedule) Period() time.Duration {
 	switch s.Every {

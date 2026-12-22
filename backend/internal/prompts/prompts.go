@@ -22,7 +22,7 @@ import (
 	"text/template"
 )
 
-//go:embed agent chat devwork incident llm skill task tools vision
+//go:embed agent chat devwork incident llm memory skill task tools vision
 var files embed.FS
 
 // set 是全部提示词：texts 是每个文件去掉末尾换行后的内容，templates 是所有 .tmpl 文件解析成的一组模板。

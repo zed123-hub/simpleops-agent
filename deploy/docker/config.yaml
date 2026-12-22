@@ -34,4 +34,5 @@ model:
 incidents:
   # 通知里“打开故障页面”的链接前缀，例如 http://ops.example.com:18800。
   # 第一次启动时如果设了环境变量 PUBLIC_URL 会自动填上；留空时通知里不带链接。
+  # 填了也要在“设定 › 通知”里打开“通知里带 SimpleOps 链接”才会带（默认不带）。
   public_url: ""

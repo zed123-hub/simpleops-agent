@@ -223,9 +223,7 @@ func (s *Service) generate(ctx context.Context, st *Stage, token int64) {
 	case runErr == nil && reply.Stopped:
 		runErr = errors.New("已停止，没有生成新版本")
 	}
-	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		runErr = fmt.Errorf("到达时长上限（%d 分钟）还没写完：%w", s.cfg.Limits.TimeoutMinutes, runErr)
-	}
+	runErr = agent.TimeLimitError(runCtx, runErr)
 	if runErr != nil {
 		s.endGeneration(ctx, st, token, reply, runErr)
 		return
@@ -313,7 +311,7 @@ func (s *Service) saveGenerated(ctx context.Context, st *Stage, token int64, pri
 	var checks []Check
 	if strings.HasPrefix(strings.TrimSpace(reply.Content), agent.PartialPrefix) {
 		checks = append(checks, Check{Level: LevelWarn, Code: "partial",
-			Message: "Agent 到达了上限（轮数或 token），内容可能不完整：可以看起草过程，补充修改意见或重新起草"})
+			Message: "Agent 到达了上限（轮数、token 或时长），内容可能不完整：可以看起草过程，补充修改意见或重新起草"})
 	}
 	switch st.Kind {
 	case KindParams:

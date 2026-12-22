@@ -8,7 +8,7 @@
 
     python3 register-monitoring.py [登记文件，默认 /var/lib/simpleops-agent/inventory.json]
 
-inventory.demo.json 里浏览器打开用的地址（browser_url）写的是示例地址 192.0.2.10，登记时换成本机的第一个 IP
+inventory.demo.json 里浏览器打开用的地址（browser_url、link_template）写的是示例地址 192.0.2.10，登记时换成本机的第一个 IP
 （环境变量 PUBLIC_HOST 可以指定）。
 故障通知发给谁不在登记文件里：在 Agent 网页“设定 › 通知”里加渠道（例如邮件），再到“资源管理”的环境卡片上设通知规则。
 
@@ -53,12 +53,13 @@ demo_env = find(find(demo["projects"], "id", "demo")["environments"], "id", "dev
 project = find(current["projects"], "id", "demo")
 env = find(project["environments"], "id", "dev") if project else None
 if env is None:
-    sys.exit("登记里没有 demo/dev 环境，先在网页“资源管理”里登记演示环境")
+    sys.exit("登记里没有 demo/dev 环境，先按 README 的“把演示登记交给 Agent”换上演示登记")
 
 HOST = local_host()
 for item in demo_env["middlewares"]:
-    if "browser_url" in item:
-        item["browser_url"] = item["browser_url"].replace("192.0.2.10", HOST)
+    for key in ("browser_url", "link_template"):
+        if key in item:
+            item[key] = item[key].replace("192.0.2.10", HOST)
 
 changed = []
 for mid in ("prometheus", "alertmanager", "grafana"):
@@ -68,7 +69,7 @@ for mid in ("prometheus", "alertmanager", "grafana"):
         env["middlewares"].append(wanted)
         changed.append("新增 " + mid)
         continue
-    for field in ("name", "url", "browser_url", "description"):
+    for field in ("name", "url", "browser_url", "link_template", "description"):
         if field in wanted and existing.get(field) != wanted[field]:
             existing[field] = wanted[field]
             changed.append("%s.%s" % (mid, field))

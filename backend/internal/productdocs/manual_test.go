@@ -26,6 +26,7 @@ var allowedURLHosts = map[string]bool{
 	"example.com": true, "github.com": true, "raw.githubusercontent.com": true,
 	"api.githubcopilot.com": true, "localhost": true,
 	"download.postgresql.org": true, // 手册“准备数据库”一节装 PostgreSQL 官方源
+	"models.dev":              true, // 手册“模型”一节：取不到厂商的模型列表时用的公开模型目录
 }
 
 var (

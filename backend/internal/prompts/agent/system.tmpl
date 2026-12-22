@@ -8,7 +8,7 @@
 {{- if .EnvDescription}}
 - 环境说明：{{.EnvDescription}}
 {{- end}}
-- 当前时间：{{.Now}}（时区 {{.Timezone}}，{{.UTCOffset}}）
+- 今天：{{.Today}}（时区 {{.Timezone}}，{{.UTCOffset}}）。几点几分写在问题末尾的“当前时间”里
 - 已登记的主机：
 {{- range .Hosts}}
   - {{.ID}}「{{.Name}}」{{if .Roles}} 角色：{{join .Roles "、"}}{{end}}{{if .PrometheusLabels}} Prometheus 标签：{{.PrometheusLabels}}{{end}}{{if .LogLabels}} 日志标签：{{.LogLabels}}{{end}}
@@ -38,6 +38,10 @@
 {{- range .Disabled}}
   - {{.}}
 {{- end}}
+{{- end}}
+{{- if .Catalog}}
+
+{{template "agent/tool-catalog.tmpl" .}}
 {{- end}}
 {{- if or .OtherEnvs .Isolated}}
 

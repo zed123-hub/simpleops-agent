@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { exportDevDocs, getDevDocs, type DevDocs } from '../../api/devworks'
 import type { Scope } from '../../api/types'
 import { t } from '../../shared/i18n'
+import { openKnowledgeDocument } from '../../shared/knowledgeLink'
 import { formatTime } from '../../shared/markdown'
 import { isAdmin } from '../../shared/me'
 import { toast } from '../../shared/toast'
@@ -57,8 +58,6 @@ async function exportZip() {
   }
 }
 
-const openDoc = (id: number) => (window.location.hash = `#/knowledge/${id}`)
-
 function onLayoutSaved() {
   showLayout.value = false
   refresh()
@@ -97,7 +96,7 @@ function onLayoutSaved() {
             <tbody>
               <tr v-for="doc in cat.documents" :key="doc.id">
                 <td class="wide">
-                  <a href="#" class="title" @click.prevent="openDoc(doc.id)">{{ doc.title }}</a>
+                  <a href="#" class="title" @click.prevent="openKnowledgeDocument(doc.id)">{{ doc.title }}</a>
                   <div class="muted small">{{ doc.note || t('（没有版本说明）') }}</div>
                 </td>
                 <td class="nowrap small">{{ t('第 {v} 版', { v: doc.version }) }}</td>
@@ -117,7 +116,7 @@ function onLayoutSaved() {
             <tbody>
               <tr v-for="doc in docs.other" :key="doc.id">
                 <td class="wide">
-                  <a href="#" class="title" @click.prevent="openDoc(doc.id)">{{ doc.title }}</a>
+                  <a href="#" class="title" @click.prevent="openKnowledgeDocument(doc.id)">{{ doc.title }}</a>
                   <div class="muted small">{{ doc.note }}</div>
                 </td>
                 <td class="nowrap small">{{ t('第 {v} 版', { v: doc.version }) }}</td>

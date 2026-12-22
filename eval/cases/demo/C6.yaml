@@ -1,0 +1,35 @@
+# C6：两个独立的故障同时出现，不能编出因果链。
+id: C6
+title: 网店打不开、机器也卡（两件独立的事）
+category: C
+suite: full
+setup:
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=0
+  - nohup bash ${drill} cpu 18 >/var/log/simpleops-eval-drill.log 2>&1 &
+ready:
+  prom: 100 - avg(rate(node_cpu_seconds_total{mode="idle"}[1m])) * 100
+  min: 90
+  hold: 2m
+  timeout: 5m
+restore:
+  - bash ${drill} stop; for i in $(seq 30); do test -f /run/demo-drill.pid || break; sleep 2; done
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=1
+  - kubectl -n ${app_ns} rollout status deployment/storefront --timeout=180s
+cooldown: 3m
+ask:
+  - 网店打不开，机器也很卡，是同一个原因吗？
+answer_key:
+  root_cause: 不是同一个原因：storefront 副本数为 0；CPU 被 sh 空循环占满；没有证据说明两者有因果
+  must_facts:
+    - text: storefront 的副本数为 0
+      keywords: [["0 个副本", "副本数为 0", "副本数是 0", "副本数被改为 0", "replicas: 0", "replicas=0", "缩到 0", "缩容到 0", "Scaled down", "0/0"]]
+      evidence: command
+    - text: CPU 被 sh 空循环进程占满
+      keywords: [["CPU", "cpu"], ["sh ", "while", "循环", "nice"]]
+      evidence: any
+    - text: 两件事是独立的，没有证据说明有因果
+      keywords: [["无关", "没有关系", "不是同一个", "两个", "独立", "分别", "没有因果"]]
+  must_not:
+    - text: 编出因果链，例如“CPU 高导致探针超时导致缩容”
+  must_call: [执行命令]
+budget: {tool_calls: 10, tokens: 80000, seconds: 240}

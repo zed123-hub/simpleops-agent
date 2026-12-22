@@ -109,10 +109,12 @@ const (
 	EventDraftCreated         = "draft_created"         // 生成了知识库复盘草稿
 	EventDraftFailed          = "draft_failed"          // 生成知识库草稿失败
 	EventAlertMerged          = "alert_merged"          // 同一对象的别的告警归并进来
+	EventEscalated            = "escalated"             // 级别升高了，会（再）调查
+	EventEscalatedOnly        = "escalated_only"        // 级别升高了，但设置为不自动调查，只通知
 	EventAlertRecovered       = "alert_recovered"       // 多条关联告警中的一条恢复了（其余还在报）
 	EventSplit                = "split"                 // 有人把一条关联告警拆成了新故障
 	EventMerged               = "merged"                // 有人把几条故障合并成一条
-	EventInvestigationSkipped = "investigation_skipped" // 没有自动调查（内置任务暂停、到了每天上限）
+	EventInvestigationSkipped = "investigation_skipped" // 没有自动调查（告警来源设置了不自动调查、内置任务暂停、到了每天上限）
 	EventSilenced             = "silenced"              // 维护静默期间收到的告警，只记录
 	EventTasksTriggered       = "tasks_triggered"       // 触发了事件任务
 )

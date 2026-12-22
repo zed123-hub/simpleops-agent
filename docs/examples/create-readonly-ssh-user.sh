@@ -33,12 +33,15 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-# 1. 创建账号（已存在则跳过）。
+# 1. 创建账号（已存在就沿用，不动它的密码）。
 if ! id "$USER_NAME" >/dev/null 2>&1; then
   useradd --create-home --shell /bin/bash --comment "SimpleOps read-only" "$USER_NAME"
+  # 密码设成“*”：任何密码都登录不了，只能用密钥。不用 passwd -l：锁定的账号在 sshd 设了 UsePAM no 时连密钥也登录不了。
+  usermod -p '*' "$USER_NAME"
   echo "已创建账号 $USER_NAME"
+else
+  echo "账号 $USER_NAME 已经有了，沿用，不改它的密码"
 fi
-passwd -l "$USER_NAME" >/dev/null   # 锁定密码，只允许密钥登录
 
 # 2. 允许读取系统日志。
 if getent group systemd-journal >/dev/null; then

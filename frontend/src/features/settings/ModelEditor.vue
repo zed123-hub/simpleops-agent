@@ -1,6 +1,7 @@
 <!--
   新增 / 编辑一个模型（弹窗）。
-    - 版本可以从推荐列表里选，也可以点“获取模型列表”从厂商实时拉取，或者直接手动填写；
+    - 版本以厂商那边为准：选好厂商、填好 key 时自动取模型列表（先问厂商，取不到读公开模型目录 models.dev），
+      列出能对话的模型、新的在前，点一下填入；两边都取不到时才列内置的几个常用版本；也可以直接手填；
     - “测试连接”真实调用一次模型；“保存”会先测试，通过后才保存，立即生效（不用重启）；
     - 本地开源模型（Ollama、vLLM 等）单独一组：key 可以不填；测试时后端会查服务的上下文长度和模型能力，
       太小不让保存，查到的长度填进“高级 › 上下文长度”一起保存（查不到时可以手填）；
@@ -13,7 +14,7 @@
 import type { ModelRuntimeInfo } from '../../api/types'
 import { computed, onMounted, ref, watch } from 'vue'
 import { createModelProfile, listProviders, listRemoteModels, testModelSettings, updateModelProfile } from '../../api/endpoints'
-import type { ModelProfile, ModelRequest, ModelTestResult, Provider } from '../../api/types'
+import type { ModelList, ModelProfile, ModelRequest, ModelTestResult, Provider } from '../../api/types'
 import { t, tb } from '../../shared/i18n'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
@@ -37,9 +38,14 @@ const api = ref(props.profile?.api ?? '')
 const makeDefault = ref(!!props.inline)
 /** 上下文长度（token）：本地模型测试时自动填；空表示不知道 */
 const contextWindow = ref<number | ''>(props.profile?.context_window || '')
-const remoteModels = ref<string[]>([])
+/** 取到的模型列表；null 表示还没取到（没取过、正在取或取失败），这时列内置的常用版本 */
+const modelList = ref<ModelList | null>(null)
+const listError = ref('')
+const listing = ref(false)
+/** 模型列表默认只列最新的几个，点“全部”展开 */
+const showAllModels = ref(false)
 const showAdvanced = ref(false)
-const busy = ref<'' | 'test' | 'save' | 'list'>('')
+const busy = ref<'' | 'test' | 'save'>('')
 const result = ref<ModelTestResult | null>(null)
 const error = ref('')
 
@@ -59,19 +65,81 @@ const reusableFrom = computed(() => {
   const candidates = props.profile ? [props.profile, ...props.others] : props.others
   return candidates.find((p) => p.api_key_set && normalize(p.base_url) === url) ?? null
 })
-const modelOptions = computed(() => {
-  const ids = new Set((provider.value?.models ?? []).map((m) => m.id))
-  return [
-    ...(provider.value?.models ?? []).map((m) => ({ id: m.id, label: t('{label}（{id}）', { label: m.label, id: m.id }) + (m.note ? ' — ' + m.note : '') })),
-    ...remoteModels.value.filter((id) => !ids.has(id)).map((id) => ({ id, label: id })),
-  ]
+const FEW_MODELS = 8
+const listedModels = computed(() => {
+  const all = modelList.value?.models ?? []
+  return showAllModels.value ? all : all.slice(0, FEW_MODELS)
 })
+const moreModels = computed(() => Math.max(0, (modelList.value?.models.length ?? 0) - FEW_MODELS) + (modelList.value?.others?.length ?? 0))
+/** 填的模型名不在厂商的列表里（大小写、横线写错最常见）。公开目录可能比厂商晚几天，不提醒 */
+const notInVendorList = computed(() => {
+  const list = modelList.value
+  const id = model.value.trim()
+  if (!list || list.source !== 'vendor' || !id) return false
+  return !list.models.some((m) => m.id === id) && !(list.others ?? []).includes(id)
+})
+/** 填错的名字在列表里最像的那个（只差大小写、空格、横线），给出“是不是 xxx”一键改正 */
+const suggestedID = computed(() => {
+  if (!notInVendorList.value || !modelList.value) return ''
+  const norm = (v: string) => v.toLowerCase().replace(/[\s_-]/g, '')
+  const want = norm(model.value)
+  return modelList.value.models.find((m) => norm(m.id) === want)?.id ?? ''
+})
+/** 输入框的下拉提示：取到的列表 + 内置常用版本 */
+const modelOptions = computed(() => {
+  const seen = new Set<string>()
+  const out: { id: string; label: string }[] = []
+  for (const m of modelList.value?.models ?? []) {
+    seen.add(m.id)
+    out.push({ id: m.id, label: m.name && m.name !== m.id ? m.name : '' })
+  }
+  for (const m of provider.value?.models ?? []) {
+    if (!seen.has(m.id)) out.push({ id: m.id, label: m.label + (m.note ? ' — ' + m.note : '') })
+    seen.add(m.id)
+  }
+  for (const id of modelList.value?.others ?? []) if (!seen.has(id)) out.push({ id, label: '' })
+  return out
+})
+
+/** 上一次取列表用的厂商、地址和 key：没变就不重复取 */
+let listedFor = ''
+let listTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 取模型列表。force 为 false 时，厂商、地址、key 和上次一样就不再取（换厂商、填完 key 时自动调用） */
+async function fetchModelList(force = false) {
+  if (!providerId.value || isDemo.value) return
+  const key = [providerId.value, baseURL.value.trim(), apiKey.value.trim(), props.profile?.id ?? 0].join('|')
+  if (!force && key === listedFor) return
+  listedFor = key
+  listing.value = true
+  listError.value = ''
+  try {
+    const list = await listRemoteModels({ ...buildRequest(), model: '' })
+    if (key !== listedFor) return // 取的时候又换了厂商或 key，以最新的为准
+    modelList.value = list.models.length || list.others?.length ? list : null
+    showAllModels.value = false
+    if (!modelList.value) listError.value = t('厂商没有返回任何模型')
+  } catch (e) {
+    if (key !== listedFor) return
+    modelList.value = null
+    listError.value = tb((e as Error).message)
+  } finally {
+    if (key === listedFor) listing.value = false
+  }
+}
+
+/** 换厂商、改地址时稍等一下再取，连着改只取一次 */
+function fetchModelListSoon() {
+  clearTimeout(listTimer)
+  listTimer = setTimeout(() => void fetchModelList(), 400)
+}
 
 onMounted(async () => {
   try {
     providers.value = (await listProviders()).providers
     // 新增时默认选第一个厂商，并填上它的默认设置。
     if (!providerId.value && providers.value.length) applyProvider(providers.value[0].id)
+    else void fetchModelList() // 编辑已有的模型：用它保存的 key 取列表
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -90,8 +158,11 @@ function applyProvider(id: string) {
   extraText.value = p?.extra_fields ? JSON.stringify(p.extra_fields, null, 2) : ''
   api.value = ''
   contextWindow.value = ''
-  remoteModels.value = []
+  modelList.value = null
+  listError.value = ''
+  showAllModels.value = false
   result.value = null
+  fetchModelListSoon()
 }
 
 function normalize(url: string) {
@@ -135,7 +206,7 @@ function runtimeText(info: ModelRuntimeInfo) {
   return parts.join(t('；'))
 }
 
-async function run(kind: 'test' | 'save' | 'list') {
+async function run(kind: 'test' | 'save') {
   error.value = ''
   result.value = null
   busy.value = kind
@@ -151,9 +222,6 @@ async function run(kind: 'test' | 'save' | 'list') {
       }
       // 本地模型：查到的上下文长度填进“高级”，保存时一并提交。
       if (result.value.ok && result.value.context_window) contextWindow.value = result.value.context_window
-    } else if (kind === 'list') {
-      remoteModels.value = (await listRemoteModels(req)).models
-      if (!remoteModels.value.length) error.value = t('厂商没有返回任何模型')
     } else {
       // 嵌在引导里时先测试一次：把模型自己的回复给人看，测试没通过就不保存。
       let reply = ''
@@ -207,16 +275,55 @@ async function run(kind: 'test' | 'save' | 'list') {
           <datalist id="model-options">
             <option v-for="m in modelOptions" :key="m.id" :value="m.id">{{ m.label }}</option>
           </datalist>
-          <button :disabled="busy !== ''" :title="t('用下面的地址和 key 从厂商获取可用模型')" @click="run('list')">
-            <Icon name="refresh" :size="14" /> {{ busy === 'list' ? t('获取中…') : t('获取模型列表') }}
+          <button :disabled="listing" :title="t('重新向厂商取一次模型列表')" @click="fetchModelList(true)">
+            <Icon name="refresh" :size="14" /> {{ listing ? t('获取中…') : t('获取模型列表') }}
           </button>
         </div>
       </label>
-      <div v-if="provider?.models.length" class="presets">
-        <button v-for="m in provider.models" :key="m.id" class="chip small" :class="{ active: model === m.id }" :title="m.note" @click="model = m.id">
-          {{ m.label }}
-        </button>
-      </div>
+      <p v-if="notInVendorList" class="small warn-line">
+        <template v-if="suggestedID">
+          {{ t('厂商的模型列表里没有“{id}”，模型名区分大小写。', { id: model.trim() }) }}
+          <button class="plain small fix" @click="model = suggestedID">{{ t('改成 {id}', { id: suggestedID }) }}</button>
+        </template>
+        <template v-else>{{ t('厂商的模型列表里没有“{id}”，检查一下拼写（区分大小写）', { id: model.trim() }) }}</template>
+      </p>
+      <!-- 取到列表：以它为准；取不到才列内置的常用版本 -->
+      <template v-if="modelList">
+        <p class="muted small list-title">
+          <template v-if="modelList.source === 'vendor'">{{ t('厂商现有的模型（新的在前），点一下填入：') }}</template>
+          <template v-else>{{ t('没问到厂商：{reason}。先按公开模型目录 models.dev 列出，点一下填入：', { reason: tb(modelList.vendor_error ?? '') }) }}</template>
+        </p>
+        <div class="presets models">
+          <button
+            v-for="m in listedModels"
+            :key="m.id"
+            class="chip small"
+            :class="{ active: model === m.id, dim: m.no_tools }"
+            :title="[m.name && m.name !== m.id ? m.name : '', m.released ? t('发布于 {date}', { date: m.released }) : '', m.no_tools ? t('公开目录里标着不支持调用工具，Agent 用不了') : ''].filter(Boolean).join(' · ')"
+            @click="model = m.id"
+          >
+            {{ m.id }}
+          </button>
+          <button v-if="moreModels && !showAllModels" class="plain small more" @click="showAllModels = true">{{ t('全部（还有 {n} 个）', { n: moreModels }) }}</button>
+        </div>
+        <template v-if="showAllModels && modelList.others?.length">
+          <p class="muted small list-title">{{ t('不能用来对话的（向量、语音、画图等）：') }}</p>
+          <div class="presets models">
+            <button v-for="id in modelList.others" :key="id" class="chip small dim" :class="{ active: model === id }" @click="model = id">{{ id }}</button>
+          </div>
+        </template>
+        <button v-if="showAllModels" class="plain small more" @click="showAllModels = false">{{ t('收起') }}</button>
+      </template>
+      <template v-else>
+        <div v-if="provider?.models.length" class="presets">
+          <button v-for="m in provider.models" :key="m.id" class="chip small" :class="{ active: model === m.id }" :title="m.note" @click="model = m.id">
+            {{ m.label }}
+          </button>
+        </div>
+        <p v-if="listing" class="muted small list-title">{{ t('正在取模型列表…') }}</p>
+        <p v-else-if="listError" class="muted small list-title">{{ t('没取到模型列表：{error}。先列内置的常用版本，也可以直接填模型名。', { error: listError }) }}</p>
+        <p v-else-if="provider?.needs_key && !apiKey.trim() && !reusableFrom" class="muted small list-title">{{ t('填好 API Key 后会自动取这家现有的模型') }}</p>
+      </template>
 
       <label class="field">
         <span class="key-label">
@@ -226,6 +333,7 @@ async function run(kind: 'test' | 'save' | 'list') {
         <input
           v-model="apiKey"
           type="password"
+          @change="fetchModelList()"
           autocomplete="off"
           :placeholder="
             reusableFrom
@@ -247,7 +355,7 @@ async function run(kind: 'test' | 'save' | 'list') {
       <template v-if="showAdvanced">
         <label class="field">
           <span>{{ t('接口地址') }} <HelpTip :text="modelFormHelp.baseURL" /></span>
-          <input v-model="baseURL" :placeholder="provider?.base_url || 'https://…/v1'" />
+          <input v-model="baseURL" :placeholder="provider?.base_url || 'https://…/v1'" @change="fetchModelListSoon()" />
         </label>
         <label class="field">
           <span>{{ t('接口') }} <HelpTip :text="modelFormHelp.api" /></span>
@@ -297,6 +405,12 @@ async function run(kind: 'test' | 'save' | 'list') {
 .note .inline, .key-label .inline { display: inline-block; vertical-align: -1px; }
 .key-label a { margin-left: 8px; font-size: 12px; }
 .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.presets.models { max-height: 156px; overflow-y: auto; align-items: center; }
+.list-title { margin: 8px 0 0; }
+.chip.dim { opacity: 0.6; }
+.more { padding: 3px 6px; color: var(--color-accent); }
+.warn-line { margin: 5px 0 0; color: var(--color-empty); }
+.warn-line .fix { padding: 0 4px; color: var(--color-accent); }
 .chip { padding: 3px 10px; border-radius: 999px; font-size: 12px; }
 .chip.active { border-color: var(--color-accent); color: var(--color-accent); background: var(--color-accent-soft); }
 .advanced { margin-top: 12px; padding: 3px 4px; margin-left: -4px; color: var(--color-text-muted); }

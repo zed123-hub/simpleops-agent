@@ -23,9 +23,39 @@ type SourceReport struct {
 	// KnowledgeUnchecked 为 true 表示答复说了“知识库里没有”，但本轮并没有检索知识库。
 	// 页面在答复下面提示“这个结论没查知识库”，给“查知识库再答”按钮，点了才再问一次。
 	KnowledgeUnchecked bool `json:"knowledge_unchecked,omitempty"`
+	// Truncated 为 true 表示答复写到了模型一次能输出的长度上限，后面没写完。页面给“接着写”按钮。
+	Truncated bool `json:"truncated,omitempty"`
 	// Skills 是本轮用到的技能（运维人员写的排查步骤）。技能是“怎么查”的思路，不是事实来源，
 	// 所以单独列出、不占 E 编号；只用了技能而没有任何查询时，来源仍然是“未知”。
 	Skills []SkillUse `json:"skills,omitempty"`
+	// Tools 是接的 MCP 工具多、只给模型一份目录时（rc.12 按需带工具说明），本轮带了完整说明的工具：
+	// 开头预选的（为什么选它）和查的过程中模型自己加载的。和技能一样不是事实来源，单独列出。没启用目录时为空。
+	Tools []ToolUse `json:"tools,omitempty"`
+	// Memories 是答复里用 [M编号] 引用了的提问人的个人记忆（chat/usermemory.go 核对过是他自己现在还算数的）。
+	// 记忆是他说过的线索，不是证据：不占 E 编号，只引用记忆、没查任何东西时来源仍然是“未知”。
+	Memories []MemoryUse `json:"memories,omitempty"`
+}
+
+// MemoryUse 是答复引用的一条个人记忆，存的是答复那一刻的内容。
+type MemoryUse struct {
+	ID      uint   `json:"id"`
+	Kind    string `json:"kind"`
+	Content string `json:"content"`
+}
+
+// 工具是怎么带上的（ToolUse.How）。
+const (
+	ToolFromSkill   = "skill"   // 技能正文里提到的
+	ToolFromLearned = "learned" // 按过去同类调查学到的（toolhabit 包）
+	ToolFromLoaded  = "loaded"  // 查的过程中模型从目录里加载的
+)
+
+// ToolUse 是本轮带了完整说明的一个工具。
+type ToolUse struct {
+	Name  string `json:"name"`          // 交给模型的工具名，例如 mcp_k8s__pods_get
+	Label string `json:"label"`         // 显示名，例如“Kubernetes：pods_get”
+	How   string `json:"how"`           // 取值见上面的 ToolFrom* 常量
+	Why   string `json:"why,omitempty"` // 补充说明，例如“技能「Pod 反复重启」”“同类告警的调查引用过 3 次”
 }
 
 // 技能的来历（SkillUse.How）。

@@ -313,6 +313,9 @@ func TestBuiltinInvestigation(t *testing.T) {
 	b := items[0].Task
 
 	ev := Event{Kind: EventIncidentNew, Ref: "incident:3", Title: "故障 #3「端口不通」（严重）", AlertName: "PortDown", Severity: "critical"}
+	if why := env.svc.InvestigationLimitReached(ctx, env.scope); why != "" {
+		t.Errorf("次数没用完：%s", why)
+	}
 	plan, err := env.svc.BeginInvestigation(ctx, env.scope, ev, "故障 #3：自动调查", false, "")
 	if err != nil || !plan.Allowed || plan.RunID == 0 || plan.Limits.MaxIterations != 12 || plan.Timeout != 10*time.Minute {
 		t.Fatalf("启用时应能调查：%+v %v", plan, err)
@@ -330,6 +333,15 @@ func TestBuiltinInvestigation(t *testing.T) {
 	if err != nil || updated.Name != investigationName || updated.MaxIterations != 6 || updated.MaxTokens != 30000 || updated.DailyLimit != 2 {
 		t.Fatalf("内置任务只改上限：%+v %v", updated, err)
 	}
+	// token 上限：不填保持现在的值，-1（页面上留空）= 不限、存成 0，调查按不限 token 跑，轮数照旧
+	in.MaxTokens = 0
+	if kept, err := env.svc.Update(ctx, b.ID, in, "admin"); err != nil || kept.MaxTokens != 30000 {
+		t.Fatalf("没填 token 上限应保持 3 万：%+v %v", kept, err)
+	}
+	in.MaxTokens = unlimitedTokens
+	if free, err := env.svc.Update(ctx, b.ID, in, "admin"); err != nil || free.MaxTokens != 0 {
+		t.Fatalf("留空应存成不限：%+v %v", free, err)
+	}
 	if _, err := env.svc.Delete(ctx, b.ID); !errors.Is(err, ErrState) {
 		t.Errorf("内置任务不能删：%v", err)
 	}
@@ -341,12 +353,16 @@ func TestBuiltinInvestigation(t *testing.T) {
 	}
 
 	// 每天上限 2：再自动调查一次可以，第三次记“没执行”
-	if plan, _ := env.svc.BeginInvestigation(ctx, env.scope, ev, "x", false, ""); !plan.Allowed || plan.Limits.MaxIterations != 6 {
-		t.Fatalf("第二次应能调查，用新上限：%+v", plan)
+	if plan, _ := env.svc.BeginInvestigation(ctx, env.scope, ev, "x", false, ""); !plan.Allowed || plan.Limits.MaxIterations != 6 || plan.Limits.MaxTokens != 0 {
+		t.Fatalf("第二次应能调查，用新上限（6 轮、不限 token）：%+v", plan)
 	}
+	usedUp := env.svc.InvestigationLimitReached(ctx, env.scope)
 	plan, _ = env.svc.BeginInvestigation(ctx, env.scope, Event{Kind: EventIncidentNew, Ref: "incident:4"}, "x", false, "")
 	if plan.Allowed || !strings.Contains(plan.Reason, "每天最多 2 次") {
 		t.Fatalf("到了每天上限不调查：%+v", plan)
+	}
+	if usedUp != plan.Reason {
+		t.Errorf("“新故障”通知里写的原因应和不调查的原因一样：%q / %q", usedUp, plan.Reason)
 	}
 	runs, _ := env.svc.Runs(ctx, b.ID)
 	if runs[0].Status != RunSkipped || runs[1].Status != RunRunning {

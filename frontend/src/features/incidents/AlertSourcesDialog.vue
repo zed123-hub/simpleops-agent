@@ -1,6 +1,6 @@
 <!--
   “告警接入”说明：这个环境登记了哪些告警来源、推送地址是什么、故障通知发到哪里。
-  令牌不在网页上显示（由项目管理者在服务器上生成并分别交给监控系统和 Agent）。
+  令牌不在网页上显示（由项目管理者生成，分别交给监控系统和 Agent）。
   通知：按环境的通知规则（资源管理 › 环境卡片），这里只读显示每种事件发到哪里。
 -->
 <script setup lang="ts">
@@ -27,7 +27,6 @@ const eventNames: { id: NotifyEventId; name: string }[] = [
   { id: 'investigated', name: t('调查完成') },
   { id: 'investigated_manual', name: t('手动调查完成') },
   { id: 'resolved', name: t('已解决') },
-  { id: 'task_result', name: t('任务结果') },
 ]
 const loaded = ref(false)
 const error = ref('')
@@ -80,7 +79,7 @@ async function copy(text: string) {
       </div>
     </div>
     <p v-else-if="loaded" class="muted">
-      {{ t('这个环境还没有登记告警来源。在“资源管理”里给环境加上') }} <code>alert_sources</code>{{ t('（每项写 id、type、name、token_ref）， 再把推送地址和令牌配置到监控系统里。') }}
+      {{ t('这个环境还没有登记告警来源。在“资源管理 › 告警来源”里点“新增告警来源”，再把推送地址和令牌配置到监控系统里。') }}
     </p>
 
     <h4>{{ t('故障通知') }}</h4>

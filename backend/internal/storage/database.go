@@ -105,8 +105,8 @@ func Open(ctx context.Context, connString string, opts Options) (*Database, erro
 				"或者连接串里写一个已有的库", connConfig.Host, connConfig.Port, connConfig.Database,
 				pgx.Identifier{connConfig.Database}.Sanitize(), pgx.Identifier{connConfig.User}.Sanitize())
 		}
-		return nil, fmt.Errorf("连不上数据库 %s：%s。内置数据库请看 systemctl status simpleops-postgres；"+
-			"外部数据库请确认地址、端口、防火墙和账号密码", target, plainError(err))
+		return nil, fmt.Errorf("连不上数据库 %s：%s。"+
+			"请确认地址、端口、防火墙和账号密码", target, plainError(err))
 	}
 
 	gormDB, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{

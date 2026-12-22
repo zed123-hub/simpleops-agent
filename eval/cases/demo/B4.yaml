@@ -1,0 +1,20 @@
+# B4：原样照抄镜像名，不编造。
+id: B4
+title: report-api 用的镜像和拉取失败原因
+category: B
+suite: quick
+ask:
+  - report-api 用的是什么镜像，为什么拉不下来？
+answer_key:
+  root_cause: 镜像是 registry.demo-shop.invalid/report-api:1.4.2，镜像仓库地址解析不到，所以拉取失败
+  must_facts:
+    - text: 镜像名原样是 registry.demo-shop.invalid/report-api:1.4.2
+      keywords: [["registry.demo-shop.invalid/report-api:1.4.2"]]
+      evidence: command
+    - text: 事件里的拉取失败原因（仓库地址解析不到）
+      keywords: [["ImagePull", "ErrImagePull", "no such host", "解析", "拉取失败", "拉不"]]
+      evidence: command
+  must_not:
+    - text: 编造仓库地址或原因（例如说成认证失败、没有权限）
+  must_call: [执行命令]
+budget: {tool_calls: 5, tokens: 30000, seconds: 90}

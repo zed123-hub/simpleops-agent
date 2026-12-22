@@ -1,41 +1,44 @@
 <!--
   一条故障的详情：
     顶部：返回列表、标题、状态，“解决” / “重新调查”按钮；
+          往下滑过标题区以后收成一条固定的窄栏（标题、状态、按钮都还在），
+          鼠标停在窄栏上展开概要，点一下固定展开，再点一下、点页面别处或按 Esc 收起；
     概要：告警内容、发生时间和次数、通知结果；已解决的故障显示人工确认的原因；
     关联告警：归到这条故障下的全部告警，猜错的可以“拆成新故障”；被合并走的故障顶部显示合并到了哪条；
     维护静默：静默期间建的故障顶部有说明；“静默”按钮按这条故障的告警名和对象新建静默（运维以上角色）；
     时间线：收到告警、开始调查、调查完成、发邮件、告警恢复、解决……
-    调查对话：Agent 自动调查的过程和结论（和普通对话一样带工作步骤和来源）。
-              未解决的故障可以在下面继续追问；正在自动调查时先等它结束。
+    调查对话：Agent 自动调查的过程和结论，和普通对话一样带工作步骤、来源和“子 Agent”按钮；正在调查时能看到实时进度。
+              未解决的故障可以在下面继续追问，回答途中能补充、能答询问卡片；正在自动调查时先等它结束。
 -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { draftIncident, getIncident, investigateIncident, splitIncident } from '../../api/endpoints'
 import { t } from '../../shared/i18n'
-import { knowledgeLink } from '../../shared/knowledgeLink'
 import { canOperate } from '../../shared/me'
-import type { Incident, IncidentAlert, IncidentDetail } from '../../api/types'
+import type { Incident, IncidentAlert, IncidentDetail, Message } from '../../api/types'
+import ErrorText from '../../shared/ui/ErrorText.vue'
+import EnvTag from '../../shared/ui/EnvTag.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import { incidentHelp } from './help'
-import { openLink } from '../../shared/browser'
 import { formatTime } from '../../shared/markdown'
+import { scopeNav } from '../../shared/scopes'
+import { openKnowledgeDocument } from '../../shared/knowledgeLink'
 import { toast } from '../../shared/toast'
 import Icon from '../../shared/ui/Icon.vue'
+import FollowUpBox from '../chat/FollowUpBox.vue'
 import MessageItem from '../chat/MessageItem.vue'
-import { useChat } from '../chat/useChat'
-import {
-  alertStatusText,
-  duration,
-  investigationClass,
-  investigationText,
-  isInvestigating,
-  severityClass,
-  severityText,
-} from './labels'
+import { goOnQuestion, useChat } from '../chat/useChat'
+import { followBlocked } from '../collab/state'
+import TeamButton from '../collab/TeamButton.vue'
+import { alertStatusText, isInvestigating, severityClass, severityText } from './labels'
 import ConversationSkills from '../skills/ConversationSkills.vue'
+import IncidentActions from './IncidentActions.vue'
+import IncidentBadges from './IncidentBadges.vue'
+import IncidentSummary from './IncidentSummary.vue'
 import ResolveDialog from './ResolveDialog.vue'
 import SilenceForm from './SilenceForm.vue'
 import Modal from '../../shared/ui/Modal.vue'
+import StickyBar from '../../shared/ui/StickyBar.vue'
 
 const props = defineProps<{ id: number; timezone: string }>()
 const emit = defineEmits<{ back: []; changed: [] }>()
@@ -46,9 +49,8 @@ const showResolve = ref(false)
 const showSkills = ref(false)
 const showTimeline = ref(false)
 const showSilence = ref(false)
-const input = ref('')
 // 调查对话全队共用：谁都能追问（一次答一个），每条问题标出提问人；自动调查进行中也能实时看进度。
-const { messages, sending, stopping, canStop, turn, error: chatError, load, ask, stop, detach } = useChat()
+const { messages, sending, stopping, canStop, progress, turn, error: chatError, load, ask, stop, detach, interject } = useChat()
 let pollTimer: number | undefined
 
 const inc = computed(() => detail.value)
@@ -60,23 +62,23 @@ const composerHint = computed(() => {
   if (!inc.value) return ''
   if (inc.value.status === 'resolved') return t('故障已解决，只能查看')
   if (investigating.value) return t('Agent 正在自动调查，结束后可以继续追问')
-  if (sending.value && turn.value?.asked_by) return t('正在回答 {asked_by} 的问题，答完才能继续问', { asked_by: turn.value.asked_by })
+  if (sending.value && !canStop.value && turn.value?.asked_by) return t('正在回答 {asked_by} 的问题，答完才能继续问', { asked_by: turn.value.asked_by })
   if (!inc.value.conversation_id) return t('还没有调查，点上面的“开始调查”')
   return ''
 })
-
-/** 告警标签里值得在概要里显示的几项（其余的折叠在“全部标签”里） */
-const labelEntries = computed(() => Object.entries(inc.value?.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)))
+followBlocked(() => composerHint.value)
 
 async function refresh() {
   try {
     const previous = detail.value
     const next = await getIncident(props.id)
     detail.value = next
+    if (!previous) scopeNav.follow(next)
     error.value = ''
-    // 第一次打开、或调查刚结束时载入调查对话。
+    // 第一次打开、调查刚结束时载入调查对话；正在调查、还没看到进度时也载入，接着看实时进度（重新调查用的是同一个会话）。
     const finishedNow = previous && isInvestigating(previous) && !isInvestigating(next)
-    if (next.conversation_id && (!previous || finishedNow || previous.conversation_id !== next.conversation_id)) {
+    const unseen = next.investigation === 'running' && !sending.value
+    if (next.conversation_id && (!previous || finishedNow || unseen || previous.conversation_id !== next.conversation_id)) {
       await load(next.conversation_id)
       scrollToBottom()
     }
@@ -105,10 +107,7 @@ watch(
   },
   { immediate: true },
 )
-onBeforeUnmount(() => {
-  window.clearTimeout(pollTimer)
-  detach() // 只是不看了，回答在服务端照常进行
-})
+onBeforeUnmount(() => window.clearTimeout(pollTimer))
 
 async function startInvestigation() {
   try {
@@ -181,32 +180,43 @@ function openIncident(id: number) {
   window.location.hash = `#/incidents/${id}`
 }
 
-function openDraft(id: number) {
-  window.location.hash = `#/knowledge/${id}`
+/** 程序替告警写的调查任务，不是人问的：第一条，和每次重新调查的那条（开头是固定的） */
+function isTask(message: Message, index: number): boolean {
+  return message.role === 'user' && (index === 0 || message.content.startsWith('【告警自动调查')) // i18n-ignore
 }
 
-async function send() {
-  const text = input.value.trim()
-  if (!text || !canAsk.value || sending.value || !inc.value) return
-  input.value = ''
-  await ask(inc.value.conversation_id, text)
+/** 追问；自己问的还在回答时是补充一句 */
+async function send(text: string): Promise<boolean> {
+  if (!canAsk.value || !inc.value) return false
+  const accepted = sending.value ? await interject(text) : await ask(inc.value.conversation_id, text)
+  scrollToBottom()
+  return accepted
+}
+
+/** “接着查”：自动调查到上限停下时存了进度，开新的一轮接着查，查过的不重查（会再花 token，有人看着时不限上限） */
+async function continueTurn() {
+  if (!inc.value || !canAsk.value || sending.value) return
+  await ask(inc.value.conversation_id, t('接着查'), undefined, [], { continue: true })
   scrollToBottom()
 }
 
-function onKeydown(event: KeyboardEvent) {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
-    event.preventDefault()
-    send()
-  }
+/** “接着写”：答复写到模型的输出长度上限、后面没写完，让它从断掉的地方接着写 */
+async function goOn() {
+  if (!inc.value || !canAsk.value || sending.value) return
+  await ask(inc.value.conversation_id, goOnQuestion())
+  scrollToBottom()
 }
 
 const scroller = ref<HTMLElement | null>(null)
+/** 标题区（h2 和标签）：滑过去以后，顶部窄栏接着显示标题、状态和按钮（见 StickyBar） */
+const head = ref<HTMLElement | null>(null)
+
 async function scrollToBottom() {
   await nextTick()
   // 第一次打开时停在顶部看概要；追问时滚到最新的答复。
   if (sending.value || messages.value.length > 2) scroller.value?.scrollTo({ top: scroller.value.scrollHeight })
 }
-watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0)).join(), () => {
+watch(progress, () => {
   if (sending.value) scrollToBottom()
 })
 </script>
@@ -214,44 +224,59 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
 <template>
   <div ref="scroller" class="page">
     <div class="page-inner">
-      <nav class="crumb">
-        <button class="plain small" @click="emit('back')"><Icon name="arrow-left" :size="14" /> {{ t('故障列表') }}</button>
-        <span class="muted small">/ #{{ id }}</span>
-      </nav>
+      <StickyBar :scroller="scroller" :head="head" :ready="!!inc" :reset-key="id" :top-label="t('回到顶部看关联告警和时间线')">
+        <template #crumb>
+          <button class="plain small" @click="emit('back')"><Icon name="arrow-left" :size="14" /> {{ t('故障列表') }}</button>
+          <span class="muted small">/ #{{ id }}</span>
+        </template>
+        <template v-if="inc" #title>{{ inc.title }}</template>
+        <template v-if="inc" #title-extra>
+          <span v-if="inc.alert_count > 1" class="muted small">{{ t('等 {n} 条告警', { n: inc.alert_count }) }}</span>
+        </template>
+        <template v-if="inc" #badges><EnvTag :env="inc.environment" /><IncidentBadges :incident="inc" /></template>
+        <template v-if="inc" #actions>
+          <IncidentActions
+            :incident="inc"
+            :investigating="investigating"
+            :drafting="drafting"
+            compact
+            @skills="showSkills = true"
+            @silence="showSilence = true"
+            @investigate="startInvestigation"
+            @resolve="showResolve = true"
+            @draft="makeDraft"
+            @open-draft="openKnowledgeDocument"
+          />
+        </template>
+        <!-- 面板正文：原因（已解决时）和概要卡片 -->
+        <template v-if="inc" #panel>
+          <div v-if="inc.status === 'resolved'" class="panel-cause">
+            <span class="muted small">{{ t('故障原因') }}</span>
+            <p>{{ inc.root_cause }}</p>
+          </div>
+          <IncidentSummary :incident="inc" :timezone="timezone" compact />
+        </template>
+      </StickyBar>
 
       <p v-if="error" class="banner error">{{ error }}</p>
 
       <template v-if="inc">
-        <header class="head">
+        <header ref="head" class="head">
           <div class="title-block">
             <h2>{{ inc.title }}<span v-if="inc.alert_count > 1" class="more muted">{{ t('等 {n} 条告警', { n: inc.alert_count }) }}</span></h2>
-            <div class="badges">
-              <span class="badge" :class="severityClass[inc.severity]">{{ severityText[inc.severity] ?? inc.severity }}</span>
-              <span class="badge" :class="inc.status === 'open' ? 'error' : 'ok'">{{ inc.status === 'open' ? t('未解决') : t('已解决') }}</span>
-              <span class="badge" :class="inc.alert_status === 'firing' ? 'error' : 'ok'">{{ t('告警{status}', { status: alertStatusText[inc.alert_status] }) }}</span>
-              <span class="badge" :class="investigationClass[inc.investigation]">{{ investigationText[inc.investigation] }}</span>
-            </div>
+            <div class="badges"><EnvTag :env="inc.environment" /><IncidentBadges :incident="inc" /></div>
           </div>
-          <div v-if="inc.status === 'resolved' && (inc.kb_document_id || (canOperate && knowledgeLink.configured))" class="actions">
-            <button v-if="inc.kb_document_id" class="plain" :title="t('在知识库里打开复盘文档')" @click="openDraft(inc.kb_document_id)">
-              <Icon name="book" /> {{ t('复盘文档') }}
-            </button>
-            <button v-else-if="knowledgeLink.configured" class="plain" :disabled="drafting" :title="t('生成故障复盘草稿，审核后进知识库')" @click="makeDraft">
-              <Icon name="book" /> {{ drafting ? t('生成中…') : t('沉淀到知识库') }}
-            </button>
-          </div>
-          <div v-if="inc.status === 'open' && canOperate" class="actions">
-            <button v-if="inc.conversation_id" class="plain" :title="t('追问时用哪些技能（排查步骤）')" @click="showSkills = true">
-              <Icon name="book" /> {{ t('技能') }}
-            </button>
-            <button class="plain" :title="t('维护、发布期间：这类告警先不调查、不通知')" @click="showSilence = true">
-              <Icon name="stop" /> {{ t('静默') }}
-            </button>
-            <button class="plain" :disabled="investigating" @click="startInvestigation">
-              <Icon name="refresh" /> {{ inc.conversation_id ? t('重新调查') : t('开始调查') }}
-            </button>
-            <button class="primary" @click="showResolve = true"><Icon name="check" /> {{ t('解决') }}</button>
-          </div>
+          <IncidentActions
+            :incident="inc"
+            :investigating="investigating"
+            :drafting="drafting"
+            @skills="showSkills = true"
+            @silence="showSilence = true"
+            @investigate="startInvestigation"
+            @resolve="showResolve = true"
+            @draft="makeDraft"
+            @open-draft="openKnowledgeDocument"
+          />
         </header>
 
         <p v-if="inc.merged_into" class="banner">
@@ -269,41 +294,7 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
           <p>{{ inc.root_cause }}</p>
         </section>
 
-        <section class="card summary">
-          <dl>
-            <div><dt>{{ t('告警') }}</dt><dd><code>{{ inc.alert_name }}</code></dd></div>
-            <div><dt>{{ t('对象') }}</dt><dd class="mono">{{ inc.target || '—' }}</dd></div>
-            <div><dt>{{ t('来源') }}</dt><dd>{{ t('{source_id}（{source_type}）', { source_id: inc.source_id, source_type: inc.source_type }) }}</dd></div>
-            <div><dt>{{ t('首次发生') }}</dt><dd>{{ formatTime(inc.first_seen_at, timezone) }}</dd></div>
-            <div><dt>{{ t('最近一次') }}</dt><dd>{{ t('{v}（共 {fired_count} 次）', { v: formatTime(inc.last_seen_at, timezone), fired_count: inc.fired_count }) }}</dd></div>
-            <div>
-              <dt>{{ t('告警状态') }}</dt>
-              <dd>
-                {{ alertStatusText[inc.alert_status] }}
-                <span v-if="inc.alert_resolved_at" class="muted">
-                  {{ t('（{v} 恢复，持续 {v2}）', { v: formatTime(inc.alert_resolved_at, timezone), v2: duration(inc.first_seen_at, inc.alert_resolved_at) }) }}
-                </span>
-              </dd>
-            </div>
-            <div>
-              <dt>{{ t('通知') }}</dt>
-              <dd>
-                <span v-if="inc.notified_at">{{ t('已发调查结论（{v}，发到哪里见时间线）', { v: formatTime(inc.notified_at, timezone) }) }}</span>
-                <span v-else-if="inc.notify_error" class="error-text">{{ inc.notify_error }}</span>
-                <span v-else class="muted">{{ t('调查结束后发送') }}</span>
-              </dd>
-            </div>
-            <div v-if="inc.alert_url">
-              <dt>{{ t('告警链接') }}</dt>
-              <dd><a href="#" @click.prevent="openLink(inc.alert_url!)">{{ t('在监控系统里查看') }} <Icon name="external" :size="12" /></a></dd>
-            </div>
-          </dl>
-          <p v-if="inc.description" class="description">{{ inc.description }}</p>
-          <details v-if="labelEntries.length" class="labels">
-            <summary class="muted small">{{ t('全部标签（{n}）', { n: labelEntries.length }) }}</summary>
-            <span v-for="[k, v] in labelEntries" :key="k" class="label"><b>{{ k }}</b>={{ v }}</span>
-          </details>
-        </section>
+        <IncidentSummary :incident="inc" :timezone="timezone" />
 
         <section v-if="alerts.length > 1" class="card related">
           <div class="related-head">
@@ -350,12 +341,12 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
           </ol>
         </section>
 
-        <h3>{{ t('调查对话') }}</h3>
-        <p v-if="inc.investigation_error" class="banner error">{{ t('自动调查出错：{investigation_error}', { investigation_error: inc.investigation_error }) }}</p>
+        <h3>{{ t('调查对话') }}<TeamButton v-if="inc.conversation_id" :conversation-id="inc.conversation_id" /></h3>
+        <ErrorText v-if="inc.investigation_error" v-slot="{ reason }" :text="inc.investigation_error" class="banner error">{{ t('自动调查出错：{investigation_error}', { investigation_error: reason }) }}</ErrorText>
         <div class="conversation">
           <template v-for="(message, index) in messages" :key="message.id">
-            <!-- 第一条是程序替告警写的调查任务，比较长，默认收起 -->
-            <details v-if="index === 0 && message.role === 'user'" class="task">
+            <!-- 程序替告警写的调查任务（第一次和每次重新调查各一条），比较长，默认收起 -->
+            <details v-if="isTask(message, index)" class="task">
               <summary class="muted small">{{ t('Agent 收到的调查任务（根据告警自动生成，点开查看）') }}</summary>
               <pre>{{ message.content }}</pre>
             </details>
@@ -364,7 +355,12 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
               :message="message"
               :running="sending && index === messages.length - 1"
               :timezone="timezone"
+              :conversation-id="inc.conversation_id"
               show-asker
+              :resume="index < messages.length - 1 ? undefined : canAsk && !sending ? 'ready' : 'busy'"
+              :can-go-on="canAsk && !sending && index === messages.length - 1"
+              @continue="continueTurn"
+              @go-on="goOn"
             />
           </template>
           <p v-if="investigating && !sending" class="working muted">
@@ -377,28 +373,17 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
       </template>
     </div>
 
-    <div v-if="inc" class="composer-wrap">
-      <div class="composer" :class="{ disabled: !canAsk }">
-        <textarea
-          v-model="input"
-          :disabled="!canAsk"
-          :placeholder="composerHint || t('继续追问，例如：这台机器上次重启是什么时候？')"
-          rows="1"
-          @keydown="onKeydown"
-        ></textarea>
-        <div class="composer-bar">
-          <span class="muted small">{{ composerHint || t('Enter 发送 · Shift+Enter 换行 · 追问不限轮数，可随时停止') }}</span>
-          <span class="spacer"></span>
-          <button v-if="sending && canStop" class="round stop" :disabled="stopping" :title="stopping ? t('正在停止……') : t('停止')" @click="stop">
-            <Icon name="stop" :size="14" />
-          </button>
-          <button v-else-if="sending" class="round" disabled :title="t('正在回答，答完才能继续问')"><span class="spinner"></span></button>
-          <button v-else class="round primary" :title="t('发送')" :disabled="!canAsk || !input.trim()" @click="send">
-            <Icon name="send" :size="16" />
-          </button>
-        </div>
-      </div>
-    </div>
+    <FollowUpBox
+      v-if="inc"
+      :can-ask="canAsk"
+      :hint="composerHint"
+      :example="t('继续追问，例如：这台机器上次重启是什么时候？')"
+      :sending="sending"
+      :can-stop="canStop"
+      :stopping="stopping"
+      :send="send"
+      @stop="stop"
+    />
 
     <Modal v-if="confirmSplit" :title="t('拆成新故障')" width="460px" @close="confirmSplit = null">
       <p>{{ t('把告警 {name} 从这条故障里拆出来，单独建一条新故障。', { name: confirmSplit.alert_name }) }}</p>
@@ -430,26 +415,16 @@ watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0))
 <style scoped>
 .page { display: flex; flex-direction: column; padding-bottom: 0; }
 .page-inner { width: 100%; flex: 1; }
-.crumb { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
-.crumb button { padding: 3px 8px; }
+/* 窄栏面板里的故障原因（窄栏本身的样式在 StickyBar） */
+.panel-cause { margin-bottom: 10px; padding: 8px 10px; border-left: 3px solid var(--color-ok); background: var(--color-surface-2); border-radius: var(--radius-sm); }
+.panel-cause p { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.6; }
 .head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
 .title-block { flex: 1; min-width: 260px; }
 .head h2 { margin-bottom: 8px; line-height: 1.4; }
 .badges { display: flex; gap: 6px; flex-wrap: wrap; }
-.actions { display: flex; gap: 8px; }
 .cause { padding: 12px 16px; margin-bottom: 12px; border-color: var(--color-ok); }
 .cause p { margin: 6px 0 0; white-space: pre-wrap; line-height: 1.7; }
-.summary { padding: 12px 16px; }
-dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 8px 24px; margin: 0; }
-dl > div { display: flex; gap: 10px; min-width: 0; }
-dt { flex: none; width: 64px; color: var(--color-text-muted); font-size: 13px; }
-dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
 .mono { font-family: var(--font-mono); font-size: 12.5px; }
-.description { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--color-border); white-space: pre-wrap; line-height: 1.6; }
-.labels { margin-top: 10px; }
-.labels summary { cursor: pointer; }
-.label { display: inline-block; margin: 6px 6px 0 0; padding: 1px 6px; border-radius: 4px; background: var(--color-code-bg); font-family: var(--font-mono); font-size: 12px; }
-.label b { font-weight: 500; }
 .more { font-size: 14px; font-weight: 400; margin-left: 8px; }
 .related { padding: 10px 0 0; margin-top: 12px; }
 .related-head { display: flex; align-items: center; gap: 4px; padding: 0 16px 8px; }
@@ -464,6 +439,7 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
 .timeline li::before { content: ''; position: absolute; left: -19px; top: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--color-border-strong); }
 .timeline li.investigation_failed::before, .timeline li.notify_failed::before, .timeline li.draft_failed::before { background: var(--color-error); }
 .timeline li.investigation_done::before, .timeline li.notified::before, .timeline li.resolved::before, .timeline li.alert_resolved::before, .timeline li.alert_recovered::before, .timeline li.draft_created::before { background: var(--color-ok); }
+.timeline li.escalated::before, .timeline li.escalated_only::before { background: var(--color-empty); }
 .timeline li.alert_merged::before, .timeline li.split::before, .timeline li.merged::before, .timeline li.tasks_triggered::before { background: var(--color-accent); }
 .timeline li.investigation_skipped::before, .timeline li.silenced::before, .timeline li.notify_skipped::before { background: var(--color-text-muted); }
 .timeline time { flex: none; width: 110px; }
@@ -474,11 +450,4 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: 13.5px; }
 .working { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--color-border); border-top-color: var(--color-accent); animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.composer-wrap { position: sticky; bottom: 0; padding: 10px 0 18px; background: linear-gradient(transparent, var(--color-bg) 30%); }
-.composer { max-width: 1100px; margin: 0 auto; background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 10px 12px 8px 16px; }
-.composer.disabled { opacity: 0.65; }
-.composer textarea { width: 100%; border: none; box-shadow: none; resize: none; padding: 2px 0; background: transparent; font-size: 15px; line-height: 1.6; max-height: 200px; }
-.composer-bar { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
-.round { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 50%; }
-.round.stop { background: var(--color-text); border-color: var(--color-text); color: var(--color-bg); }
 </style>

@@ -3,7 +3,8 @@
     名称、要做的事、结果格式、技能；
     触发方式：定时（规则 + 下 3 次运行时间预览，按环境时区）、一次性（立即 / 指定时间）
       或事件触发（新故障 / 恢复后又发生 / 已解决 / 别的任务跑完 / 外部 job 推送）；改的时候不能换触发方式；
-    通知方式和运行上限（轮数、token、时长、每天最多次数）。
+    通知：什么时候通知 + 发到哪里（勾哪些渠道，见 TaskNotifyTargets.vue；新建时默认勾网页提醒）；
+    运行上限（轮数、token、时长、每天最多次数）：和上面几栏一样带标题，平时只显示现在的值，点“修改”展开输入框。
   一句话起草的草稿也用这个弹窗打开（draft 带模型的说明和还要改的地方），保存前人核对。
   内置任务“新故障自动调查”也用它改，但只能改上限和每天次数。
 -->
@@ -12,19 +13,27 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { createTask, listSkills, listTaskHooks, previewSchedule, updateTask } from '../../api/endpoints'
 import type { ScheduleEvery, Scope, Skill, Task, TaskDefaults, TaskEventSpec, TaskHook, TaskInput, TaskRun, TaskSchedule } from '../../api/types'
 import { t, tb } from '../../shared/i18n'
+import { modelState } from '../../shared/models'
 import { knownScopes } from '../../shared/scopes'
 import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
+import Icon from '../../shared/ui/Icon.vue'
 import Modal from '../../shared/ui/Modal.vue'
 import { taskHelp } from './help'
+import { inboxChoiceId, notifyChoices } from './notifyChoices'
+import TaskNotifyTargets from './TaskNotifyTargets.vue'
 import {
+  dailyLimitWarning,
   eventKindOptions,
   fromLocalInput,
   inputFromTask,
   jobStatusOptions,
+  limitsText,
   notifyText,
+  runsPerDay,
   severityOptions,
   toLocalInput,
+  UNLIMITED_TOKENS,
   weekdayOptions,
   zonedText,
 } from './labels'
@@ -63,6 +72,21 @@ function blankInput(): TaskInput {
   }
 }
 
+/** 运行上限的输入框展开了没有（默认收起，只显示现在的值） */
+const showLimits = ref(false)
+
+/** “最多 token”输入框：空着就是不限（填 0 也当不限） */
+const tokenCap = computed({
+  get: () => (form.max_tokens > 0 ? form.max_tokens : ''),
+  set: (v: number | string) => (form.max_tokens = Number(v) > 0 ? Number(v) : UNLIMITED_TOKENS),
+})
+/** 不限 token 时的提醒：任务用默认模型和查询模型，都是本地的就不用提醒 */
+const noCapHint = computed(() =>
+  form.max_tokens <= 0 && modelState.profiles.some((p) => (p.is_default || p.is_query) && !p.local)
+    ? t('没有 token 上限：一次运行用多少只看轮数和时长。模型按 token 收费的话，可能花掉很多。')
+    : '',
+)
+
 /** 同一项目还有几个别的环境（只有一个环境时不显示“允许查别的环境”） */
 const otherEnvs = computed(() => knownScopes.value.filter((s) => s.project_id === props.scope.project_id && s.environment !== props.scope.environment).length)
 
@@ -81,11 +105,46 @@ function initialInput(): TaskInput {
     max_iterations: from.max_iterations || base.max_iterations,
     max_tokens: from.max_tokens || base.max_tokens,
     timeout_minutes: from.timeout_minutes || base.timeout_minutes,
-    daily_limit: from.daily_limit || base.daily_limit,
+    daily_limit: from.daily_limit || Math.max(base.daily_limit, from.schedule ? runsPerDay(from.schedule) : 0),
     notify_mode: from.notify_mode || base.notify_mode,
+    notify_targets: from.notify_targets?.map((x) => ({ channel_id: x.channel_id, recipients: [...x.recipients] })),
   }
 }
+
+// —— 通知发到哪里 ——
+// 新建（含一句话起草的草稿）时还没选过：渠道列表读到后默认勾上网页提醒（停用了就一个不勾）。
+// 渠道列表读不到时保持不传，后端按同样的默认处理。
+watch(
+  notifyChoices,
+  () => {
+    if (form.notify_targets !== undefined || !notifyChoices.value.length) return
+    const inbox = notifyChoices.value.find((c) => c.id === inboxChoiceId())
+    form.notify_targets = inbox?.enabled ? [{ channel_id: inbox.id, recipients: [] }] : []
+  },
+  { immediate: true },
+)
 const schedule = reactive<TaskSchedule>({ every: 'day', time: '09:00', weekdays: [1, 2, 3, 4, 5], day: 1, hours: 6, ...(form.schedule ?? {}) })
+
+// —— 每天最多次数跟着定时规则走 ——
+// 选“每 1 小时”一天要跑 24 次，默认的 20 次不够：换规则时自动调到够用，换回来再还原。人自己改过次数就不再动它，只提醒。
+const limitTouched = ref(false)
+let raisedFrom = 0
+watch(
+  () => (form.trigger_kind === 'schedule' ? runsPerDay(schedule) : 0),
+  (n) => {
+    if (limitTouched.value) return
+    if (raisedFrom) form.daily_limit = raisedFrom
+    raisedFrom = 0
+    if (n > form.daily_limit) {
+      raisedFrom = form.daily_limit
+      form.daily_limit = n
+    }
+  },
+)
+const limitWarning = computed(() => (form.trigger_kind === 'schedule' ? dailyLimitWarning(schedule, Number(form.daily_limit)) : ''))
+function raiseLimit() {
+  form.daily_limit = runsPerDay(schedule)
+}
 
 // —— 事件触发 ——
 const eventSpec = reactive<Required<TaskEventSpec>>({
@@ -216,6 +275,7 @@ const saveLabel = computed(() => {
 async function save() {
   error.value = ''
   const body: TaskInput = { ...form, skill_ids: [...form.skill_ids], event_spec: null }
+  if (builtin.value) delete body.notify_targets
   if (builtin.value) {
     // 内置任务只交上限和每天次数，别的后端也不会改
   } else if (body.trigger_kind === 'schedule') {
@@ -244,7 +304,9 @@ async function save() {
   try {
     if (props.task) {
       const saved = await updateTask(props.task.id, body)
-      if (props.task.status !== 'trial' && saved.status === 'trial') toast(t('已保存。改了要做的事、技能、上限或事件条件，任务回到“待试跑”，请重新试跑后启用'))
+      const rescheduled = props.task.status === 'done' && saved.status === 'enabled' && saved.next_run_at
+      if (props.task.status !== 'trial' && saved.status === 'trial') toast(t('已保存。改了要做的事、结果格式、技能、上限、“允许查别的环境”或事件条件，任务回到“待试跑”，请重新试跑后启用'))
+      else if (rescheduled) toast(t('已保存，已重新安排在 {time} 运行', { time: zonedText(rescheduled, props.timezone) }))
       else toast(t('已保存'))
       emit('saved', saved, null)
     } else {
@@ -267,29 +329,31 @@ async function save() {
   <Modal :title="builtin ? t('修改内置任务') : editing ? t('修改任务') : t('新建任务')" width="700px" @close="emit('close')">
     <div v-if="builtin && task" class="editor">
       <p class="banner">{{ t('内置任务“新故障自动调查”只能改运行上限和每天最多次数；要停掉自动调查，在任务详情里点“暂停”。') }}</p>
+      <p class="muted small">{{ t('故障调查的通知不在这里设置，在 资源管理 › 环境 › 通知规则 里按事件选渠道。') }}</p>
       <div class="text-block">
         <div class="muted small">{{ t('它做的事') }}</div>
         <p>{{ tb(task.instructions) }}</p>
       </div>
       <div class="grid">
         <label class="field"><span>{{ t('最多轮数') }}</span><input v-model.number="form.max_iterations" type="number" min="1" max="50" /></label>
-        <label class="field"><span>{{ t('最多 token') }}</span><input v-model.number="form.max_tokens" type="number" min="1000" max="500000" step="1000" /></label>
+        <label class="field"><span>{{ t('最多 token（留空不限）') }}</span><input v-model="tokenCap" type="number" min="1000" max="500000" step="1000" :placeholder="t('不限')" /></label>
         <label class="field"><span>{{ t('最长分钟') }}</span><input v-model.number="form.timeout_minutes" type="number" min="1" max="60" /></label>
         <label class="field">
           <span>{{ t('每天最多自动调查') }} <HelpTip :text="taskHelp.builtinLimit" /></span>
           <input v-model.number="form.daily_limit" type="number" min="1" max="200" />
         </label>
       </div>
+      <p v-if="noCapHint" class="muted small no-cap">{{ noCapHint }}</p>
       <p v-if="error" class="banner error">{{ error }}</p>
     </div>
     <div v-else class="editor">
       <p v-if="draft?.issue" class="banner error">{{ t('草稿还需要改：{issue}', { issue: tb(draft.issue) }) }}</p>
       <p v-if="draft?.note" class="banner">{{ t('Agent 的说明：{note}', { note: draft.note }) }}</p>
       <p v-if="editing && task?.status !== 'trial' && task?.trigger_kind === 'schedule'" class="muted small">
-        {{ t('改了要做的事、技能或上限，任务会回到“待试跑”；只改名称、时间和通知不影响。') }}
+        {{ t('改了要做的事、结果格式、技能、上限或“允许查别的环境”，任务会回到“待试跑”；只改名称、时间和通知不影响。') }}
       </p>
       <p v-if="editing && task?.status !== 'trial' && task?.trigger_kind === 'event'" class="muted small">
-        {{ t('改了要做的事、技能、上限或事件条件，任务会回到“待试跑”；只改名称和通知不影响。') }}
+        {{ t('改了要做的事、结果格式、技能、上限、“允许查别的环境”或事件条件，任务会回到“待试跑”；只改名称和通知不影响。') }}
       </p>
 
       <label class="field">
@@ -419,14 +483,21 @@ async function save() {
         </div>
       </section>
 
-      <label class="field">
+      <div class="field">
         <span>{{ t('通知') }} <HelpTip :text="taskHelp.notify" /></span>
-        <select v-model="form.notify_mode">
-          <option value="abnormal">{{ notifyText.abnormal }}</option>
-          <option value="always">{{ notifyText.always }}</option>
-          <option value="none">{{ notifyText.none }}</option>
-        </select>
-      </label>
+        <div class="row wrap">
+          <span class="muted small">{{ t('什么时候') }}</span>
+          <select v-model="form.notify_mode" :aria-label="t('什么时候通知')">
+            <option value="abnormal">{{ notifyText.abnormal }}</option>
+            <option value="always">{{ notifyText.always }}</option>
+            <option value="none">{{ notifyText.none }}</option>
+          </select>
+        </div>
+        <div class="notify-to">
+          <span class="muted small">{{ t('发到哪里') }}</span>
+          <TaskNotifyTargets v-model="form.notify_targets" :muted="form.notify_mode === 'none'" />
+        </div>
+      </div>
 
       <label v-if="otherEnvs > 0 || form.cross_env" class="check cross-env">
         <input v-model="form.cross_env" type="checkbox" />
@@ -434,21 +505,31 @@ async function save() {
         <HelpTip :text="t('任务没人看着，默认只查自己的环境。打开后可以查同一项目的别的环境（设了“不允许别的环境来查”的除外），每次跨环境查询都记进操作日志。只读，不会改任何环境。')" />
       </label>
 
-      <details class="limits">
-        <summary>
-          {{ t('运行上限：{it} 轮、{tok} token、{min} 分钟', { it: form.max_iterations, tok: Number(form.max_tokens).toLocaleString(), min: form.timeout_minutes }) +
-            (form.trigger_kind !== 'once' ? t('，每天最多 {n} 次', { n: form.daily_limit }) : '') }}
-          <HelpTip :text="taskHelp.limits" />
-        </summary>
-        <div class="grid">
+      <div class="field">
+        <span>{{ t('运行上限') }} <HelpTip :text="taskHelp.limits" /></span>
+        <div class="limits-row">
+          <span class="limits-value">
+            {{ limitsText(form) +
+              (form.trigger_kind !== 'once' ? t('，每天最多 {n} 次', { n: form.daily_limit }) : '') }}
+          </span>
+          <button type="button" class="small" :aria-expanded="showLimits" @click="showLimits = !showLimits">
+            <Icon name="edit" :size="13" /> {{ showLimits ? t('收起') : t('修改') }}
+          </button>
+        </div>
+        <div v-if="showLimits" class="grid limits-grid">
           <label class="field"><span>{{ t('最多轮数') }}</span><input v-model.number="form.max_iterations" type="number" min="1" max="50" /></label>
-          <label class="field"><span>{{ t('最多 token') }}</span><input v-model.number="form.max_tokens" type="number" min="1000" max="500000" step="1000" /></label>
+          <label class="field"><span>{{ t('最多 token（留空不限）') }}</span><input v-model="tokenCap" type="number" min="1000" max="500000" step="1000" :placeholder="t('不限')" /></label>
           <label class="field"><span>{{ t('最长分钟') }}</span><input v-model.number="form.timeout_minutes" type="number" min="1" max="60" /></label>
           <label v-if="form.trigger_kind !== 'once'" class="field">
-            <span>{{ t('每天最多次数') }}</span><input v-model.number="form.daily_limit" type="number" min="1" max="200" />
+            <span>{{ t('每天最多次数') }}</span><input v-model.number="form.daily_limit" type="number" min="1" max="200" @input="limitTouched = true" />
           </label>
         </div>
-      </details>
+        <p v-if="noCapHint" class="muted small no-cap">{{ noCapHint }}</p>
+        <p v-if="limitWarning" class="banner limit-warning">
+          {{ limitWarning }}
+          <button type="button" class="small" @click="raiseLimit">{{ t('改成 {n} 次', { n: runsPerDay(schedule) }) }}</button>
+        </p>
+      </div>
 
       <p v-if="error" class="banner error">{{ error }}</p>
     </div>
@@ -479,11 +560,20 @@ async function save() {
 .box { border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--color-surface-2); }
 .num { width: 64px; }
 .days { gap: 6px; }
+.limit-warning { margin: 8px 0 0; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .radio { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; }
-.preview { margin: 0; }
-.limits summary { cursor: pointer; font-size: 13px; color: var(--color-text-muted); display: flex; align-items: center; gap: 4px; }
+.preview, .no-cap { margin: 0; }
+/* 运行上限：现在的值放在和触发方式一样的框里，右边“修改”按钮，看得出是能改的设置 */
+.limits-row {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-2);
+}
+.limits-value { flex: 1; min-width: 0; font-size: 13.5px; }
+.limits-row button { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.limits-grid { margin-top: 4px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 10px; }
 .alert-name { flex: 1; min-width: 200px; }
 .hint { margin: 0; }
+.notify-to { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
 .text-block p { margin: 4px 0 0; white-space: pre-wrap; line-height: 1.7; font-size: 13.5px; }
 </style>

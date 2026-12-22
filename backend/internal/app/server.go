@@ -75,7 +75,7 @@ type rootPasswordChecker interface {
 }
 
 // warnDefaultPassword 在别的机器能连、根账号又还是初始密码时，启动日志里打一条醒目的警告。
-// 不强制改（用户定的），页面顶部也会一直提醒，见 httpapi 的 GET /me。
+// 不强制改，页面顶部也会一直提醒，见 httpapi 的 GET /me。
 func warnDefaultPassword(ctx context.Context, cfg *config.Config, accounts rootPasswordChecker) {
 	if config.LoopbackListen(cfg.Server.Listen) {
 		return

@@ -1,6 +1,9 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"github.com/cloudwego/eino/components/tool/utils"
 	"github.com/eino-contrib/jsonschema"
 
+	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
@@ -39,7 +43,69 @@ func inferTool[T, D any](name string, data any, fn utils.InvokeFunc[T, D]) (tool
 			schema.Description = text.Params[jsonName]
 		}
 	}
-	return utils.InferTool(name, text.Desc, fn, utils.WithSchemaModifier(describe))
+	inner, err := utils.InferTool(name, text.Desc, fn, utils.WithSchemaModifier(describe), utils.WithUnmarshalArguments(parseArguments[T]))
+	if err != nil {
+		return nil, err
+	}
+	return &checkedTool{InvokableTool: inner}, nil
+}
+
+// badArgumentsError 表示模型给的参数解析不了，text 是告诉它哪里不对的话。
+type badArgumentsError struct{ text string }
+
+func (e *badArgumentsError) Error() string { return e.text }
+
+// parseArguments 解析工具参数。没写参数（空字符串）按 {} 算：没有必填参数的工具，不少模型就是什么都不写。
+func parseArguments[T any](_ context.Context, arguments string) (any, error) {
+	var in T
+	if strings.TrimSpace(arguments) == "" {
+		return in, nil
+	}
+	err := json.Unmarshal([]byte(arguments), &in)
+	var wrongType *json.UnmarshalTypeError
+	switch {
+	case err == nil:
+		return in, nil
+	case errors.As(err, &wrongType) && wrongType.Field != "":
+		return nil, &badArgumentsError{fmt.Sprintf("参数 %s 的类型不对：要写成 %s，给的是 %s", wrongType.Field, jsonTypeName(wrongType.Type), wrongType.Value)}
+	default:
+		return nil, &badArgumentsError{"参数不是合法的 JSON 对象，可能没写完整"}
+	}
+}
+
+// jsonTypeName 是 Go 类型对应的 JSON 类型名，和给模型的参数说明里写的一致。
+func jsonTypeName(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	case reflect.Struct, reflect.Map:
+		return "object"
+	case reflect.Float32, reflect.Float64:
+		return "number"
+	default:
+		return "integer"
+	}
+}
+
+// checkedTool 把“参数解析不了”当作这次调用的结果告诉模型，让它改对再调。
+// 直接返回错误的话 Eino 会中断整轮回答，前面查到的就白费了。
+type checkedTool struct{ tool.InvokableTool }
+
+func (t *checkedTool) InvokableRun(ctx context.Context, arguments string, opts ...tool.Option) (string, error) {
+	result, err := t.InvokableTool.InvokableRun(ctx, arguments, opts...)
+	var bad *badArgumentsError
+	if errors.As(err, &bad) {
+		return marshalOutput(Output{EvidenceIDs: []string{}, Status: string(evidence.StatusError),
+			Summary: bad.text + "，没有执行", Data: map[string]string{"notice": bad.text + "。请按工具说明改好参数再调用一次。"}}), nil
+	}
+	return result, err
 }
 
 // collectFields 列出参数结构里的全部字段（按 json 名，包括数组、map 里嵌套结构的字段）和它们的类型。

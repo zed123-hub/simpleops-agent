@@ -3,6 +3,7 @@
 #
 #   bash /usr/share/simpleops-agent/deploy/smoke-test.sh                 用默认问题
 #   bash /usr/share/simpleops-agent/deploy/smoke-test.sh "磁盘还剩多少？"  用自己的问题
+# 会话建在 default / default（新装时的项目和环境）；改过 id 的用 SIMPLEOPS_PROJECT、SIMPLEOPS_ENV 指定。
 set -euo pipefail
 
 BASE="${BASE:-http://127.0.0.1:18800}"
@@ -17,7 +18,7 @@ echo "健康检查：$(curl -fs "$BASE/healthz")"
 echo "系统信息：$(curl -fs -H "$AUTH" "$BASE/api/v1/info")"
 
 CONV_ID=$(curl -fs -H "$AUTH" -H 'Content-Type: application/json' \
-  -d '{"project_id":"demo","environment":"dev","title":"部署冒烟测试"}' \
+  -d "{\"project_id\":\"${SIMPLEOPS_PROJECT:-default}\",\"environment\":\"${SIMPLEOPS_ENV:-default}\",\"title\":\"部署冒烟测试\"}" \
   "$BASE/api/v1/conversations" | python3 -c 'import sys, json; print(json.load(sys.stdin)["id"])')
 echo "新建会话：$CONV_ID"
 

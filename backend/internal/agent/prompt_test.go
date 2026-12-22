@@ -137,3 +137,55 @@ func TestOtherEnvironmentsSection(t *testing.T) {
 		t.Fatalf("没人看着时只写只查当前环境：\n%s", got)
 	}
 }
+
+// 整理阶段性答复时用的精简系统提示词：写答复要遵守的规则一条不少（正文和工作规则共用一份），
+// 但不带工具目录、中间件、“怎么查”的规则和常用 PromQL，比完整的系统提示词短得多。
+// 起因：3 万上限下查完 E1～E3 后只剩约 1k 输出写结论，带着完整提示词又多占输入，思考型模型想一会儿就写满了。
+func TestAnswerInstructionIsSlim(t *testing.T) {
+	project := &inventory.Project{ID: "shop", Name: "网店"}
+	env := &inventory.Environment{ID: "prod", Name: "生产环境", Timezone: "Asia/Tokyo",
+		Hosts:       []inventory.Host{{ID: "web-01", Name: "网店前端", PrometheusLabels: map[string]string{"instance": "10.0.0.1:9100"}}},
+		Middlewares: []inventory.Middleware{{ID: "prom", Type: "prometheus", Name: "Prometheus"}, {ID: "loki", Type: "loki", Name: "Loki"}},
+		MCPServers:  []inventory.MCPServer{{ID: "k8s", Name: "Kubernetes", Description: "集群只读"}},
+	}
+	scope := inventory.Scope{ProjectID: "shop", Environment: "prod"}
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	ts := &tools.Toolset{Knowledge: true, ProductDocs: true, VendorDocs: true, Logs: true,
+		Catalog: []tools.CatalogGroup{{Server: "Kubernetes", ServerID: "k8s", Tools: []tools.CatalogEntry{{Name: "mcp_k8s__pods_log", Brief: "Get the logs of a Pod"}}}}}
+
+	full := buildInstruction(project, env, scope, ts, AnswerLanguage{}, now)
+	slim := buildAnswerInstruction(project, env, scope, AnswerLanguage{}, now)
+
+	// “整理答复的规则”里的每一条都要和完整提示词的工作规则逐字相同（两边共用 answer-rules.tmpl）。
+	section := slim[strings.Index(slim, "## 整理答复的规则"):strings.Index(slim, "## 答复格式")]
+	var rules int
+	for _, line := range strings.Split(section, "\n") {
+		if rule, ok := strings.CutPrefix(line, "- "); ok {
+			rules++
+			if !strings.Contains(full, ". "+rule+"\n") {
+				t.Fatalf("精简提示词的规则应和工作规则逐字相同：%q", rule)
+			}
+		}
+	}
+	if rules != 9 {
+		t.Fatalf("写答复的规则应有 9 条，实际 %d 条", rules)
+	}
+	// 答复格式（含语言）也和完整提示词一样。
+	format := slim[strings.Index(slim, "## 答复格式"):]
+	if !strings.Contains(full, strings.TrimRight(format, "\n")) {
+		t.Fatalf("答复格式应和完整提示词一样：%q", format)
+	}
+	for _, want := range []string{"## 答复格式", "不能再调用工具", "今天：2026-12-20", "web-01「网店前端」"} {
+		if !strings.Contains(slim, want) {
+			t.Fatalf("精简提示词里应有 %q：\n%s", want, slim)
+		}
+	}
+	for _, unwanted := range []string{"19:00", "## 工作规则", "## 常用 PromQL", "## 查日志", "mcp_k8s__pods_log", "10.0.0.1:9100", "集群只读", "load_tools", "read_simpleops_docs"} {
+		if strings.Contains(slim, unwanted) {
+			t.Fatalf("精简提示词里不该有 %q", unwanted)
+		}
+	}
+	if len(slim)*2 > len(full) {
+		t.Fatalf("精简提示词应不到完整的一半：%d / %d 字节", len(slim), len(full))
+	}
+}

@@ -14,6 +14,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import logoUrl from '../../assets/brand/logo.png'
 import { t } from '../../shared/i18n'
 import Icon from '../../shared/ui/Icon.vue'
+import LanguageSwitch from '../../shared/ui/LanguageSwitch.vue'
 import { loadSetupInfo, type SetupInfo } from './setup'
 
 interface Probe {
@@ -157,7 +158,10 @@ const requirement = computed(() =>
         <img class="logo" :src="logoUrl" alt="" />
         <strong>SimpleOps Agent</strong>
       </div>
-      <h2>{{ t('连接数据库') }}</h2>
+      <div class="title">
+        <h2>{{ t('连接数据库') }}</h2>
+        <LanguageSwitch />
+      </div>
       <p class="muted small lead">{{ t('程序已经装好，还没有接数据库。先用默认管理员登录，再填数据库地址。') }}</p>
       <label class="field">
         <span>{{ t('用户名') }}</span>
@@ -257,6 +261,7 @@ const requirement = computed(() =>
 .auth-card.wide { width: 600px; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; }
 .logo { width: 40px; height: 40px; flex: none; }
+.title { display: flex; align-items: baseline; }
 h2 { margin: 18px 0 4px; font-size: 20px; }
 .lead { margin: 0 0 12px; line-height: 1.6; }
 .field input, .field select { width: 100%; }

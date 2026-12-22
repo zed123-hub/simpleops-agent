@@ -216,7 +216,8 @@ func TestCarryEvidenceFromRecentReplies(t *testing.T) {
 	}
 }
 
-// 第二轮问到第一轮查过的内容：上一轮引用过的证据作为“沿用”出现在本轮来源里，历史答复里是新编号。
+// 第二轮问到第一轮查过的内容：上一轮引用过的证据作为“沿用”带到本轮（提示词里有，历史答复里是新编号）；
+// 第二轮答复没用上，答完整理来源时就去掉（来源里不留“之前查到、本轮没有用上的”），下一轮仍然能从第一轮带过来。
 func TestSecondTurnCarriesCitedEvidence(t *testing.T) {
 	env := newTestEnv(t, false)
 	ctx := context.Background()
@@ -229,8 +230,8 @@ func TestSecondTurnCarriesCitedEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(second.Sources.Items) == 0 || !second.Sources.Items[0].Reused {
-		t.Fatalf("第二轮来源里应该有沿用的证据：%+v", second.Sources.Items)
+	if len(second.Sources.Items) != 0 {
+		t.Fatalf("第二轮答复没引用沿用的证据，来源里不应该留着：%+v", second.Sources.Items)
 	}
 	if !second.Sources.Unknown {
 		t.Fatalf("第二轮答复没引用沿用的证据，来源应该算未知：%+v", second.Sources)

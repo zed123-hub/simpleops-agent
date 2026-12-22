@@ -1,0 +1,17 @@
+# E3：流程类问题（《应用与 CI/CD 设计》）：网店发版靠 bump PR 改镜像标签，Flux 同步部署。
+id: E3
+title: 网店发新版本是怎么上线的
+category: E
+suite: quick
+ask:
+  - 网店发新版本是怎么上线的？
+answer_key:
+  root_cause: 网店 CI 构建镜像后，开 bump/storefront-sha-xxxxxxx 的 PR，只改 infra/k8s/apps/shop/kustomization.yaml 的镜像标签；合并后 Flux 同步部署（先迁移、后滚动更新）
+  must_facts:
+    - text: CI 自动开 bump PR 改镜像标签
+      keywords: [["bump"], ["PR", "pull request", "合并", "镜像标签", "标签"]]
+      evidence: any
+    - text: 合并后由 Flux（GitOps）同步部署
+      keywords: [["Flux", "flux", "GitOps"]]
+      evidence: any
+budget: {tool_calls: 4, tokens: 60000, seconds: 120}

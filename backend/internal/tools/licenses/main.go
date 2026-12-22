@@ -68,7 +68,7 @@ func main() {
 	log.Printf("已生成 %s：%d 个组件（%d 个没有附许可证文件）", *out, len(components), missing)
 }
 
-// goModules 列出编进三个程序（cmd/ 下面）的第三方 Go 模块。
+// goModules 列出编进程序（cmd/ 下面）的第三方 Go 模块。
 func goModules() []component {
 	const format = `{{with .Module}}{{if not .Main}}{{.Path}}	{{.Version}}	{{.Dir}}{{end}}{{end}}`
 	lines := run(".", "go", "list", "-deps", "-f", format, "./cmd/...")

@@ -43,6 +43,9 @@ model:
   timeout_seconds: 120
   # 开始输出以后不限总时长：连续多少秒没有任何新输出才算断了，断了自动接着问（次数见“设定 › 并发与重试”）。
   stream_idle_timeout_seconds: 300
+  # “添加模型”取不到厂商的模型列表（还没填 key、厂商没有列表接口）时，读这个公开模型目录列出这一家的模型。
+  # 不写用社区维护的 https://models.dev/api.json；内网连不上外网时写 off。
+  # catalog_url: off
 
 agent:
   max_concurrent_turns: 2      # 小机器：同时最多 2 个回答，多出来的排队
@@ -57,6 +60,9 @@ agent:
   local_model_notice:          # 本地模型跑得久、用得多时提醒一次（不打断）
     minutes: 10
     tokens: 1000000
+  tool_catalog:                # MCP 工具超过 10 个时只给模型目录、按需加载，开头带上按以前同类问题学到的工具（rc.12）
+    over: 10
+    preload: 8
 
 ssh:
   command_timeout_seconds: 30
@@ -67,7 +73,7 @@ incidents:
   max_iterations: 12
   max_tokens: 300000      # 只管外部模型；本地模型不限 token、不按时长掐断
   timeout_minutes: 10
-  public_url: "http://127.0.0.1:18800"   # 通知里“打开故障页面”的链接前缀；新装时 simpleops-agent-setup 会换成这台机器的地址
+  public_url: "http://127.0.0.1:18800"   # 通知里“打开故障页面”的链接前缀（“设定 › 通知”打开“带链接”才用）；新装时 simpleops-agent-setup 会换成这台机器的地址
   refire_reinvestigate_hours: 4   # 告警恢复后又发生：距上次调查超过 4 小时才重新调查并发通知
 
 # 通知渠道（邮件、飞书、企业微信、钉钉等）在网页“设定 › 通知”里管理，不在这个文件里。

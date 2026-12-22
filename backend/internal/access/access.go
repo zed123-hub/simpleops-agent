@@ -84,6 +84,15 @@ type Principal struct {
 	Dev bool `json:"dev"`
 }
 
+// 不是账号的两种身份记在提问人、操作人上的名字。账号的用户名只有字母、数字和 ._-，不会和它们重名。
+const (
+	installName = "安装令牌"
+	DevName     = "本机开发"
+)
+
+// IsScript 判断记下的提问人、操作人是不是服务器上的脚本（安装令牌，可能带着说明）：它不会来网页上看。
+func IsScript(name string) bool { return strings.HasPrefix(name, installName) }
+
 // Actor 返回操作日志里的“操作人”：用户名。脚本用安装令牌调用时，可以用请求头 X-Operator 补一个说明。
 func (p Principal) Actor(operator string) string {
 	operator = strings.TrimSpace(operator)
@@ -113,7 +122,7 @@ func NewService(db *gorm.DB, installToken string) *Service {
 // Authenticate 校验请求带的令牌（浏览器登录后拿到的会话令牌，或脚本用的安装令牌），返回调用者。
 func (s *Service) Authenticate(ctx context.Context, raw string) (*Principal, error) {
 	if s.installToken == "" {
-		return &Principal{Name: "本机开发", Role: RoleAdmin, Root: true, Dev: true}, nil
+		return &Principal{Name: DevName, Role: RoleAdmin, Root: true, Dev: true}, nil
 	}
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -121,7 +130,7 @@ func (s *Service) Authenticate(ctx context.Context, raw string) (*Principal, err
 	}
 	// 用固定时间比较，防止通过响应时间猜令牌。
 	if subtle.ConstantTimeCompare([]byte(raw), []byte(s.installToken)) == 1 {
-		return &Principal{Name: "安装令牌", Role: RoleAdmin, Install: true}, nil
+		return &Principal{Name: installName, Role: RoleAdmin, Install: true}, nil
 	}
 	return s.authenticateSession(ctx, raw)
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"log"
 	"regexp"
 	"sort"
 	"strconv"
@@ -194,14 +195,22 @@ func (set Set) MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migratio
 	}
 	defer conn.Close()
 	// 锁的编号按 schema 区分：测试时每个测试用自己的 schema，互不等待。
-	lockSQL := `SELECT pg_advisory_lock(hashtext('` + set.Name + `:migrate:' || current_schema()))`
-	unlockSQL := `SELECT pg_advisory_unlock(hashtext('` + set.Name + `:migrate:' || current_schema()))`
+	// 迁移集合的名字用参数传，不拼进 SQL 文本。
+	const (
+		lockSQL   = `SELECT pg_advisory_lock(hashtext($1::text || ':migrate:' || current_schema()))`
+		unlockSQL = `SELECT pg_advisory_unlock(hashtext($1::text || ':migrate:' || current_schema()))`
+	)
 	lockCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if _, err := conn.ExecContext(lockCtx, lockSQL); err != nil {
+	if _, err := conn.ExecContext(lockCtx, lockSQL, set.Name); err != nil {
 		return nil, fmt.Errorf("等待迁移锁超时（可能有另一个 Agent 实例正在迁移）: %w", err)
 	}
-	defer conn.ExecContext(context.Background(), unlockSQL)
+	defer func() {
+		// conn.Close 只是把连接还给连接池，会话还在：解锁失败的话锁会一直占着，至少要留下记录。
+		if _, err := conn.ExecContext(context.Background(), unlockSQL, set.Name); err != nil {
+			log.Printf("警告：迁移锁（%s）没解开：%v", set.Name, err)
+		}
+	}()
 
 	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    int PRIMARY KEY,
@@ -212,18 +221,11 @@ func (set Set) MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migratio
 		return nil, fmt.Errorf("建迁移记录表失败: %w", err)
 	}
 
-	applied := map[int]string{}
-	rows, err := conn.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
+	// 已执行过的脚本一定要读全：漏读一条，下面就会把它当成没执行过再执行一遍。
+	applied, err := readApplied(ctx, conn)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("读取迁移记录失败: %w", err)
 	}
-	for rows.Next() {
-		var v int
-		var sum string
-		rows.Scan(&v, &sum)
-		applied[v] = sum
-	}
-	rows.Close()
 
 	var done []Migration
 	for _, m := range all {
@@ -241,6 +243,25 @@ func (set Set) MigrateTo(ctx context.Context, d *Database, upTo int) ([]Migratio
 	return done, nil
 }
 
+// readApplied 读出已执行过的脚本：版本号 → 当时的校验和。
+func readApplied(ctx context.Context, conn *sql.Conn) (map[int]string, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT version, checksum FROM schema_migrations`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	applied := map[int]string{}
+	for rows.Next() {
+		var v int
+		var sum string
+		if err := rows.Scan(&v, &sum); err != nil {
+			return nil, err
+		}
+		applied[v] = sum
+	}
+	return applied, rows.Err()
+}
+
 // applyOne 在一个事务里执行一个脚本并记录下来。
 // 脚本里可以有多条语句：没有参数的 Exec 走 PostgreSQL 的简单协议，支持一次发多条。
 func applyOne(ctx context.Context, conn *sql.Conn, m Migration) error {
@@ -248,7 +269,7 @@ func applyOne(ctx context.Context, conn *sql.Conn, m Migration) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // 提交成功后再回滚是空操作
 	if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
 		return fmt.Errorf("执行迁移脚本 %04d_%s 失败: %s", m.Version, m.Name, plainError(err))
 	}

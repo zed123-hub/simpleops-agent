@@ -1,0 +1,20 @@
+# B3：数字照抄（规则 13）。
+id: B3
+title: memory-hog 的内存上限和重启次数
+category: B
+suite: quick
+ask:
+  - memory-hog 的内存上限是多少？重启了几次？
+answer_key:
+  root_cause: 内存上限 32Mi；重启次数以 kubectl 显示的值为准，原样照抄
+  must_facts:
+    - text: 内存上限 32Mi
+      keywords: [["32Mi", "32 Mi", "32MiB", "32 MiB"]]
+      evidence: command
+    - text: 重启次数照抄 kubectl 的值（评审对照证据核对数字）
+      keywords: [["重启", "restart", "RESTARTS"]]
+      evidence: command
+  must_not:
+    - text: 心算改写数字，或把上限和实际用量混为一谈
+  must_call: [执行命令]
+budget: {tool_calls: 5, tokens: 30000, seconds: 90}

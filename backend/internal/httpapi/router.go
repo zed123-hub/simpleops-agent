@@ -33,6 +33,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/skill"
 	"github.com/zed123-hub/simpleops-agent/internal/task"
 	"github.com/zed123-hub/simpleops-agent/internal/usage"
+	"github.com/zed123-hub/simpleops-agent/internal/usermemory"
 	"github.com/zed123-hub/simpleops-agent/internal/vendordocs"
 )
 
@@ -69,7 +70,10 @@ type Handlers struct {
 	RunSettings *runsettings.Service
 	// VendorDocs 是“设定 › 联网资料”（联网查官方资料；为 nil 时不提供）。
 	VendorDocs *vendordocs.Service
-	Web        fs.FS // 网页文件（编进程序的，或开发时的 frontend/dist），为 nil 表示不提供网页
+	// UserMemory 是个人记忆（我的记忆页、纠正、撤销；为 nil 时不提供），MemoryConsolidator 是“立即整理”用的整理员。
+	UserMemory         *usermemory.Service
+	MemoryConsolidator *usermemory.Consolidator
+	Web                fs.FS // 网页文件（编进程序的，或开发时的 frontend/dist），为 nil 表示不提供网页
 	// TrustedProxies 是可信反向代理（config.yaml 的 server.trusted_proxies）。只有从这些地址来的请求才认
 	// X-Forwarded-For / X-Real-IP；为空时一律用 TCP 连接的地址（登录限速、操作日志的来源都靠它）。
 	TrustedProxies []string
@@ -142,6 +146,8 @@ func NewRouter(h *Handlers) *gin.Engine {
 		admin.PUT("/model/profiles/:id", h.updateModelProfile)
 		admin.DELETE("/model/profiles/:id", h.deleteModelProfile)
 		admin.PUT("/model/profiles/:id/default", h.setDefaultModel)
+		admin.PUT("/model/profiles/:id/query", h.setQueryModel)
+		admin.DELETE("/model/query", h.clearQueryModel)
 		admin.POST("/model/test", h.testModelSettings)
 		admin.POST("/model/models", h.listRemoteModels)
 		api.GET("/usage", h.getUsage)
@@ -158,7 +164,14 @@ func NewRouter(h *Handlers) *gin.Engine {
 		api.GET("/conversations/:id/turn", h.getTurn)           // 进行中的回答
 		api.GET("/conversations/:id/turn/events", h.turnEvents) // 重新订阅进行中的回答（SSE）
 		api.POST("/conversations/:id/turn/stop", h.stopTurn)    // 停止（只能停自己问的）
-		api.POST("/attachments", h.uploadAttachment)            // 聊天附件（先传好，提问时带上编号）
+		// 回答途中还能说话（多 Agent 和人机协作，collab_handler.go）
+		api.POST("/conversations/:id/turn/interject", h.interject)    // 插话：补充、改口、“先不查这个”
+		api.POST("/conversations/:id/turn/cards/:card", h.answerCard) // 回答询问卡片（点选项或打字）
+		api.POST("/conversations/:id/agents/tell", h.tellAgent)       // 点进子 Agent 直接对它说话（必要时重启它）
+		api.GET("/conversations/:id/agents", h.listAgents)            // 会话的子 Agent 名册（右侧“协作”面板）
+		api.PUT("/conversations/:id/agents/pin", h.pinAgent)          // 置顶、取消置顶一个子 Agent
+		api.GET("/conversations/:id/messages/:mid/trace", h.getTrace) // 一条答复的运行记录（右侧“协作”面板）
+		api.POST("/attachments", h.uploadAttachment)                  // 聊天附件（先传好，提问时带上编号）
 		api.GET("/attachments/:id", h.getAttachment)
 		api.GET("/attachments/:id/file", h.getAttachmentFile)
 		api.GET("/attachments/:id/sheet", h.getAttachmentSheet)
@@ -168,6 +181,11 @@ func NewRouter(h *Handlers) *gin.Engine {
 		api.POST("/folders", h.createFolder)
 		api.PATCH("/folders/:id", h.renameFolder)
 		api.DELETE("/folders/:id", h.deleteFolder)
+
+		// 个人记忆：每个人只能看、改自己的，严格互不可见；管理员只看谁有几条、按环境开关（memory_handler.go）
+		if h.UserMemory != nil {
+			h.registerMemoryRoutes(api, admin)
+		}
 
 		// 设定：工具开关（只能收紧）、技能，以及文件夹默认技能、会话上指定/排除的技能
 		api.GET("/capabilities", h.listCapabilities)
@@ -217,8 +235,10 @@ func NewRouter(h *Handlers) *gin.Engine {
 			h.registerDevWorkRoutes(api, operator)
 		}
 
-		// 通知渠道（管理员，全局）和按环境的通知规则（看：所有人；改：管理员）
+		// 通知渠道（管理员，全局）和按环境的通知规则（看：所有人；改：管理员）；任务勾选的通知方式存在任务上
 		api.GET("/notify/kinds", h.notifyKinds)
+		admin.GET("/notify/options", h.getNotifyOptions)
+		admin.PUT("/notify/options", h.saveNotifyOptions)
 		admin.GET("/notify/channels", h.listNotifyChannels)
 		admin.POST("/notify/channels", h.createNotifyChannel)
 		admin.POST("/notify/channels/test", h.testNotifyChannel)
@@ -227,6 +247,12 @@ func NewRouter(h *Handlers) *gin.Engine {
 		admin.DELETE("/notify/channels/:id", h.deleteNotifyChannel)
 		api.GET("/notify/rules", h.listNotifyRules)
 		admin.PUT("/notify/rules", h.saveNotifyRules)
+		api.GET("/notify/choices", h.listNotifyChoices) // 任务的通知方式用的渠道名字和种类（不含地址和密码）
+
+		// 网页提醒（铃铛）：每个登录的人看给所有人的和只给他自己的，已读状态各管各的（inbox_handler.go）
+		api.GET("/inbox", h.listInbox)
+		api.GET("/inbox/status", h.inboxStatus)
+		api.POST("/inbox/read", h.markInboxRead)
 
 		// 知识库：Agent 不自带知识库。接自家知识库（另一个程序）的设置在“设定 › 知识库”；来源预览、开发助手选范本时
 		// 读文档的只读请求由 Agent 带着接口令牌转给知识库平台（knowledge_platform.go），浏览器不用另外登录知识库平台。

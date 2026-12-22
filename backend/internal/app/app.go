@@ -50,7 +50,9 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/skill"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 	"github.com/zed123-hub/simpleops-agent/internal/task"
+	"github.com/zed123-hub/simpleops-agent/internal/toolhabit"
 	"github.com/zed123-hub/simpleops-agent/internal/usage"
+	"github.com/zed123-hub/simpleops-agent/internal/usermemory"
 	"github.com/zed123-hub/simpleops-agent/internal/vendordocs"
 	"github.com/zed123-hub/simpleops-agent/internal/webui"
 )
@@ -61,14 +63,15 @@ type App struct {
 	server     *http.Server
 	mcp        *mcpclient.Manager
 	db         *storage.Database
-	chat       *chat.Service       // 后台回答、收尾中断的回答在 Run 里启动
-	incidents  *incident.Service   // 后台自动调查在 Run 里启动
-	tasks      *task.Service       // 任务的调度和处理器在 Run 里启动
-	devWorks   *devwork.Service    // 开发助手的起草处理器在 Run 里启动
-	vendorDocs *vendordocs.Service // 联网查官方资料：Run 里启动每天清一次过期缓存
-	knowledge  *knowledge.Platform // 自家知识库（另一个程序）的连接，退出时关掉 MCP 连接
-	restart    chan struct{}       // 更换数据库地址时关闭：Run 停好服务后返回 ErrRestart
-	setup      bool                // 还没接数据库：只提供网页和接数据库的接口（见 setup.go）
+	chat       *chat.Service            // 后台回答、收尾中断的回答在 Run 里启动
+	incidents  *incident.Service        // 后台自动调查在 Run 里启动
+	tasks      *task.Service            // 任务的调度和处理器在 Run 里启动
+	devWorks   *devwork.Service         // 开发助手的起草处理器在 Run 里启动
+	vendorDocs *vendordocs.Service      // 联网查官方资料：Run 里启动每天清一次过期缓存
+	memory     *usermemory.Consolidator // 每晚整理个人记忆：Run 里启动（个人记忆没开时为 nil）
+	knowledge  *knowledge.Platform      // 自家知识库（另一个程序）的连接，退出时关掉 MCP 连接
+	restart    chan struct{}            // 更换数据库地址时关闭：Run 停好服务后返回 ErrRestart
+	setup      bool                     // 还没接数据库：只提供网页和接数据库的接口（见 setup.go）
 }
 
 // Version 是程序版本，打包时可以用 -ldflags "-X github.com/zed123-hub/simpleops-agent/internal/app.Version=..." 写入。
@@ -194,6 +197,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	}
 	// 跨环境查询记操作日志（操作日志的服务在后面才建，建好后填上 Record）
 	crossEnvAudit := &tools.Auditor{}
+	// 本站额外的凭据路径：只读命令不读它们的内容（配置 ssh.credential_paths，已在读配置时检查过写法）
+	sshexec.SetCredentialPaths(cfg.SSH.CredentialPaths)
 	toolDeps := tools.Deps{
 		Auditor:           crossEnvAudit,
 		Inventory:         inv,
@@ -216,6 +221,8 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	usageService := usage.NewService(db.Gorm) // 每轮对话的 token 用量，删会话也保留
 	//    聊天里发的图片先交给图片理解模型变成文字（设定 › 模型；不配置时不收图片附件）。
 	chatVision := chatvision.New(db.Gorm, sealer, slog.Default())
+	//    个人记忆（docs/design/32）：每个人的偏好、习惯、他说过的情况、纠正，按人隔离，只在个人会话里用。
+	userMemory := newUserMemory(cfg.Agent.UserMemory, db.Gorm)
 	//    回答在后台进行（浏览器断开不中断），全局同时回答的数量有上限，长会话的较早内容压缩成摘要（docs/design/14）。
 	chatService := chat.NewService(db.Gorm, inv, runner, toolDeps, chat.Options{
 		Memory:                     chat.MemoryConfig{RecentTokens: cfg.Agent.Memory.RecentTokens, SummaryChars: cfg.Agent.Memory.SummaryChars},
@@ -224,14 +231,24 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		UnattendedToolResultTokens: cfg.Agent.Memory.UnattendedToolResultTokens,
 		Images:                     chatVision,
 		Unwatched:                  agent.Limits{MaxIterations: cfg.Agent.Unattended.MaxIterations, MaxTokens: cfg.Agent.Unattended.MaxTokens},
+		// 接的 MCP 工具多时只给模型目录，开头带上按过去同类问题学到的工具（docs/design/29）
+		ToolCatalog: chat.ToolCatalogOptions{Over: cfg.Agent.ToolCatalog.Over, Preload: cfg.Agent.ToolCatalog.Preload},
+		Habits:      toolhabit.New(db.Gorm),
+		UserMemory:  userMemory,
 	}, agent.Limits{}, chat.Settings{Capabilities: capabilities, Skills: skills, Usage: usageService})
+	//    每晚整理个人记忆（环境时区 3 点，按人整理，没新材料的跳过）
+	memoryConsolidator := newMemoryConsolidator(userMemory, inv, runner, chatService, usageService)
 	//    识别一张图也从全局并发名额里领一个（回答中识别本轮图片时不领），用量记在会话下。
 	chatVision.SetRuntime(chatService.AcquireSlot, usageService)
-	//    同时回答上限、模型限流重试次数：管理员可在“设定 › 并发与重试”里改，立即生效；没改过时用 config.yaml 的值。
+	//    同时回答上限、模型限流重试次数、多 Agent：管理员可在“设定 › 并发与重试”里改，立即生效；没改过时用 config.yaml 的值。
 	runSettings, err := runsettings.New(ctx, db.Gorm, cfg.Agent.MaxConcurrentTurns, runsettings.Appliers{
 		SetMaxConcurrentTurns: chatService.SetMaxConcurrentTurns,
 		SetModelRetries:       llm.SetMaxRetries,
 		QueueStats:            chatService.QueueStats,
+		// 多 Agent：允许派子 Agent、同时最多几个、查得多时写答复前交复核员（默认都开、6 个）
+		SetTeam: func(enabled bool, maxSubAgents int, review bool) {
+			chatService.SetTeamSettings(chat.TeamSettings{Enabled: enabled, MaxRunning: maxSubAgents, Review: review})
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -242,6 +259,7 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	//    按环境的通知规则发到渠道（邮件、飞书、企业微信、钉钉等，设定 › 通知），发通知不是模型能调用的工具，
 	//    模型始终只读。接了自家知识库时，解决时可以生成复盘草稿（写进知识库平台，审核后才进检索）。
 	notifier := notify.NewService(db.Gorm, sealer)
+	notifier.SetPublicURL(cfg.Incidents.PublicURL)
 	incidentService := incident.NewService(db.Gorm, inv, chatService, notifier, incident.Config{
 		Limits:    agent.Limits{MaxIterations: cfg.Incidents.MaxIterations, MaxTokens: cfg.Incidents.MaxTokens},
 		Timeout:   cfg.IncidentTimeout(),
@@ -273,6 +291,14 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 	// 新故障 / 恢复后又发生 / 已解决交给事件任务；任务那边刷新故障事件、试跑找最近一次故障从故障服务拿。
 	incidentService.SetTasks(taskService)
 	taskService.SetEventSource(incidentService)
+	// 故障、任务运行页里追问的答完了（或者有询问卡片在等人回答），提问的人又不在页面上：在网页提醒里告诉他（docs/design/30）
+	chatService.SetUnseenHook(func(ctx context.Context, u chat.Unseen) {
+		if u.Kind == chat.KindTask {
+			taskService.RemindAsker(ctx, u)
+			return
+		}
+		incidentService.RemindAsker(ctx, u)
+	})
 
 	// 8d. 运维开发助手（docs/design/27）：开发单 → Agent 按知识库里的范本逐个阶段起草（只读工具核对环境）→
 	//     人审阅、定稿 → 发布进知识库（范本、发布都经自家知识库平台的接口，没接时开发助手能起草、不能发布）。每次起草排进后台队列，单独一个处理器，上限见 devwork.DefaultLimits。
@@ -353,7 +379,10 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		ProductDocs:  productDocs,
 		RunSettings:  runSettings,
 		VendorDocs:   vendorDocs,
-		Web:          web,
+		UserMemory:   userMemory,
+		// 立即整理自己的记忆
+		MemoryConsolidator: memoryConsolidator,
+		Web:                web,
 		// 只认配置里的反向代理发来的 X-Forwarded-For
 		TrustedProxies: cfg.Server.TrustedProxies,
 	})
@@ -377,6 +406,7 @@ func newApp(ctx context.Context, configPath string) (_ *App, err error) {
 		tasks:      taskService,
 		devWorks:   devWorks,
 		vendorDocs: vendorDocs,
+		memory:     memoryConsolidator,
 		knowledge:  platform,
 		restart:    restart,
 		server:     newHTTPServer(cfg, router),
@@ -406,6 +436,9 @@ func (a *App) Run(parent context.Context) error {
 		a.devWorks.Start(ctx)
 	}
 	a.vendorDocs.Start(ctx)
+	if a.memory != nil {
+		a.memory.Start(ctx)
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("SimpleOps %s 已启动，监听 %s（%s）", Version, a.config.Server.Listen, scheme(a.config))

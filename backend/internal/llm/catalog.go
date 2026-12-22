@@ -27,7 +27,8 @@ type Provider struct {
 	NeedsKey bool `json:"needs_key"`
 	// KeyURL 是申请 API Key 的页面，方便用户去拿 key。
 	KeyURL string `json:"key_url,omitempty"`
-	// Models 是推荐的模型版本。厂商经常发布新版本，页面上可以点“获取模型列表”从厂商实时拉取，也可以手动填写。
+	// Models 是内置的几个常用版本，只在取不到模型列表时兜底（页面上以厂商或公开模型目录为准，见 model_list.go），
+	// 所以厂商出了新模型不用来改这里。
 	Models []ModelOption `json:"models"`
 	// ExtraFields 是这家厂商默认附加的请求参数，见 config.ModelConfig.ExtraFields。
 	ExtraFields map[string]any `json:"extra_fields,omitempty"`
@@ -45,7 +46,7 @@ const (
 	ProviderCustom = "custom" // 其它兼容 OpenAI 接口的服务，地址和模型名都由用户填写
 )
 
-// catalog 是内置的厂商目录（推荐版本整理于 2026-12，以厂商官网为准）。
+// catalog 是内置的厂商目录（常用版本整理于 2026-12，只在取不到模型列表时用）。
 var catalog = []Provider{
 	{
 		ID: "deepseek", Name: "DeepSeek（深度求索）", BaseURL: "https://api.deepseek.com", NeedsKey: true,
@@ -79,7 +80,8 @@ var catalog = []Provider{
 		ID: "zhipu", Name: "智谱 GLM（BigModel）", BaseURL: "https://open.bigmodel.cn/api/paas/v4", NeedsKey: true,
 		KeyURL: "https://open.bigmodel.cn/usercenter/apikeys",
 		Models: []ModelOption{
-			{ID: "glm-5.3-flash", Label: "GLM-5.3 Flash"},
+			{ID: "glm-5.3-flash", Label: "GLM-5.3 Flash", Note: "速度快、价格低，日常问答推荐"},
+			{ID: "glm-5.4", Label: "GLM-5.4", Note: "推理更强，适合复杂排查"}, // 2026-12-02 开放 API，型号名见 docs.bigmodel.cn
 			{ID: "glm-5.3", Label: "GLM-5.3"},
 		},
 	},

@@ -11,6 +11,11 @@
 /* —— 页面容器（知识库、资源管理） —— */
 .page { flex: 1; overflow: auto; padding: 28px 40px; min-width: 0; }
 .page-inner { max-width: var(--page-width); margin: 0 auto; }
+/* 详情页顶部的返回路径（“故障列表 / #12”）：往下滑时固定在上方，随时能点回列表。
+   粘住的位置按 .page 的内容区算（要扣掉 28px 上内边距），所以 top 取负值让它贴到最上沿，
+   再用上内边距补出背景，滚动的内容不会从它上面露出来。 */
+.crumb.sticky { position: sticky; top: -28px; z-index: 5; margin-top: -12px; padding-top: 12px; padding-bottom: 6px; background: var(--color-bg); }
+.crumb.sticky.stuck { box-shadow: 0 1px 0 var(--color-border); }
 .page h2 { margin: 0 0 6px; font-size: 22px; }
 .page h3 { margin: 28px 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
 .page .lead { color: var(--color-text-muted); margin: 0 0 18px; line-height: 1.6; }
@@ -51,6 +56,8 @@ a.cite, .cite-tag {
   border-radius: 4px; background: var(--color-accent-soft); color: var(--color-accent); text-decoration: none; vertical-align: super;
 }
 .cite-tag { vertical-align: baseline; }
+/* [M12] 记忆引用：虚线框、不填底色，和证据 [E1] 区分开（记忆只是线索，不是证据），见 features/memory */
+a.cite.mem-cite { background: transparent; border: 1px dashed currentColor; color: var(--color-text-muted); padding: 0 4px; }
 .badge { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; color: var(--color-text-muted); line-height: 1.6; white-space: nowrap; }
 .badge.ok { color: var(--color-ok); }
 .badge.empty { color: var(--color-empty); }
@@ -92,3 +99,13 @@ a.cite, .cite-tag {
 .res-fields dt { color: var(--color-text-muted); white-space: nowrap; }
 .res-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .empty-row { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
+/* 资源列表（资源管理页签里切到“列表”时）：一行一个，操作按钮靠右 */
+.res-table td { vertical-align: middle; }
+.res-table td.name-cell { min-width: 160px; }
+.res-table td.name-cell code { font-size: 12px; margin-left: 2px; }
+.res-table td.desc { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-muted); }
+.res-table td.url-cell { max-width: 260px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.res-table .ops { width: 1%; white-space: nowrap; text-align: right; }
+.res-table td.ops { padding-top: 4px; padding-bottom: 4px; }
+.res-table .badge + .badge { margin-left: 4px; }
+.res-table tbody tr:hover { background: var(--color-surface-2); }

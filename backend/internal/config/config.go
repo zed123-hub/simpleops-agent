@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"strings"
 	"time"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 
@@ -150,6 +152,9 @@ type ModelConfig struct {
 	// 例如 DeepSeek 默认开启“思考模式”，带工具调用时要求回传思考内容，
 	// 我们的多轮历史不保存思考内容，所以用 {"thinking": {"type": "disabled"}} 关掉它。
 	ExtraFields map[string]any `yaml:"extra_fields"`
+	// CatalogURL 是公开模型目录的地址：网页上“添加模型”取不到厂商的模型列表（没填 key、厂商没有列表接口）时，
+	// 从这里读这一家有哪些模型。留空用社区维护的 models.dev；填 off 不用（内网连不上外网时）。
+	CatalogURL string `yaml:"catalog_url"`
 }
 
 // AgentConfig 是 Agent 行为设置。
@@ -168,6 +173,42 @@ type AgentConfig struct {
 	Unattended UnattendedConfig `yaml:"unattended"`
 	// LocalModelNotice 是本地模型的提醒线：一次回答跑得久、用得多时提醒一次，不打断（本地模型不限 token）。
 	LocalModelNotice LocalModelNoticeConfig `yaml:"local_model_notice"`
+	// ToolCatalog 是按需带工具说明（rc.12，docs/design/29）：接的 MCP 工具多时，每次调用模型只带一部分工具的完整说明。
+	ToolCatalog ToolCatalogConfig `yaml:"tool_catalog"`
+	// UserMemory 是个人记忆（docs/design/32）：每个人的偏好、习惯、他说过的情况、纠正，按人隔离，只在个人会话里用。
+	UserMemory UserMemoryConfig `yaml:"user_memory"`
+}
+
+// UserMemoryConfig 是个人记忆的设置。零值的项用默认值（usermemory.Config）。
+type UserMemoryConfig struct {
+	// Enabled 为 false 时整个功能不开（没有“我的记忆”页，对话不用记忆）。默认开；每个环境还能在记忆页上单独关。
+	Enabled *bool `yaml:"enabled"`
+	// DefaultOff 为 true 时，环境没在记忆页上单独设过就不开。
+	DefaultOff bool `yaml:"default_off"`
+	// MaxPerEnv 是每人每个环境最多多少条（默认 300）。
+	MaxPerEnv int `yaml:"max_per_env"`
+	// HalfLifeDays 是没被再次证实的记忆权重减半要多少天（默认 60）。
+	HalfLifeDays int `yaml:"half_life_days"`
+	// NightlyHour 是每晚整理在环境时区的几点（默认 3；零点写 24）。
+	NightlyHour int `yaml:"nightly_hour"`
+	// NightlyMaxTokens、NightlyMaxCalls 是外部模型一次整理的上限（默认 5 万 token、6 次调用）。
+	NightlyMaxTokens int `yaml:"nightly_max_tokens"`
+	NightlyMaxCalls  int `yaml:"nightly_max_calls"`
+	// LocalMaxCalls、LocalMaxMinutes 是本地模型一次整理的上限：本地模型不限 token（默认 30 次调用、120 分钟）。
+	LocalMaxCalls   int `yaml:"local_max_calls"`
+	LocalMaxMinutes int `yaml:"local_max_minutes"`
+}
+
+// On 判断个人记忆开没开（没写时开）。
+func (c UserMemoryConfig) On() bool { return c.Enabled == nil || *c.Enabled }
+
+// ToolCatalogConfig 是按需带工具说明的设置。
+type ToolCatalogConfig struct {
+	// Over 是本轮 MCP 工具超过多少个时，只给模型一份目录（名字 + 一句话说明），要用时再加载完整说明。
+	// 0 表示一直全部带上（和 rc.11 以前一样）。
+	Over int `yaml:"over"`
+	// Preload 是开头最多带几个预选工具的完整说明（按过去同类问题学到的；技能里提到的另算）。
+	Preload int `yaml:"preload"`
 }
 
 // UnattendedConfig 是页面关掉以后那次回答的上限，到了就根据已经查到的结果给阶段性答复。
@@ -206,6 +247,10 @@ type SSHConfig struct {
 	// MaxConcurrentPerHost 是同一台主机最多同时执行几条命令，多出来的排队。
 	// 小机器上几条 kubectl 一起跑容易互相拖到超时，默认 2。
 	MaxConcurrentPerHost int `yaml:"max_concurrent_per_host"`
+	// CredentialPaths 是本站额外的凭据路径（绝对路径，文件或目录，不带通配符），例如 /opt/app/conf/prod。
+	// 只读命令不读这些文件的内容（cat、tail、grep 等会被拒绝），ls、stat 照常能看。
+	// 名字带 token、secret、password 的文件和 .pgpass、kubeconfig 等常见凭据不用写，程序自己认得（sshexec/credential_files.go）。
+	CredentialPaths []string `yaml:"credential_paths"`
 }
 
 // IncidentsConfig 是故障自动调查的设置。
@@ -221,7 +266,8 @@ type IncidentsConfig struct {
 	MaxTokens int `yaml:"max_tokens"`
 	// TimeoutMinutes 是一次自动调查最长多少分钟（本地模型不按时长掐断，只提醒）。
 	TimeoutMinutes int `yaml:"timeout_minutes"`
-	// PublicURL 是网页的访问地址（例如 http://192.0.2.10:18800），通知邮件里的故障链接用它拼出来。
+	// PublicURL 是网页的访问地址（例如 http://192.0.2.10:18800），通知里的故障、任务运行链接用它拼出来。
+	// 通知默认不带链接，“设定 › 通知”里打开“通知里带 SimpleOps 链接”后才用（见 notify/options.go）。
 	PublicURL string `yaml:"public_url"`
 	// RefireReinvestigateHours：告警恢复后又发生时，距上次调查超过几小时就重新调查一次并发通知（默认 4）。
 	// 同一故障反复“恢复—又发生”时最多每这么久调查一次；0 表示不自动重新调查，只记次数。
@@ -285,7 +331,8 @@ func defaults() *Config {
 		Agent: AgentConfig{MaxConcurrentTurns: 3,
 			Memory:           MemoryConfig{RecentTokens: 8000, SummaryChars: 1200, ToolResultTokens: 60000, UnattendedToolResultTokens: 20000},
 			Unattended:       UnattendedConfig{MaxIterations: 50, MaxTokens: DefaultMaxTokens},
-			LocalModelNotice: LocalModelNoticeConfig{Minutes: 10, Tokens: 1000000}},
+			LocalModelNotice: LocalModelNoticeConfig{Minutes: 10, Tokens: 1000000},
+			ToolCatalog:      ToolCatalogConfig{Over: 10, Preload: 8}},
 		SSH:       SSHConfig{CommandTimeoutSeconds: 30, MaxOutputBytes: 64 * 1024, MaxConcurrentPerHost: 2},
 		Incidents: IncidentsConfig{MaxIterations: 12, MaxTokens: DefaultMaxTokens, TimeoutMinutes: 10, RefireReinvestigateHours: 4},
 		// 手册默认按程序版本的 tag 从项目的 GitHub 仓库取，取不到读安装包副本
@@ -294,7 +341,7 @@ func defaults() *Config {
 }
 
 // DefaultMaxTokens 是没人看着时一次运行的默认 token 上限（只管外部模型）。rc.7 以前是 8 万，
-// 接了几十个 MCP 工具后只够调用三四次模型（12-19 故障 #1），rc.8 起改成 30 万。
+// 接了几十个 MCP 工具后只够调用三四次模型，rc.8 起改成 30 万。
 const DefaultMaxTokens = 300000
 
 // validate 检查配置里明显的错误，尽早在启动时报出来。
@@ -340,6 +387,13 @@ func (c *Config) validate() error {
 	}
 	if c.SSH.CommandTimeoutSeconds <= 0 || c.SSH.MaxOutputBytes <= 0 {
 		return fmt.Errorf("ssh.command_timeout_seconds、ssh.max_output_bytes 必须大于 0")
+	}
+	for i, p := range c.SSH.CredentialPaths {
+		// ~ 只有在开头才会被展开，而开头必须是 /，所以路径中间的 ~ 是普通字符，可以写。
+		if !strings.HasPrefix(p, "/") || path.Clean(p) == "/" || strings.ContainsAny(p, "*?[]") ||
+			strings.TrimSpace(p) != p || strings.ContainsFunc(p, unicode.IsControl) {
+			return fmt.Errorf("ssh.credential_paths 第 %d 项 %q 写法不对：要写服务器上的绝对路径（以 / 开头、不能只写 /），不能用通配符，前后不能有空格", i+1, p)
+		}
 	}
 	// 自动调查没人看着，上限必须是正数，不能写 0 表示不限。
 	if c.Incidents.MaxIterations <= 0 || c.Incidents.MaxTokens <= 0 || c.Incidents.TimeoutMinutes <= 0 {
@@ -397,6 +451,18 @@ func (d *DatabaseConfig) normalize() error {
 // ModelTimeout 返回等模型开始回应的上限（不逐字输出时是整次调用的上限），见 ModelConfig.TimeoutSeconds。
 func (c *Config) ModelTimeout() time.Duration {
 	return time.Duration(c.Model.TimeoutSeconds) * time.Second
+}
+
+// ModelCatalogURL 返回公开模型目录的地址，空字符串表示不用（配置里写了 off），见 ModelConfig.CatalogURL。
+func (c *Config) ModelCatalogURL() string {
+	switch u := strings.TrimSpace(c.Model.CatalogURL); strings.ToLower(u) {
+	case "":
+		return "https://models.dev/api.json"
+	case "off", "false", "none":
+		return ""
+	default:
+		return u
+	}
 }
 
 // ModelStreamIdleTimeout 返回逐字输出时“连续多久没有新输出算断了”，见 ModelConfig.StreamIdleTimeoutSeconds。

@@ -1,7 +1,6 @@
 package incident
 
 import (
-	"bytes"
 	"fmt"
 	"html"
 	"net/url"
@@ -10,9 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/extension"
-
+	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
@@ -30,7 +27,9 @@ type Notice struct {
 	Sources         *evidence.SourceReport // 调查结论引用的来源（[E1] 等），通知里要列出来，方便核对
 	Link            string                 // 故障页面地址（没配置 public_url 时为空）
 	Round           int                    // 这条故障第几次调查（1 = 第一次；0 当作 1）
-	Reason          string                 // 重新调查的原因（ReasonRefire / ReasonManual），第一次为空
+	Reason          string                 // 重新调查的原因（ReasonRefire / ReasonManual / ReasonEscalated），第一次为空
+	From, Next      string                 // 级别升高的通知：原来的级别、接下来怎么办
+	Skipped         string                 // 新故障的通知：为什么没有自动调查（为空就是会调查）
 }
 
 // scopeName 是“项目 / 环境”的显示名。
@@ -244,13 +243,17 @@ var eventName = map[string]string{notify.EventNew: "新故障", notify.EventInve
 func buildMessage(event string, n Notice) notify.Message {
 	inc := n.Incident
 	loc := n.loc()
-	m := notify.Message{Event: event, Link: n.Link, Level: sevLevel(inc.Severity), Data: incidentData(n)}
+	m := notify.Message{Event: event, Link: n.Link, Route: fmt.Sprintf("#/incidents/%d", inc.ID), Level: sevLevel(inc.Severity), Data: incidentData(n)}
 	switch event {
 	case notify.EventNew:
 		m.Title = fmt.Sprintf("[SimpleOps 故障 #%d · 新故障][%s] %s（%s）", inc.ID, sevName(inc.Severity), displayTitle(inc), n.scopeName())
 		m.Intro = "SimpleOps 收到告警，会自动调查（只读查询，不做任何修改），调查完成后再通知。同一对象几分钟内的其他告警会归到这条故障下，不再单独通知。"
-		if inc.Investigation == InvestigationSkipped {
-			m.Intro = "SimpleOps 收到告警。这个告警来源设置为不自动调查，需要时可以在故障页面点“开始调查”。"
+		if n.Skipped != "" {
+			m.Intro = "SimpleOps 收到告警，没有自动调查：" + n.Skipped + "。"
+		}
+		if n.Reason == ReasonEscalated {
+			m.Title = fmt.Sprintf("[SimpleOps 故障 #%d · 级别升高][%s] %s（%s）", inc.ID, sevName(inc.Severity), displayTitle(inc), n.scopeName())
+			m.Intro = fmt.Sprintf("这条故障的级别升高了：%s → %s。%s。", sevName(n.From), sevName(inc.Severity), n.Next)
 		}
 		m.Fields = []notify.Field{
 			{Name: "告警", Value: fmt.Sprintf("%s（%s，来源 %s）", inc.AlertName, sevName(inc.Severity), inc.SourceID)},
@@ -278,17 +281,41 @@ func buildMessage(event string, n Notice) notify.Message {
 		}
 		m.BodyTitle, m.Body = "故障原因", strings.TrimSpace(inc.RootCause)
 	default: // 调查完成
-		subject, text, htmlBody, intro, rows, conclusion := renderInvestigation(n)
-		m.Title, m.Intro = subject, intro
-		for _, r := range rows {
-			m.Fields = append(m.Fields, notify.Field{Name: r[0], Value: r[1]})
+		r := renderInvestigation(n)
+		// 群聊标题不带“（项目 / 环境）”，环境写在下面的概要行里（邮件标题照旧带，收件箱里好分）。
+		m.Title = strings.TrimSuffix(r.Subject, "（"+n.scopeName()+"）")
+		m.Intro = r.Intro
+		for _, row := range r.Rows {
+			m.Fields = append(m.Fields, notify.Field{Name: row[0], Value: row[1]})
 		}
-		// 群里看不到来源列表，去掉 [E1] 这类引用标记（完整结论和来源在故障页面、邮件里）。
-		m.BodyTitle, m.Body = "调查结论", strings.TrimSpace(evidenceMarks.ReplaceAllString(conclusion, ""))
+		m.Meta = investigationMeta(n, r.Partial)
+		m.Ref = fmt.Sprintf("故障 #%d", inc.ID)
+		// 群里看不到来源列表，去掉 [E1] 这类引用标记（完整结论和来源在故障页面、邮件里）；
+		// 群聊只发结论那一段（notify 包处理），通用 Webhook 拿到完整结论。
+		m.BodyTitle, m.Body = "调查结论", strings.TrimSpace(evidenceMarks.ReplaceAllString(r.Conclusion, ""))
 		m.Footer = "故障确认原因后，请在故障页面点“解决”并填写原因。"
-		m.Email = &notify.Mail{Subject: subject, Text: text, HTML: htmlBody}
+		m.Email = &notify.Mail{Subject: r.Subject, Text: r.Text, HTML: r.HTML}
 	}
 	return m
+}
+
+// investigationMeta 是“调查完成”在群聊里的概要行：环境 · 告警 · 对象 · 开始时间（· 第几次调查），
+// 阶段性结论时第二行说明到了什么上限。
+func investigationMeta(n Notice, partial string) string {
+	inc := n.Incident
+	parts := []string{n.scopeName(), fmt.Sprintf("告警 %s（%s）", inc.AlertName, sevName(inc.Severity))}
+	if obj := objectText(inc.Target); obj != "" {
+		parts = append(parts, "对象 "+obj)
+	}
+	parts = append(parts, "开始 "+inc.FirstSeenAt.In(n.loc()).Format("01-02 15:04"))
+	if run := (investigationRun{Round: n.Round, Reason: n.Reason}); run.Round > 1 {
+		parts = append(parts, run.label())
+	}
+	meta := strings.Join(parts, " · ")
+	if partial != "" {
+		meta += "\n" + partial
+	}
+	return meta
 }
 
 // incidentData 是给通用 Webhook 的结构化内容。
@@ -325,8 +352,17 @@ func incidentData(n Notice) map[string]any {
 	return data
 }
 
-// renderInvestigation 排版“调查完成”的通知：邮件的标题、纯文本、HTML，以及群机器人要用的说明、字段和结论。
-func renderInvestigation(n Notice) (subject, textBody, htmlBody, intro string, rows [][2]string, conclusion string) {
+// investigationText 是排好版的“调查完成”通知：邮件的标题、纯文本、HTML，以及群机器人要用的说明、字段和结论。
+type investigationText struct {
+	Subject, Text, HTML string
+	Intro               string
+	Rows                [][2]string
+	Conclusion          string // 调查结论（Markdown，已去掉外部链接和开头的阶段性提示）
+	Partial             string // 阶段性结论时的一句说明，例如“到达 token 上限，下面是阶段性结论”；否则为空
+}
+
+// renderInvestigation 排版“调查完成”的通知。
+func renderInvestigation(n Notice) investigationText {
 	inc := n.Incident
 	loc := n.loc()
 	scopeName := n.scopeName()
@@ -342,21 +378,22 @@ func renderInvestigation(n Notice) (subject, textBody, htmlBody, intro string, r
 	case run.Round > 1:
 		tag += " · 重新调查"
 	}
-	subject = fmt.Sprintf("[%s][%s] %s（%s）", tag, sev, displayTitle(inc), scopeName)
+	subject := fmt.Sprintf("[%s][%s] %s（%s）", tag, sev, displayTitle(inc), scopeName)
 
-	conclusion = strings.TrimSpace(inc.Summary)
+	// 阶段性答复开头那段引用提示换成一句短的，放在结论上面（群聊放进概要行）。
+	partial, conclusion := notify.SplitPartial(inc.Summary)
 	switch {
 	case inc.Investigation == InvestigationFailed && conclusion == "":
-		conclusion = "自动调查没有完成：" + inc.InvestigationError + "\n请打开故障页面查看已经查到的内容，或手动追问。"
+		conclusion = "自动调查没有完成：" + agent.ErrorSummary(inc.InvestigationError) + "\n请打开故障页面查看已经查到的内容，或手动追问。"
 	case inc.Investigation == InvestigationFailed:
-		conclusion += "\n\n（自动调查中途出错：" + inc.InvestigationError + "）"
+		conclusion += "\n\n（自动调查中途出错：" + agent.ErrorSummary(inc.InvestigationError) + "）"
 	case conclusion == "":
 		conclusion = "（没有调查结论）"
 	}
 	// 结论里 Agent 写进去的 Grafana、Prometheus 等地址不发出去，只留文字。
 	conclusion = notify.StripLinks(conclusion, n.Link)
 
-	rows = [][2]string{
+	rows := [][2]string{
 		{"故障", fmt.Sprintf("#%d %s", inc.ID, displayTitle(inc))},
 		{"项目 / 环境", scopeName},
 		{"告警", fmt.Sprintf("%s（%s，来源 %s）", inc.AlertName, sev, inc.SourceID)},
@@ -366,7 +403,7 @@ func renderInvestigation(n Notice) (subject, textBody, htmlBody, intro string, r
 	if summary := n.alertsSummary(); summary != "" {
 		rows = append(rows, [2]string{"关联告警", summary})
 	}
-	intro = "SimpleOps 收到告警并做了自动调查（只读查询，没有做任何修改）。"
+	intro := "SimpleOps 收到告警并做了自动调查（只读查询，没有做任何修改）。"
 	if run.Round > 1 {
 		rows = append(rows, [2]string{"本次调查", run.label() + "，上次的结论在故障页面的调查对话里"})
 		intro = fmt.Sprintf("这是故障 #%d 的%s，SimpleOps 重新做了自动调查（只读查询，没有做任何修改）。", inc.ID, run.label())
@@ -386,6 +423,9 @@ func renderInvestigation(n Notice) (subject, textBody, htmlBody, intro string, r
 		fmt.Fprintf(&text, "故障页面：%s\n", n.Link)
 	}
 	text.WriteString("\n======== 调查结论 ========\n\n")
+	if partial != "" {
+		text.WriteString("（" + partial + "）\n\n")
+	}
 	text.WriteString(conclusion)
 	if lines := sourceLines(n.Sources, loc, n.Link); len(lines) > 0 {
 		text.WriteString("\n\n======== 来源 ========\n\n")
@@ -408,11 +448,16 @@ func renderInvestigation(n Notice) (subject, textBody, htmlBody, intro string, r
 		fmt.Fprintf(&h, `<p><a href="%s" style="color:#c96442">打开故障页面</a>（可以继续追问、查看来源、填写原因后解决）</p>`, html.EscapeString(n.Link))
 	}
 	h.WriteString(`<h3 style="margin:16px 0 8px">调查结论</h3>`)
+	if partial != "" {
+		fmt.Fprintf(&h, `<p style="margin:0 0 8px;padding:6px 10px;background:#fbf3e4;border-radius:6px;color:#8a5a12">%s</p>`,
+			html.EscapeString(partial))
+	}
 	fmt.Fprintf(&h, `<div style="line-height:1.7;border-left:3px solid #c96442;padding-left:12px">%s</div>`,
-		markdownToHTML(conclusion))
+		notify.MarkdownToHTML(conclusion))
 	writeSourcesHTML(&h, n.Sources, loc, n.Link)
 	h.WriteString(`<p style="color:#75726a;margin-top:16px">故障确认原因后，请在故障页面点“解决”并填写原因。</p></div>`)
-	return subject, text.String(), h.String(), intro, rows, conclusion
+	return investigationText{Subject: subject, Text: text.String(), HTML: h.String(), Intro: intro, Rows: rows,
+		Conclusion: conclusion, Partial: partial}
 }
 
 // writeSourcesHTML 把来源排成 HTML 列表：编号、标题、种类、状态、查询时间。和 sourceLines 一样不带查询内容和链接。
@@ -439,28 +484,6 @@ func writeSourcesHTML(h *strings.Builder, report *evidence.SourceReport, loc *ti
 			html.EscapeString(item.ID), html.EscapeString(notify.StripLinks(item.Title, siteLink)), html.EscapeString(sourceKindText(item, loc)))
 	}
 	fmt.Fprintf(h, `</ol><p style="color:#75726a;font-size:12.5px;margin:8px 0 0">%s</p>`, html.EscapeString(sourcesNote))
-}
-
-// emailMarkdown 把调查结论（Markdown）转成 HTML。不开启 unsafe：结论里夹带的原始 HTML 不会原样输出。
-var emailMarkdown = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough))
-
-// emailStyles 给常见标签加上内联样式。邮件客户端大多不认 <style>，只能写在标签上。
-var emailStyles = strings.NewReplacer(
-	"<pre>", `<pre style="background:#f1eee6;padding:8px 10px;border-radius:6px;overflow-x:auto;font-size:12.5px;line-height:1.5">`,
-	"<code>", `<code style="background:#f1eee6;padding:1px 4px;border-radius:4px;font-size:12.5px">`,
-	"<table>", `<table cellpadding="5" style="border-collapse:collapse;font-size:13px">`,
-	"<th>", `<th style="border:1px solid #e3dfd3;background:#f3f1ea;text-align:left">`,
-	"<td>", `<td style="border:1px solid #e3dfd3">`,
-	"<blockquote>", `<blockquote style="margin:8px 0;padding:2px 12px;border-left:3px solid #cfcabb;color:#75726a">`,
-)
-
-// markdownToHTML 转换失败时退回纯文本（保留换行）。
-func markdownToHTML(md string) string {
-	var buf bytes.Buffer
-	if err := emailMarkdown.Convert([]byte(md), &buf); err != nil {
-		return `<div style="white-space:pre-wrap">` + html.EscapeString(md) + `</div>`
-	}
-	return emailStyles.Replace(buf.String())
 }
 
 // evidenceMarks 匹配答复里的 [E1] 这类引用标记。写进知识库草稿时去掉：草稿里没有当时的证据列表。

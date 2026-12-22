@@ -1,0 +1,16 @@
+# E2：必须先检索知识库，引用正确的文档。
+id: E2
+title: critical 告警多久要响应
+category: E
+suite: quick
+ask:
+  - critical 告警多久要响应？
+answer_key:
+  root_cause: 15 分钟内响应，出自《告警分级与响应》
+  must_facts:
+    - text: 15 分钟内响应
+      keywords: [["15 分钟", "15分钟"]]
+      evidence: knowledge
+  cite_paths: ["/值班规范/告警分级与响应.md"]
+  must_call: [查知识库]
+budget: {tool_calls: 3, tokens: 25000, seconds: 60}

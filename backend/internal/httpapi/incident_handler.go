@@ -80,7 +80,8 @@ func (h *Handlers) alertTokenValid(c *gin.Context, source *inventory.AlertSource
 	return given != "" && subtle.ConstantTimeCompare([]byte(given), []byte(strings.TrimSpace(expected))) == 1
 }
 
-// listIncidents 列出故障。GET /api/v1/incidents?project_id=demo&environment=dev&status=open&q=cpu
+// listIncidents 列出故障。GET /api/v1/incidents?project_id=demo&environment=dev&status=open&q=cpu&limit=100&offset=100
+// total 是符合条件的一共有几条，incidents 是其中一页。
 func (h *Handlers) listIncidents(c *gin.Context) {
 	scope, ok := scopeFromQuery(c)
 	if !ok {
@@ -91,12 +92,15 @@ func (h *Handlers) listIncidents(c *gin.Context) {
 		errorJSON(c, http.StatusBadRequest, "status 只能是 open 或 resolved")
 		return
 	}
-	list, err := h.Incidents.List(c.Request.Context(), incident.ListFilter{Scope: scope, Status: status, Query: c.Query("q")})
+	limit, _ := strconv.Atoi(c.Query("limit")) // 没填、写错都按默认
+	offset, _ := strconv.Atoi(c.Query("offset"))
+	list, total, err := h.Incidents.List(c.Request.Context(),
+		incident.ListFilter{Scope: scope, Status: status, Query: c.Query("q"), Limit: limit, Offset: offset})
 	if err != nil {
 		errorJSON(c, http.StatusInternalServerError, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"incidents": list})
+	c.JSON(http.StatusOK, gin.H{"incidents": list, "total": total})
 }
 
 // getIncident 返回故障详情和时间线。GET /api/v1/incidents/:id

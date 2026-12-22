@@ -2,18 +2,24 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
+	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/event"
+	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 )
 
@@ -55,7 +61,7 @@ var (
 )
 
 // errStopped 是“有人点了停止”时取消回答用的原因，用来和服务重启区分。
-var errStopped = errors.New("已手动停止")
+var errStopped = agent.ErrStoppedByUser
 
 // 心跳：多久写一次、多久没写算中断；停止请求多久查一次（只在多实例时有用，本实例的停止是立即生效的）。
 const (
@@ -125,32 +131,76 @@ type liveTurn struct {
 	forceKnowledge bool
 	// knowledgeUnchecked：答复说了“知识库里没有”，但本轮没有检索知识库，来源里标出来。只在跑回答的 goroutine 里读写。
 	knowledgeUnchecked bool
-	cancel             context.CancelCauseFunc
+	// toolUses：接的 MCP 工具多、只给模型目录时，本轮带了完整说明的工具（开头预选的 + 模型加载的），记进来源。同上只在一个 goroutine 里读写。
+	toolUses []evidence.ToolUse
+	// queryModel：设定里指定了查询模型时，本轮查的过程用的模型（agent/phased.go），用量分开记。同上只在一个 goroutine 里读写。
+	queryModel agent.ModelChoice
+	// memory：本轮用的个人记忆（个人会话、有账号、环境打开了记忆时才有，usermemory.go）。同上只在一个 goroutine 里读写。
+	memory *turnMemory
+	cancel context.CancelCauseFunc
+	// live 是回答途中从页面来的话（插话、回答卡片、对子 Agent 说话）；没人看着的回答为 nil（collab.go）。
+	live *agent.Live
+	// trace 是本轮的运行记录；result 是 Runner 的结果（答完存运行记录、进度用）。都只在跑回答的 goroutine 里写。
+	trace  *agent.Trace
+	result *agent.TurnResult
+	// resume：用户点了“接着查”；restartRef：用户点进之前的子 Agent 对它说话（collab.go）。
+	resume     bool
+	restartRef string
+	// traces 是运行记录节点的最新样子（同一个节点更新时替换，不越攒越多），单独放、不进 log：
+	// 草稿清空时 log 会删改，节点不受影响。traceIndex 是节点编号 → 下标。都由 mu 保护。
+	traces     []event.Event
+	traceIndex map[string]int
 
 	mu       sync.Mutex
 	status   string
 	position int
-	log      []event.Event             // 到目前为止的事件（连续的文字片段合并成一条，省内存）
-	subs     map[chan event.Event]bool // 正在看的页面
-	finished bool
-	// lastWatched 是最后一个页面断开的时间（还没人看过时是开始时间）。有页面在看时不用它。
+	log      []event.Event // 到目前为止的事件（连续的文字片段合并成一条，省内存）
+	// activities 是本轮的小字提示（按 ID 合并），答完随答复存进 messages.activities。
+	activities []event.Activity
+	// draftRunes 是正文草稿目前有多少个字（新的小字提示按它定插在正文哪里）。清空草稿时归零。
+	draftRunes int
+	// pins 是这一轮里点了置顶的子 Agent（编号 → 谁点的），答完存下来；pinsClosed 是已经取走去存了，之后不再收（roster.go）。
+	pins       map[string]string
+	pinsClosed bool
+	// subs 是正在看的页面；值为 true 表示看的人能停止这一轮（提问人，见 Actor.canStop），只有这种才算“有人看着”：
+	// 共享会话里同事开着页面停不了它，不能让上限因此一直不生效。
+	subs map[chan event.Event]bool
+	// names 是这些页面各是谁开的（登录的用户名），答完、等卡片时用来判断提问的人在不在看（unseen.go）。
+	names map[chan event.Event]string
+	// toldCards 是已经提醒过提问人的询问卡片，每张只提醒一次（unseen.go）。
+	toldCards []string
+	finished  bool
+	// lastWatched 是最后一个能停止这一轮的人的页面断开的时间（还没人看过时是开始时间）。有这样的页面在看时不用它。
 	// 没人看着超过一段时间，页面关掉后的上限才生效（见 unwatched）。
 	lastWatched time.Time
 }
 
-// unwatched 返回这个回答是不是已经没人看着超过 grace 了：没有页面订阅进度，并且最后一个页面断开已经超过 grace。
+// unwatched 返回这个回答是不是已经没人看着超过 grace 了：没有能停止它的人在看（见 subs），
+// 并且最后一个这样的页面断开已经超过 grace。
 // 留 grace 是因为刷新页面、网络抖一下、切到别的会话再切回来都会短暂断开，这些不算“关掉页面”。
 func (t *liveTurn) unwatched(grace time.Duration) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return len(t.subs) == 0 && time.Since(t.lastWatched) >= grace
+	return !t.watchedLocked() && time.Since(t.lastWatched) >= grace
 }
 
-// dropSub 断开一个订阅者。最后一个断开时记下时间。调用方持有锁。
+// watchedLocked 返回现在有没有能停止这一轮的人在看。调用方持有锁。
+func (t *liveTurn) watchedLocked() bool {
+	for _, canStop := range t.subs {
+		if canStop {
+			return true
+		}
+	}
+	return false
+}
+
+// dropSub 断开一个订阅者。能停止这一轮的人里最后一个断开时记下时间。调用方持有锁。
 func (t *liveTurn) dropSub(ch chan event.Event) {
+	canStop := t.subs[ch]
 	delete(t.subs, ch)
+	delete(t.names, ch)
 	close(ch)
-	if len(t.subs) == 0 {
+	if canStop && !t.watchedLocked() {
 		t.lastWatched = time.Now()
 	}
 }
@@ -162,6 +212,9 @@ func (t *liveTurn) publish(e event.Event) {
 	if t.finished {
 		return
 	}
+	if e.At.IsZero() {
+		e.At = time.Now()
+	}
 	switch e.Type {
 	case event.TypeQueued:
 		if q, ok := e.Data.(event.Queued); ok {
@@ -172,17 +225,40 @@ func (t *liveTurn) publish(e event.Event) {
 		t.status, t.position = TurnRunning, 0
 		t.log = append(t.log, e)
 	case event.TypeAnswerDelta:
+		if d, ok := e.Data.(event.AnswerDelta); ok {
+			t.draftRunes += utf8.RuneCountInString(d.Text)
+		}
 		t.appendDelta(e)
 	case event.TypeDraftReset:
 		// 之前的文字只是中间想法：从记录里去掉，补发时就不用再发“清空”了。
-		for len(t.log) > 0 && t.log[len(t.log)-1].Type == event.TypeAnswerDelta {
-			t.log = t.log[:len(t.log)-1]
+		t.dropDraft()
+	case event.TypeActivity:
+		a, ok := e.Data.(event.Activity)
+		if !ok {
+			return
 		}
+		e.Data = t.mergeActivity(a)
+		t.log = append(t.log, e)
 	case event.TypeRetrying:
 		t.replaceLast(event.TypeRetrying, e)
 	case event.TypeThinking:
 		// 每次调用模型最多一条；补发时只要最近的一条（页面据此显示“模型正在思考”）
 		t.replaceLast(event.TypeThinking, e)
+	case event.TypeTrace:
+		// 同一个节点改了好几次（开始 → 结束）：补发时只要最新的
+		n, ok := e.Data.(agent.TraceNode)
+		if !ok {
+			return
+		}
+		if t.traceIndex == nil {
+			t.traceIndex = map[string]int{}
+		}
+		if i, seen := t.traceIndex[n.ID]; seen {
+			t.traces[i] = e
+		} else {
+			t.traceIndex[n.ID] = len(t.traces)
+			t.traces = append(t.traces, e)
+		}
 	case event.TypeThinkingDone:
 		// 每次调用模型最多一条，全部留着：补发时页面把它们加起来显示“思考了 N 秒”
 		t.log = append(t.log, e)
@@ -195,6 +271,68 @@ func (t *liveTurn) publish(e event.Event) {
 		default:
 			t.dropSub(ch)
 		}
+	}
+}
+
+// dropDraft 清空草稿：去掉到目前为止的全部文字片段，和正看着的页面收到“清空”时一样。
+// 不能只看最后一段：写到一半有人插话、弹出询问卡片时文字会被隔成几段，漏掉的那段刷新页面后又会冒出来。
+// 小字提示、插话这些留着，小字提示挪到正文最前面。调用方持有锁。
+func (t *liveTurn) dropDraft() {
+	t.log = slices.DeleteFunc(t.log, func(e event.Event) bool { return e.Type == event.TypeAnswerDelta })
+	t.draftRunes = 0
+	// 草稿里的位置都作废了：已有的小字提示都放到正文最前面（补发的事件里也一样）
+	for i := range t.activities {
+		t.activities[i].Pos = 0
+	}
+	for i := range t.log {
+		if a, ok := t.log[i].Data.(event.Activity); ok && t.log[i].Type == event.TypeActivity {
+			a.Pos = 0
+			t.log[i].Data = a
+		}
+	}
+}
+
+// mergeActivity 把一行小字提示合并进本轮：新的一行按当时的正文长度定位置，已有的按 ID 更新；
+// 记录里同一行只留最新的一条事件（补发时页面直接拿到最新状态）。返回合并后的这一行。调用方持有锁。
+func (t *liveTurn) mergeActivity(a event.Activity) event.Activity {
+	if a.Pos == event.PosStart {
+		a.Pos = 0
+	} else {
+		a.Pos = t.draftRunes
+	}
+	t.activities = event.MergeActivity(t.activities, a)
+	for _, merged := range t.activities {
+		if merged.ID == a.ID {
+			a = merged
+			break
+		}
+	}
+	for i := len(t.log) - 1; i >= 0; i-- {
+		if old, ok := t.log[i].Data.(event.Activity); ok && t.log[i].Type == event.TypeActivity && old.ID == a.ID {
+			t.log = append(t.log[:i], t.log[i+1:]...)
+			break
+		}
+	}
+	return a
+}
+
+// activitySnapshot 返回本轮到目前为止的小字提示（副本），答完时存进答复。
+func (t *liveTurn) activitySnapshot() []event.Activity {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return append([]event.Activity(nil), t.activities...)
+}
+
+// reciteActivities 答完整理来源以后，把小字提示、询问卡片里的证据编号用 recite 换成答复里的；正开着的页面跟着更新这几行。
+// Data 直接当文字换：编号前后没有引号，换完还是合法的 JSON。
+func (t *liveTurn) reciteActivities(publish event.Sink, recite func(string) string) {
+	for _, a := range t.activitySnapshot() {
+		title, data := recite(a.Title), recite(string(a.Data))
+		if title == a.Title && data == string(a.Data) {
+			continue
+		}
+		a.Title, a.Data = title, json.RawMessage(data)
+		publish(event.Event{Type: event.TypeActivity, Data: a})
 	}
 }
 
@@ -220,20 +358,40 @@ func (t *liveTurn) replaceLast(typ event.Type, e event.Event) {
 	t.log = append(t.log, e)
 }
 
+// viewers 返回现在谁的页面正看着这一轮（同一个人开几个页面会出现几次）。
+func (t *liveTurn) viewers() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Collect(maps.Values(t.names))
+}
+
 // subscribe 返回到目前为止的事件，并开始接收之后的事件。两步在同一把锁里完成，不会漏也不会重复。
-func (t *liveTurn) subscribe() ([]event.Event, <-chan event.Event, func(), error) {
+// name 是谁在看；canStop 表示他能不能停止这一轮（Actor.canStop）：只有能停的人在看才算“有人看着”（unwatched）。
+func (t *liveTurn) subscribe(name string, canStop bool) ([]event.Event, <-chan event.Event, func(), error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.finished {
 		return nil, nil, nil, ErrNoTurn
 	}
-	snapshot := append([]event.Event(nil), t.log...)
+	// 运行记录节点放在后面（页面按节点编号合并，顺序无所谓）
+	snapshot := append(append([]event.Event(nil), t.log...), t.traces...)
+	// 补发的事件带上“过去了多久”，页面上的计时接着原来的时间算（刷新、重新进入页面时不从 0 重来）
+	now := time.Now()
+	for i := range snapshot {
+		if !snapshot[i].At.IsZero() {
+			snapshot[i].AgoMS = max(now.Sub(snapshot[i].At).Milliseconds(), 0)
+		}
+	}
 	ch := make(chan event.Event, subscriberQueue)
-	t.subs[ch] = true
+	t.subs[ch] = canStop
+	if t.names == nil {
+		t.names = map[chan event.Event]string{}
+	}
+	t.names[ch] = name
 	unsubscribe := func() {
 		t.mu.Lock()
 		defer t.mu.Unlock()
-		if t.subs[ch] {
+		if _, ok := t.subs[ch]; ok {
 			t.dropSub(ch)
 		}
 	}
@@ -248,7 +406,7 @@ func (t *liveTurn) finish() {
 	for ch := range t.subs {
 		close(ch)
 	}
-	t.subs = nil
+	t.subs, t.names = nil, nil
 }
 
 // state 返回页面看到的状态。
@@ -276,13 +434,35 @@ func newTurnRegistry(db *gorm.DB) *turnRegistry {
 	return &turnRegistry{db: db, instance: fmt.Sprintf("%s/%d", host, os.Getpid()), live: map[uint]*liveTurn{}}
 }
 
+// cardWaiting 数本实例上有询问卡片在等回答的回答：这个人问的有几个、一共几个。
+func (r *turnRegistry) cardWaiting(askedByID *uint) (mine, total int) {
+	r.mu.Lock()
+	turns := make([]*liveTurn, 0, len(r.live))
+	for _, t := range r.live {
+		turns = append(turns, t)
+	}
+	r.mu.Unlock()
+	for _, t := range turns {
+		if t.live == nil || t.live.WaitingCards() == 0 {
+			continue
+		}
+		total++
+		if askedByID != nil && t.askedByID != nil && *t.askedByID == *askedByID {
+			mine++
+		}
+	}
+	return mine, total
+}
+
 // begin 占住会话并保存问题：在一个事务里插入回答记录（唯一索引保证同一会话只有一个进行中的）、保存用户的问题。
 // 会话被一个已经中断的回答占着（心跳太久没更新）时，先把它收尾再占。
 // cancel 用来停止这个回答（Stop 时以 errStopped 为原因调用）。
+//
+// live 是网页回答从页面来的输入（插话、卡片），没人看着的回答为 nil。登记之前就放进去：别的回答会读它（cardWaiting）。
 func (r *turnRegistry) begin(ctx context.Context, conv *Conversation, a Actor, question string, attachmentIDs []uint,
-	cancel context.CancelCauseFunc) (*liveTurn, *Message, error) {
+	cancel context.CancelCauseFunc, live *agent.Live) (*liveTurn, *Message, error) {
 	for attempt := 0; attempt < 2; attempt++ {
-		t, msg, err := r.tryBegin(ctx, conv, a, question, attachmentIDs, cancel)
+		t, msg, err := r.tryBegin(ctx, conv, a, question, attachmentIDs, cancel, live)
 		if err == nil {
 			return t, msg, nil
 		}
@@ -298,7 +478,7 @@ func (r *turnRegistry) begin(ctx context.Context, conv *Conversation, a Actor, q
 }
 
 func (r *turnRegistry) tryBegin(ctx context.Context, conv *Conversation, a Actor, question string, attachmentIDs []uint,
-	cancel context.CancelCauseFunc) (*liveTurn, *Message, error) {
+	cancel context.CancelCauseFunc, live *agent.Live) (*liveTurn, *Message, error) {
 	askedBy, askedByID := a.askedBy()
 	now := time.Now()
 	row := &Turn{ConversationID: conv.ID, Status: TurnQueued, AskedBy: askedBy, AskedByID: askedByID,
@@ -323,7 +503,7 @@ func (r *turnRegistry) tryBegin(ctx context.Context, conv *Conversation, a Actor
 		return nil, nil, err
 	}
 	t := &liveTurn{id: row.ID, conversationID: conv.ID, askedBy: askedBy, askedByID: askedByID, language: a.Language,
-		startedAt: now, status: TurnQueued, cancel: cancel, subs: map[chan event.Event]bool{}, lastWatched: now}
+		startedAt: now, status: TurnQueued, cancel: cancel, subs: map[chan event.Event]bool{}, lastWatched: now, live: live}
 	r.mu.Lock()
 	r.live[conv.ID] = t
 	r.mu.Unlock()
@@ -464,6 +644,17 @@ func (r *turnRegistry) reapConversation(ctx context.Context, conversationID uint
 		return false, nil
 	}
 	return r.interrupt(ctx, row)
+}
+
+// Answering 判断一个会话是不是还在回答；答完不到 grace 的也算（调用方可能正在保存结果），中断的不算。
+func (s *Service) Answering(ctx context.Context, conversationID uint, grace time.Duration) (bool, error) {
+	if _, err := s.turns.reapConversation(ctx, conversationID); err != nil {
+		return false, err
+	}
+	var n int64
+	err := s.db.WithContext(ctx).Model(&Turn{}).Where("conversation_id = ? AND (status IN ? OR (status <> ? AND finished_at > ?))",
+		conversationID, activeStatuses, TurnInterrupted, time.Now().Add(-grace)).Count(&n).Error
+	return n > 0, err
 }
 
 // interrupt 把一个已经中断的回答收尾：状态改成 interrupted，写一条说明的答复。

@@ -95,6 +95,9 @@ func (s *Service) memoryContext(ctx context.Context, conv *Conversation, beforeI
 		switch recent[i].Role {
 		case RoleUser:
 			content := recent[i].Content
+			if recent[i].Interjection {
+				content = interjectionHistory(content)
+			}
 			if list := attached[recent[i].ID]; len(list) > 0 {
 				names := make([]string, 0, len(list))
 				for _, att := range list {
@@ -109,7 +112,8 @@ func (s *Service) memoryContext(ctx context.Context, conv *Conversation, beforeI
 			if refs, ok := carried.Refs[recent[i].ID]; ok {
 				content = remapEvidenceRefs(recent[i].Content, refs)
 			}
-			history = append(history, schema.AssistantMessage(content, nil))
+			// 个人记忆的 [M编号] 也不带过去：这一轮用到时按提示词里的小索引重新标（记忆可能已经删了、改了）
+			history = append(history, schema.AssistantMessage(stripMemoryRefs(content), nil))
 		}
 	}
 	// 历史必须以用户消息开头，否则部分模型会报错。
@@ -236,6 +240,12 @@ func (s *Service) foldMemory(ctx context.Context, conversationID uint) error {
 	}
 	if res.RowsAffected > 0 {
 		log.Printf("会话 #%d：把 %d 条较早的消息压缩进摘要（摘要 %d 字）", conv.ID, len(fold), utf8.RuneCountInString(summary))
+		before := agent.EstimateTokens(conv.MemorySummary)
+		for _, m := range fold {
+			before += agent.EstimateTokens(m.Content)
+		}
+		s.recordFold(ctx, MemoryFold{ConversationID: conv.ID, UntilMessageID: last, Folded: len(fold),
+			TokensBefore: before, TokensAfter: agent.EstimateTokens(summary), Summary: summary})
 	}
 	return nil
 }

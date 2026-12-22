@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/cloudwego/eino/components/model"
@@ -20,7 +21,17 @@ import (
 //  2. 自动化测试需要结果可预测，真实大模型每次回答都不一样，不适合做测试。
 //
 // 它的答复开头会明确标注“演示模型”，不会被误认为真实分析。
-type DemoModel struct{}
+//
+// 个人记忆（chat/usermemory.go）也能用它走一遍：问题里有“记住”时调用记一笔（requested_by_user），
+// 带着记忆索引时答复末尾引用前几条 [M编号]，界面上的“记住了”“用到 N 条记忆”提示就能联调；
+// 当记忆整理员时交一份空的整理结果（不改记忆），“立即整理”能走完。
+//
+// 多 Agent（team.go）也能用它走一遍，不花 token：问题里有“分头查”时，主管列计划、派两个子 Agent（查服务器清单、查 CPU），
+// 等它们交报告再汇总；问题里同时有“问我”时再发一张询问卡片。子 Agent 按派活内容里的关键词照常查；
+// 当复核员时说没发现问题。
+type DemoModel struct {
+	tools map[string]bool // 这一轮能用的工具（WithTools 给的）；nil 表示没说，按都能用
+}
 
 // 编译期检查：DemoModel 满足 Eino 的 ToolCallingChatModel 接口。
 var _ model.ToolCallingChatModel = (*DemoModel)(nil)
@@ -28,15 +39,50 @@ var _ model.ToolCallingChatModel = (*DemoModel)(nil)
 // NewDemoModel 创建演示模型。
 func NewDemoModel() *DemoModel { return &DemoModel{} }
 
-// WithTools 是接口要求的方法。演示模型知道所有工具的名字，不需要工具描述。
-func (m *DemoModel) WithTools(_ []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
-	return m, nil
+// WithTools 是接口要求的方法。演示模型知道所有工具的名字，不需要工具描述，只记下这一轮有哪些工具。
+func (m *DemoModel) WithTools(infos []*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	names := make(map[string]bool, len(infos))
+	for _, info := range infos {
+		names[info.Name] = true
+	}
+	return &DemoModel{tools: names}, nil
+}
+
+// has 这一轮能不能用某个工具。
+func (m *DemoModel) has(name string) bool { return m.tools == nil || m.tools[name] }
+
+// withCallTools 调用时用选项给了工具（Eino 的 Agent 每次调用模型时用 model.WithTools 选项传工具）时，以选项为准。
+func (m *DemoModel) withCallTools(opts []model.Option) *DemoModel {
+	options := model.GetCommonOptions(&model.Options{}, opts...)
+	if len(options.Tools) == 0 {
+		return m
+	}
+	names := make(map[string]bool, len(options.Tools))
+	for _, info := range options.Tools {
+		names[info.Name] = true
+	}
+	return &DemoModel{tools: names}
 }
 
 // Generate 根据对话内容决定下一步：调用工具，或者写最终答复。
 func (m *DemoModel) Generate(_ context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
+	m = m.withCallTools(opts)
 	question, toolResults := currentTurn(input)
 	step := len(toolResults)
+
+	// 每晚整理记忆的整理员（usermemory，prompts/memory/consolidate-system.md）：演示模型不改任何记忆，只交一份空的整理结果。
+	if len(input) > 0 && input[0].Role == schema.System && strings.HasPrefix(input[0].Content, "你是 SimpleOps 的记忆整理员") {
+		return schema.AssistantMessage(`{"operations": []}`, nil), nil
+	}
+
+	// 复核员（review.go）：演示模型不挑毛病，结论要点一律通过
+	if len(input) > 0 && input[0].Role == schema.System && strings.HasPrefix(input[0].Content, "你是 SimpleOps 的复核员") {
+		return schema.AssistantMessage(`{"ok": true, "issues": []}`, nil), nil
+	}
+	// 多 Agent 演示：主管派两个子 Agent，等报告，汇总
+	if msg := m.teamStep(input); msg != nil {
+		return msg, nil
+	}
 
 	// 对话服务要求这一步必须调用某个工具时（tool_choice 指定函数，见 forced.go），照做。
 	if call := forcedCall(question, step, opts); call != nil {
@@ -49,12 +95,16 @@ func (m *DemoModel) Generate(_ context.Context, input []*schema.Message, opts ..
 		if strings.Contains(question, "知识库有没有") {
 			return schema.AssistantMessage(demoPrefix+"知识库里没有相关文档，下面是通用经验：发布前先在测试环境验证。", nil), nil
 		}
+		if call := m.noteCall(question); call != nil {
+			return schema.AssistantMessage("", []schema.ToolCall{*call}), nil
+		}
 		if call := firstToolCall(question); call != nil {
 			return schema.AssistantMessage("", []schema.ToolCall{*call}), nil
 		}
 		return schema.AssistantMessage(demoPrefix+
 			"这个问题不需要查询现场数据，我是演示模型，无法给出真正的分析。"+
-			"可以试试问：**最近一小时 CPU 使用率怎么样**、**磁盘还剩多少**、**有哪些服务器**、**磁盘满了怎么处理**。", nil), nil
+			"可以试试问：**最近一小时 CPU 使用率怎么样**、**磁盘还剩多少**、**有哪些服务器**、**磁盘满了怎么处理**。"+
+			memoryCites(input), nil), nil
 	}
 
 	// 第 2 步：如果刚查完资源清单，而问题需要在主机上执行命令，就挑第一台主机执行。
@@ -69,7 +119,127 @@ func (m *DemoModel) Generate(_ context.Context, input []*schema.Message, opts ..
 	}
 
 	// 最后一步：把每个工具结果的摘要和证据编号整理成答复。
-	return schema.AssistantMessage(summarizeResults(toolResults)+reviewSnippets(input), nil), nil
+	return schema.AssistantMessage(summarizeResults(toolResults)+reviewSnippets(input)+memoryCites(input), nil), nil
+}
+
+// demoUpdates 是主管对话里接进来的“新进展”的开头（desk.go 的 updatesNote）：不是用户的问题。
+const demoUpdates = "【新进展】"
+
+// demoNudge 是程序提醒的开头（review.go 的 reviewNudgeNote）：也不是用户的问题。
+const demoNudge = "【程序提醒】"
+
+// demoEvidenceID 匹配报告和新进展里的证据编号。
+var demoEvidenceID = regexp.MustCompile(`\[E\d+\]`)
+
+// teamStep 是多 Agent 演示的主管：问题里有“分头查”、这一轮能派子 Agent 时，
+// 先列计划并派两个子 Agent（问题里有“问我”时再发一张询问卡片），再等报告；开着复核时写答复前先交复核员
+// （子 Agent 还没交完报告、复核员不收时，再等一次报告再交），最后把报告汇总成答复。不是这种情况返回 nil。
+func (m *DemoModel) teamStep(input []*schema.Message) *schema.Message {
+	if m.tools == nil || !m.tools[NameDispatchAgent] {
+		return nil
+	}
+	question, start := "", -1
+	for i, msg := range input {
+		// 接进来的新进展、程序提醒（review.go 的 reviewNudgeNote）也是用户消息，但不是用户的问题
+		if msg.Role == schema.User && !strings.HasPrefix(msg.Content, demoUpdates) && !strings.HasPrefix(msg.Content, demoNudge) {
+			question, start = msg.Content, i
+		}
+	}
+	question, _, _ = strings.Cut(question, "\n\n---\n")
+	if start < 0 || !strings.Contains(question, "分头查") {
+		return nil
+	}
+	called := map[string]bool{}
+	var later strings.Builder // 派出以后收到的：wait_agents 的结果、接进来的新进展
+	// refused：交复核时被退回（子 Agent 还在查，或者有没看过的新进展）；running：退回的原因是子 Agent 还在查
+	lastTool, refused, running, passed := "", false, false, false
+	for _, msg := range input[start+1:] {
+		for _, call := range msg.ToolCalls {
+			called[call.Function.Name] = true
+		}
+		if msg.Role == schema.Tool && (msg.ToolName == NameWaitAgents || msg.ToolName == NameReviewFindings) || msg.Role == schema.User {
+			later.WriteString(msg.Content + "\n")
+		}
+		if msg.Role == schema.Tool {
+			lastTool = msg.ToolName
+			if msg.ToolName == NameReviewFindings {
+				refused = strings.Contains(msg.Content, "这次不算复核")
+				running = refused && strings.Contains(msg.Content, "子 Agent 在查")
+				passed = passed || !refused
+			}
+		}
+	}
+	ids := demoEvidenceID.FindAllString(later.String(), -1)
+	seen := map[string]bool{}
+	cite := ""
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			cite += id
+		}
+	}
+	review := func(n int) *schema.Message {
+		args, _ := json.Marshal(map[string]any{"points": []string{"演示：服务器清单查过了 " + cite, "演示：最近一小时的 CPU 查过了 " + cite}})
+		return schema.AssistantMessage("", []schema.ToolCall{toolCall(n, NameReviewFindings, string(args))})
+	}
+	switch {
+	case !called[NameDispatchAgent]:
+		var calls []schema.ToolCall
+		if m.has(NameUpdatePlan) {
+			calls = append(calls, toolCall(1, NameUpdatePlan,
+				`{"items":[{"text":"演示：登记了哪些服务器","status":"在查"},{"text":"演示：最近一小时 CPU 高不高","status":"在查"}]}`))
+		}
+		calls = append(calls,
+			toolCall(2, NameDispatchAgent, `{"title":"查服务器清单","goal":"列出登记的服务器和中间件","deliverable":"几台、分别是什么"}`),
+			toolCall(3, NameDispatchAgent, `{"title":"查 CPU","goal":"看最近一小时的 CPU 使用率","deliverable":"最高的是哪台、多少"}`))
+		if strings.Contains(question, "问我") && m.has(NameAskUser) {
+			calls = append(calls, toolCall(4, NameAskUser,
+				`{"question":"演示：先细查哪一边？","options":["应用服务器","数据库"],"recommended":0,"pauses":"演示：按你选的那边细查"}`))
+		}
+		return schema.AssistantMessage("", calls)
+	case !called[NameWaitAgents]:
+		return schema.AssistantMessage("", []schema.ToolCall{toolCall(5, NameWaitAgents, `{"seconds":120}`)})
+	case !m.has(NameReviewFindings) || passed:
+	case !called[NameReviewFindings]:
+		return review(6)
+	case running && lastTool == NameReviewFindings:
+		return schema.AssistantMessage("", []schema.ToolCall{toolCall(7, NameWaitAgents, `{"seconds":120}`)})
+	case refused:
+		return review(8)
+	}
+	return schema.AssistantMessage(demoPrefix+"两个子 Agent 都交了报告（右侧“协作”页签能看到每个的经过）。"+
+		"服务器清单和最近一小时的 CPU 都查过了 "+cite+"。", nil)
+}
+
+// noteCall 问题里有“记住”时调用记一笔，把“记住”后面的话记下（演示主动记忆）。
+func (m *DemoModel) noteCall(question string) *schema.ToolCall {
+	_, rest, ok := strings.Cut(question, "记住")
+	rest = strings.TrimLeft(strings.TrimSpace(rest), "：:，, ")
+	if !ok || rest == "" || !m.has(tools.NameNoteMemory) {
+		return nil
+	}
+	args, _ := json.Marshal(map[string]any{"content": rest, "requested_by_user": true})
+	call := toolCall(1, tools.NameNoteMemory, string(args))
+	return &call
+}
+
+// demoMemoryLine 匹配系统提示词里记忆索引的一条（prompts/chat/user-memory.tmpl：“- M12（偏好）：……”）。
+var demoMemoryLine = regexp.MustCompile(`(?m)^- M(\d+)（`)
+
+// memoryCites 带着个人记忆索引时，在答复末尾引用前两条（演示“用到 N 条记忆”）。
+func memoryCites(input []*schema.Message) string {
+	if len(input) == 0 || input[0].Role != schema.System {
+		return ""
+	}
+	found := demoMemoryLine.FindAllStringSubmatch(input[0].Content, 2)
+	if len(found) == 0 {
+		return ""
+	}
+	cite := ""
+	for _, m := range found {
+		cite += "[M" + m[1] + "]"
+	}
+	return "\n\n演示：按你的个人记忆来 " + cite
 }
 
 // Stream 把 Generate 的结果切成小段逐段返回，模拟真实模型的逐字输出。
@@ -111,6 +281,10 @@ func currentTurn(input []*schema.Message) (string, []*schema.Message) {
 	}
 	// 问题后面可能接着本轮附件、自动检索到的知识库段落（以“---”分开），演示模型只看用户自己写的问题。
 	question, _, _ := strings.Cut(input[lastUser].Content, "\n\n---\n")
+	// 子 Agent 收到的派活（team.go 的 renderBrief；重启的写在引用里）后面列着工具名（里面有 memory 这样的词），只看活和目标
+	if _, job, ok := strings.Cut(question, "你的活："); ok {
+		question, _, _ = strings.Cut(job, "交什么：")
+	}
 	return question, results
 }
 

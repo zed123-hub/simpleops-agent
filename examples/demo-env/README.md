@@ -2,14 +2,14 @@
 
 这个目录**不属于 SimpleOps Agent**，Agent 的安装包里也没有它。
 
-它在演示虚拟机上模拟一个“被运维的项目”：项目有自己的 Grafana、自己的 Kubernetes（k3s）和几个测试应用，
+它在一台 Linux 机器上模拟一个“被运维的项目”：项目有自己的 Grafana、自己的 Kubernetes（k3s）和几个测试应用，
 项目管理者再按 [docs/给项目管理者.md](../../docs/给项目管理者.md) 的方式为 Agent 建只读账号、登记资源。
 这样就能在一台虚拟机上完整演示“Agent 只读接入项目已有的中间件”。
 
 | 目录 / 文件 | 扮演的角色 | 内容 |
 | --- | --- | --- |
 | `grafana/run-demo-grafana.sh` | 项目自己的 Grafana | 容器 `demo-grafana`，端口 3000，匿名只读访问，允许被内嵌显示 |
-| `grafana/provisioning/` | 项目管理者配置的 Grafana | Prometheus 数据源 + “vm-01 主机概览”看板 |
+| `grafana/provisioning/` | 项目管理者配置的 Grafana | Prometheus 和 Alertmanager 数据源 + 三个看板：“vm-01 主机概览”“Demo Shop 应用与告警”“SimpleOps 查询（PromQL）” |
 | `grafana/create-viewer-token.sh` | 管理者给 Agent 建账号 | Viewer 角色的服务账号，令牌直接交给 Agent（不显示） |
 | `grafana/install-mcp-grafana.sh` | 管理者提供 MCP 服务 | 安装 Grafana 官方的 mcp-grafana（校验哈希） |
 | `k3s/install-k3s.sh` | 项目自己的 Kubernetes | 单独的一套 k3s（服务名 k3s-simpleops，数据目录与其它安装分开） |
@@ -24,7 +24,16 @@
 | `alerting/send-test-alert.sh` | 测试通知 | 直接给 Alertmanager 发一条测试告警，确认邮件能收到 |
 | `alerting/connect-simpleops-agent.sh` | 管理者把告警接到 Agent | 生成推送令牌（不显示）分别交给 Agent 和 Alertmanager，在 Agent 里登记告警来源，Alertmanager 加一个推给 Agent 的接收者 |
 | `knowledge/docs/` | 项目自己的运维文档 | 架构说明、storefront 手册、磁盘满 / 内存高 / Pod 反复重启的排查、告警分级，共 6 篇 Markdown |
-| `knowledge/seed-knowledge.py` | 管理者把文档交给 Agent | 打包上传到 Agent 知识库（按目录建好，负责人“演示项目负责人”，疑似密码自动打码），再建 10 道检索评估题（`eval-cases.json`）；重复运行时内容没变的文档会跳过 |
+| `knowledge/seed-knowledge.py` | 管理者把文档交给知识库平台 | 打包上传到另外安装的知识库平台 SimpleOps Knowledge（按目录建好，负责人“演示项目负责人”，疑似密码自动打码），再建 10 道检索评估题（`eval-cases.json`）；重复运行时内容没变的文档会跳过 |
+
+先在虚拟机上装好 SimpleOps Agent（演示登记要换掉它的整个资源登记，请用一套新装的），再建只读账号 `simpleops_ro`、把私钥交给 Agent
+（下面的 `k3s/grant-readonly.sh` 和 `inventory.demo.json` 都用它）。root，在本目录执行：
+
+```bash
+ssh-keygen -t ed25519 -N "" -C simpleops-agent -f ./simpleops_ro_ed25519
+bash ../../deploy/add-readonly-account.sh "$(cat simpleops_ro_ed25519.pub)"
+bash ../../deploy/set-credential.sh simpleops_ro_ed25519 < ./simpleops_ro_ed25519 && rm simpleops_ro_ed25519
+```
 
 执行顺序（root，在虚拟机上）：
 
@@ -56,7 +65,7 @@ sudo bash setup-mail.sh
 先真的发一封“【SimpleOps 演示】发信测试”，发不出去什么都不改；发成功后写入演示告警（demo-alertmanager），
 最后可以发一条测试告警走一遍完整流程。只想单独改发信设置时，也可以用 `monitoring/set-smtp.sh`。
 
-第三部分：把告警接到 SimpleOps Agent（Agent 自动调查，把结论发给负责人）：
+第三部分：把告警接到 SimpleOps Agent（Agent 自动调查，把结论发给负责人）。先按下面[把演示登记交给 Agent](#把演示登记交给-agent)做完，登记里没有 demo/dev 环境时脚本会停下：
 
 ```bash
 bash alerting/connect-simpleops-agent.sh      # 令牌、登记、Alertmanager 接收者，一次做完
@@ -66,7 +75,13 @@ bash alerting/send-test-alert.sh          # 发一条测试告警，Agent 的“
 Agent 发调查结论用的是 Agent 自己的通知设置，和演示告警分开：在 Agent 网页“设定 › 通知”里加一个邮件渠道
 （可以用同一个发信邮箱和授权码），再到“资源管理”里 demo/dev 环境卡片上设通知规则（调查完成 → 这个渠道 → 负责人邮箱）。
 
-所以每条告警负责人会收到两封邮件：一封是 Alertmanager 发的告警本身，一封是 Agent 调查后的结论（带来源和故障页面链接）。
+所以每条告警负责人会收到两封邮件：一封是 Alertmanager 发的告警本身，一封是 Agent 调查后的结论（带来源；要带故障页面链接，在“设定 › 通知”里打开“通知里带 SimpleOps 链接”）。
+
+第四部分（可选）：把示例文档交给知识库平台。先在平台的“项目和库”里建好项目 `demo` 和环境 `dev`，再在装了平台的机器上执行（安装令牌从平台的配置里读，不显示）：
+
+```bash
+bash -c 'set -a; source /etc/simpleops-knowledge/knowledge.env; exec python3 knowledge/seed-knowledge.py'
+```
 
 ## 告警
 
@@ -85,18 +100,26 @@ Agent 发调查结论用的是 Agent 自己的通知设置，和演示告警分�
 - 查看：Prometheus `http://<本机地址>:9190/alerts`，Alertmanager `http://<本机地址>:9193`，Grafana 看板“Demo Shop 应用与告警”。
   脚本默认用本机第一个 IP（`hostname -I`）当浏览器访问的地址，可以用环境变量 `PUBLIC_HOST` / `APP_HOST` / `PUBLIC_URL` 指定。
 
-装好后，把演示登记交给 Agent。最简单的是在 Agent 网页“资源管理 → 编辑完整 JSON”里粘贴 `inventory.demo.json` 的内容保存（立即生效）；
-（里面浏览器打开用的地址 `192.0.2.10` 是示例地址，粘贴前换成这台机器的地址；用 `register-monitoring.py` 或 `connect-simpleops-agent.sh` 登记时会自动换。）
-也可以在命令行替换登记文件（先备份原来的），检查一遍再重启：
+## 把演示登记交给 Agent
+
+第一、二部分装好后，用 `inventory.demo.json` 替换 Agent 的登记文件（先备份原来的），检查一遍再重启。里面浏览器打开用的地址 `192.0.2.10` 和
+主机指纹 `SHA256:AAAA…` 是占位的，下面的 `sed` 换成这台机器的（浏览器访问用的不是第一个 IP 时自己改）：
 
 ```bash
 cp /var/lib/simpleops-agent/inventory.json /var/lib/simpleops-agent/inventory.json.bak.$(date +%Y%m%d%H%M%S)
-install -m 640 -o simpleops-agent -g simpleops-agent inventory.demo.json /var/lib/simpleops-agent/inventory.json
+IP=$(hostname -I | awk '{print $1}')
+FP=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
+sed -e "s/192\.0\.2\.10/$IP/g" -e "s#SHA256:A*\"#$FP\"#" inventory.demo.json > /tmp/inventory.json
+install -m 640 -o simpleops-agent -g simpleops-agent /tmp/inventory.json /var/lib/simpleops-agent/inventory.json
 sudo runuser -u simpleops-agent -- bash -c 'set -a; source /etc/simpleops-agent/simpleops.env; set +a; exec /usr/bin/simpleops-check -config /etc/simpleops-agent/config.yaml -probe'
 systemctl restart simpleops-agent
 ```
 
+不能在网页“资源管理 › 编辑完整 JSON”里粘贴：一套 Agent 只管一个项目，项目 ID 建好后在网页上不能改，新装的是 `default`，演示登记是 `demo`。
+换过一次以后，再改就可以用网页。
+
 `simpleops-check -probe` 会真的启动一次 mcp-grafana，列出它提供的工具；`allowed_tools` 里有、但 mcp-grafana 没提供的工具会给出警告。
+这时还没做第三部分，会报告警来源的令牌读不到，做完第三部分就好了。
 
 ## 几点说明
 
@@ -107,8 +130,8 @@ systemctl restart simpleops-agent
   可以问 Agent：“demo-shop 里哪些 Pod 不正常，为什么？”
 - **内置浏览器**：Grafana 开了匿名只读访问和 `allow_embedding`，所以证据里的 Grafana 链接能在 Agent 页面右侧直接打开。
   真实项目里是否开放匿名访问由项目管理者决定；不开放时右侧面板会显示 Grafana 登录页，或者用“在系统默认浏览器打开”。
-- **主机指标要有 node_exporter（9100）**：演示项目的 Prometheus 只**读取**本机 node_exporter 的指标。原来的演示虚拟机上
-  它是 GitLab 自带的；别的机器上要先装一个（例如 `apt install prometheus-node-exporter` 或 `dnf install node_exporter`），
+- **主机指标要有 node_exporter（9100）**：演示项目的 Prometheus 只**读取**本机 node_exporter 的指标。机器上没有的话
+  先装一个（例如 `apt install prometheus-node-exporter` 或 `dnf install node_exporter`），
   否则 CPU、内存、磁盘、网络四类告警不会触发。机器上已有的监控（例如 GitLab 自带的 Prometheus 9090、Alertmanager 9093）不动。
 - **卸载演示环境**：`docker rm -f demo-prometheus demo-alertmanager demo-blackbox && docker volume rm demo-prometheus-data demo-alertmanager-data && rm -rf /opt/demo-env/monitoring`；
   `kubectl -n demo-shop delete deploy storefront shopper svc storefront cm storefront-code`；`docker rm -f demo-grafana && docker volume rm demo-grafana-data`；

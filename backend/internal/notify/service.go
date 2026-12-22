@@ -16,10 +16,13 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/secretbox"
 )
 
-// Service 管理通知渠道（全局）和通知规则（按环境），并按规则把故障通知发出去。
+// Service 管理通知渠道（全局）和通知规则（按环境），把故障通知按规则发出去、把任务结果发到任务勾选的渠道。
 //
-//   - 渠道在“设定 › 通知”里配置，只有管理员能改；机密（地址、签名密钥、SMTP 密码）用 secret.key 加密存库，接口只返回提示；
-//   - 规则在“资源管理”的环境卡片里配置：哪些事件（新故障 / 调查完成 / 已解决）发到哪些渠道，邮件渠道再填收件人；
+//   - 渠道（通知方式）在“设定 › 通知”里配置，只有管理员能改；机密（地址、签名密钥、SMTP 密码）用 secret.key 加密存库，
+//     接口只返回提示。配好渠道不代表会发：用不用由故障的通知规则、任务自己的设置决定。
+//     还有一个内置渠道“网页提醒”（inbox.go）：消息存在库里，网页铃铛显示未读。
+//   - 故障：规则在“资源管理”的环境卡片里配置：哪些事件（新故障 / 调查完成 / 已解决）发到哪些渠道，邮件渠道再填收件人（Dispatch）；
+//   - 任务：每个任务在自己的编辑页里勾选发到哪些渠道（Target），按任务的“什么时候通知”发（DispatchTo）；
 //   - 通知由程序直接发，不给 Agent 当工具（Agent 不能自己往群里发消息）。
 type Service struct {
 	db     *gorm.DB
@@ -28,6 +31,8 @@ type Service struct {
 	now    func() time.Time
 	// sendMail 发一封邮件（测试时换成假的）。
 	sendMail func(ctx context.Context, cfg SMTPConfig, m Mail) error
+	// publicURL 是 config.yaml 的 incidents.public_url，“设定 › 通知”里提示链接从哪里来（见 options.go）。
+	publicURL string
 }
 
 // NewService 创建通知服务。
@@ -56,11 +61,14 @@ func (s *Service) SetMailSender(f func(ctx context.Context, cfg SMTPConfig, m Ma
 // ErrNotFound 表示渠道不存在。
 var ErrNotFound = errors.New("通知渠道不存在")
 
-// ChannelView 是返回给页面的渠道：不含机密，加上种类名称和有几条规则在用它。
+// ChannelView 是返回给页面的渠道：不含机密，加上种类名称、有几条规则和几个任务在用它。
 type ChannelView struct {
 	Channel
 	KindName  string `json:"kind_name"`
 	RuleCount int64  `json:"rule_count"`
+	TaskCount int64  `json:"task_count"`
+	// Builtin 表示内置的渠道（网页提醒）：不能删除、没有地址和密码。
+	Builtin bool `json:"builtin,omitempty"`
 	// SignSecretSet 表示保存了签名密钥（编辑时提示“留空表示沿用”）。
 	SignSecretSet bool `json:"sign_secret_set"`
 }
@@ -80,12 +88,30 @@ func (s *Service) ListChannels(ctx context.Context) ([]ChannelView, error) {
 	for _, c := range cs {
 		counts[c.ChannelID] = c.N
 	}
+	tasks := s.taskCounts(ctx)
 	out := make([]ChannelView, 0, len(rows))
 	for _, r := range rows {
 		secret, _ := s.open(r.SecretSealed)
-		out = append(out, ChannelView{Channel: r, KindName: KindName(r.Kind), RuleCount: counts[r.ID], SignSecretSet: secret.SignSecret != ""})
+		out = append(out, ChannelView{Channel: r, KindName: KindName(r.Kind), RuleCount: counts[r.ID], TaskCount: tasks[r.ID],
+			Builtin: r.Kind == KindInbox, SignSecretSet: secret.SignSecret != ""})
 	}
 	return out, nil
+}
+
+// taskCounts 数每个渠道被几个任务勾选了。任务的 notify_targets 由 task 包写，这里只读来数数（删渠道时也在这里清理，见 DeleteChannel）。
+func (s *Service) taskCounts(ctx context.Context) map[uint]int64 {
+	var rows []struct {
+		ChannelID uint
+		N         int64
+	}
+	s.db.WithContext(ctx).Raw(`SELECT (e->>'channel_id')::bigint AS channel_id, count(*) AS n
+		FROM tasks, jsonb_array_elements(tasks.notify_targets) AS e
+		WHERE jsonb_typeof(tasks.notify_targets) = 'array' GROUP BY 1`).Scan(&rows)
+	out := map[uint]int64{}
+	for _, r := range rows {
+		out[r.ChannelID] = r.N
+	}
+	return out
 }
 
 // channel 读一个渠道和它解密后的机密。
@@ -125,8 +151,11 @@ func (s *Service) seal(secret ChannelSecret) (string, error) {
 	return s.sealer.Seal(string(raw))
 }
 
-// CreateChannel 新建渠道。
+// CreateChannel 新建渠道。网页提醒是内置的，只有安装时建的那一个。
 func (s *Service) CreateChannel(ctx context.Context, in ChannelInput, by string) (*Channel, error) {
+	if in.Kind == KindInbox {
+		return nil, invalid("网页提醒是内置的，已经有一个了，不用再建")
+	}
 	in, secret, err := normalize(in, ChannelSecret{})
 	if err != nil {
 		return nil, err
@@ -188,24 +217,42 @@ func (s *Service) SetEnabled(ctx context.Context, id uint, enabled bool, by stri
 	return ch, err
 }
 
-// DeleteChannel 删除渠道，用到它的规则一起删掉。返回删掉的渠道和规则数。
-func (s *Service) DeleteChannel(ctx context.Context, id uint) (*Channel, int64, error) {
+// Deleted 是删除渠道的结果：删掉的渠道、连带删掉的规则数、从几个任务的通知方式里去掉了它。
+type Deleted struct {
+	Channel *Channel
+	Rules   int64
+	Tasks   int64
+}
+
+// DeleteChannel 删除渠道：用到它的规则一起删掉，勾了它的任务把它从通知方式里去掉。内置的网页提醒不能删（可以停用）。
+func (s *Service) DeleteChannel(ctx context.Context, id uint) (Deleted, error) {
 	var ch Channel
 	if err := s.db.WithContext(ctx).First(&ch, id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, 0, ErrNotFound
+		return Deleted{}, ErrNotFound
 	} else if err != nil {
-		return nil, 0, err
+		return Deleted{}, err
 	}
-	var rules int64
+	if ch.Kind == KindInbox {
+		return Deleted{}, invalid("网页提醒是内置的，不能删除；不想用时点“停用”")
+	}
+	out := Deleted{Channel: &ch}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		res := tx.Where("channel_id = ?", id).Delete(&Rule{})
 		if res.Error != nil {
 			return res.Error
 		}
-		rules = res.RowsAffected
+		out.Rules = res.RowsAffected
+		// 任务的 notify_targets 是 JSON 数组：去掉 channel_id 等于它的那一项。
+		res = tx.Exec(`UPDATE tasks SET notify_targets = COALESCE(
+				(SELECT jsonb_agg(e) FROM jsonb_array_elements(tasks.notify_targets) AS e WHERE (e->>'channel_id')::bigint <> ?), '[]'::jsonb)
+			WHERE notify_targets @> jsonb_build_array(jsonb_build_object('channel_id', ?::bigint))`, id, id)
+		if res.Error != nil {
+			return res.Error
+		}
+		out.Tasks = res.RowsAffected
 		return tx.Delete(&Channel{}, id).Error
 	})
-	return &ch, rules, err
+	return out, err
 }
 
 // duplicateName 把名称重复的数据库错误换成看得懂的话。
@@ -286,8 +333,12 @@ func testMessage(name, by string, now time.Time) Message {
 }
 
 // send 按渠道种类发出一条消息。
-// 发之前去掉 SimpleOps 自己页面以外的真实链接（见 links.go），所有渠道、所有事件都经过这里。
+// 网页提醒存进库里（inbox.go）；往外发的渠道发之前去掉 SimpleOps 自己页面以外的真实链接（见 links.go），
+// 所有往外发的渠道、所有事件都经过这里。
 func (s *Service) send(ctx context.Context, kind string, settings ChannelSettings, secret ChannelSecret, m Message, to []string) error {
+	if kind == KindInbox {
+		return s.postInbox(ctx, m)
+	}
 	m = m.withoutLinks()
 	if kind == KindEmail {
 		if len(to) == 0 {
@@ -463,6 +514,9 @@ func (d Delivery) OK() bool { return d.Error == "" }
 
 // Label 是时间线上的写法：“飞书群机器人「运维群」”“邮件「QQ 邮箱」→ a@x、b@y”。
 func (d Delivery) Label() string {
+	if d.Kind == KindInbox {
+		return d.ChannelName // 内置的网页提醒名字就是种类，不写成“网页提醒「网页提醒」”
+	}
 	label := fmt.Sprintf("%s「%s」", KindName(d.Kind), d.ChannelName)
 	if len(d.Recipients) > 0 {
 		label += " → " + strings.Join(d.Recipients, "、")
@@ -476,7 +530,7 @@ type target struct {
 	recipients []string
 }
 
-// Dispatch 按环境的规则发出一条通知，返回每个渠道的结果（没有匹配的规则时为空）。
+// Dispatch 按环境的规则发出一条故障通知，返回每个渠道的结果（没有匹配的规则时为空）。
 func (s *Service) Dispatch(ctx context.Context, projectID, environment string, m Message) []Delivery {
 	ruleEvent := m.RuleEvent
 	if ruleEvent == "" {
@@ -486,6 +540,12 @@ func (s *Service) Dispatch(ctx context.Context, projectID, environment string, m
 	if problem != nil {
 		return []Delivery{*problem}
 	}
+	m.projectID, m.environment = projectID, environment
+	return s.deliver(ctx, targets, m)
+}
+
+// deliver 同时发到几个渠道（每个渠道最多等 45 秒），返回每个渠道的结果。
+func (s *Service) deliver(ctx context.Context, targets []target, m Message) []Delivery {
 	if len(targets) == 0 {
 		return nil
 	}
@@ -601,7 +661,7 @@ func (s *Service) Plan(ctx context.Context, projectID, environment string) Plan 
 	return plan
 }
 
-// Summary 是“上手检查”和环境卡片用的概况。
+// Summary 是“上手检查”和环境卡片用的概况（只算往外发的渠道，内置的网页提醒不算）。
 type Summary struct {
 	Channels        int `json:"channels"`         // 启用的渠道数
 	EmailChannels   int `json:"email_channels"`   // 启用的邮件渠道数
@@ -611,7 +671,7 @@ type Summary struct {
 // Summarize 统计渠道概况。
 func (s *Service) Summarize(ctx context.Context) Summary {
 	var rows []Channel
-	s.db.WithContext(ctx).Where("enabled").Find(&rows)
+	s.db.WithContext(ctx).Where("enabled AND kind <> ?", KindInbox).Find(&rows)
 	var sum Summary
 	for _, r := range rows {
 		sum.Channels++

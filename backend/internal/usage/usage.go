@@ -31,6 +31,8 @@ type Record struct {
 	InputTokens    int
 	OutputTokens   int
 	Calls          int // 这一轮调用了几次模型
+	// EstimatedTokens 是输入、输出里估算的部分：输出读到一半断掉的调用拿不到厂商的用量，按发出去的内容估算（agent/failed_usage.go）。
+	EstimatedTokens int
 }
 
 // TableName 指定表名。
@@ -72,6 +74,8 @@ type ModelUsage struct {
 	OutputTokens int64  `json:"output_tokens"`
 	Turns        int64  `json:"turns"` // 几轮对话
 	Calls        int64  `json:"calls"` // 调用了几次模型
+	// EstimatedTokens 是上面输入、输出里估算的部分（输出中途断掉、厂商没报用量的调用），没有时为 0。
+	EstimatedTokens int64 `json:"estimated_tokens"`
 }
 
 // Summary 是一个时间段的用量汇总。
@@ -99,7 +103,7 @@ func (s *Service) Summarize(ctx context.Context, from, to *time.Time) (Summary, 
 	}
 	var rows []ModelUsage
 	err := query.Select("provider, model, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, " +
-		"COUNT(*) AS turns, SUM(calls) AS calls").
+		"COUNT(*) AS turns, SUM(calls) AS calls, SUM(estimated_tokens) AS estimated_tokens").
 		Group("provider, model").Scan(&rows).Error
 	if err != nil {
 		return Summary{}, fmt.Errorf("统计 token 用量失败: %w", err)
@@ -113,6 +117,7 @@ func (s *Service) Summarize(ctx context.Context, from, to *time.Time) (Summary, 
 		summary.Total.OutputTokens += m.OutputTokens
 		summary.Total.Turns += m.Turns
 		summary.Total.Calls += m.Calls
+		summary.Total.EstimatedTokens += m.EstimatedTokens
 	}
 	sort.SliceStable(summary.Models, func(i, j int) bool {
 		a, b := summary.Models[i], summary.Models[j]

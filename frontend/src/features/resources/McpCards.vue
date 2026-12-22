@@ -5,6 +5,8 @@
     - “检查连接”在上一级（ResourcePanel）的标题栏，结果（连得上 / 出错 / 少了哪些工具）显示在每张卡片上；
     - 卡片可以折叠，默认收起只看一行概要，点标题展开工具列表；展开了哪些记在浏览器里。
       连接出错、少了工具的提示收起时也显示。
+    - 列表（view = 'list'）：一行一个接入，点行首箭头在下面展开同样的工具列表，展开状态和卡片共用。
+    - 传进来的是当前这一页要显示的接入（搜索、分页、没有接入时的提示都在 ResourcePanel）。
   数据：登记信息来自 /resources，开关和检查结果来自 /capabilities，由 ResourcePanel 读好传进来。
 -->
 <script setup lang="ts">
@@ -15,6 +17,7 @@ import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import Switch from '../../shared/ui/Switch.vue'
 import { resourceHelp } from './help'
+import type { ViewMode } from './useListView'
 
 const props = defineProps<{
   servers: MCPServer[]
@@ -23,12 +26,12 @@ const props = defineProps<{
   writable: boolean
   /** 正在保存的开关（接入 ID 或 “接入/工具”） */
   saving: string
+  view: ViewMode
 }>()
 const emit = defineEmits<{
   toggle: [kind: CapabilityKind, target: string, enabled: boolean, label: string]
   edit: [id: string]
   remove: [id: string]
-  add: []
 }>()
 
 // —— 折叠：展开的接入 ID 记在 localStorage，换页面回来还是原样 ——
@@ -67,11 +70,86 @@ function toolCount(c: Card): string {
 </script>
 
 <template>
-  <div v-if="!servers.length" class="card empty">
-    <span class="muted">{{ t('这个环境还没有 MCP 接入。') }}</span>
-    <button class="small" :disabled="!writable" @click="emit('add')"><Icon name="plus" :size="13" /> {{ t('新增 MCP 接入') }}</button>
+  <div v-if="view === 'list'" class="card table-card">
+    <table class="res-table">
+      <thead>
+        <tr>
+          <th class="chev-col"></th>
+          <th>{{ t('名称') }}</th>
+          <th>{{ t('连接方式') }}</th>
+          <th>{{ t('状态') }}</th>
+          <th>{{ t('工具') }}</th>
+          <th class="ops">{{ t('启用') }}</th>
+          <th class="ops"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <template v-for="c in cards" :key="c.server.id">
+          <tr :class="{ off: !c.on }">
+            <td class="chev-col">
+              <button
+                class="icon chev-btn"
+                :class="{ open: open.has(c.server.id) }"
+                :title="open.has(c.server.id) ? t('收起工具列表') : t('展开工具列表')"
+                :aria-expanded="open.has(c.server.id)"
+                @click="toggleOpen(c.server.id)"
+              >
+                <Icon name="chevron-right" :size="15" class="chev" />
+              </button>
+            </td>
+            <td class="name-cell" :title="c.server.description || undefined">
+              <strong>{{ c.server.name }}</strong> <code class="muted">{{ c.server.id }}</code>
+              <span v-if="c.server.knowledge_search_tool" class="badge kb">{{ t('知识库') }}</span>
+            </td>
+            <td class="nowrap"><span class="badge">{{ c.server.transport }}</span></td>
+            <td class="nowrap">
+              <template v-if="c.sw?.probe">
+                <span v-if="c.sw.probe.ok && !c.sw.probe.missing?.length" class="badge ok"><Icon name="check" :size="11" /> {{ t('连接正常') }}</span>
+                <span v-else-if="c.sw.probe.ok" class="badge empty" :title="c.sw.probe.missing?.join(t('、'))">{{ t('缺 {n} 个工具', { n: c.sw.probe.missing?.length }) }}</span>
+                <span v-else class="badge error" :title="c.sw.probe.error">{{ t('连不上') }}</span>
+              </template>
+              <span v-else-if="!c.on" class="badge">{{ t('已暂停') }}</span>
+              <span v-else class="muted small">{{ t('未检查') }}</span>
+            </td>
+            <td class="nowrap small">{{ c.on ? t('启用 {enabled} / 允许 {allowed}', { enabled: c.enabledCount, allowed: c.tools.length }) : t('允许 {allowed}', { allowed: c.tools.length }) }}</td>
+            <td class="ops">
+              <Switch
+                :model-value="c.on"
+                :disabled="!c.sw || saving === c.server.id"
+                :label="t('{name}开关', { name: c.server.name })"
+                @update:model-value="(v) => emit('toggle', 'mcp_server', c.server.id, v, c.server.name)"
+              />
+            </td>
+            <td class="ops">
+              <button class="icon" :title="t('编辑（改连接、重新勾选工具）')" :disabled="!writable" @click="emit('edit', c.server.id)"><Icon name="edit" /></button>
+              <button class="icon danger" :title="t('删除')" :disabled="!writable" @click="emit('remove', c.server.id)"><Icon name="trash" /></button>
+            </td>
+          </tr>
+          <tr v-if="open.has(c.server.id)" class="tools-row" :class="{ off: !c.on }">
+            <td></td>
+            <td colspan="6">
+              <p v-if="c.sw?.probe?.error" class="small error-text">{{ c.sw.probe.error }}</p>
+              <div class="tools flat">
+                <div v-for="tool in c.tools" :key="tool.name" class="tool">
+                  <code>{{ tool.name }}</code>
+                  <span v-if="tool.description" class="muted small tdesc" :title="tool.description">{{ tool.description }}</span>
+                  <span class="spacer"></span>
+                  <Switch
+                    :model-value="tool.enabled && c.on"
+                    :disabled="!c.sw || !c.on || saving === `${c.server.id}/${tool.name}`"
+                    :label="t('{name}开关', { name: tool.name })"
+                    @update:model-value="(v) => emit('toggle', 'mcp_tool', `${c.server.id}/${tool.name}`, v, tool.name)"
+                  />
+                </div>
+              </div>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
   </div>
 
+  <template v-else>
   <div v-for="c in cards" :key="c.server.id" class="card mcp" :class="{ off: !c.on, open: open.has(c.server.id) }">
     <div class="mcp-head">
       <button
@@ -135,10 +213,10 @@ function toolCount(c: Card): string {
     </div>
     </template>
   </div>
+  </template>
 </template>
 
 <style scoped>
-.empty { display: flex; align-items: center; gap: 12px; padding: 14px 16px; }
 .mcp { padding: 10px 14px 10px 8px; margin-bottom: 10px; }
 .mcp.open { padding-bottom: 6px; }
 .chev-btn { align-self: flex-start; margin-top: 1px; }
@@ -161,4 +239,11 @@ function toolCount(c: Card): string {
 .tool { display: flex; align-items: center; gap: 10px; padding: 6px 0 6px 2px; border-bottom: 1px dashed var(--color-border); min-width: 0; }
 .tool code { font-size: 12.5px; flex: none; }
 .tdesc { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 列表模式 */
+.chev-col { width: 1%; padding-right: 0; }
+.chev-btn.open .chev { transform: rotate(90deg); }
+tr.off td:not(.ops) { opacity: 0.6; }
+.tools-row td { padding-top: 0; }
+.tools.flat { margin-left: 0; }
+.badge.kb { margin-left: 4px; }
 </style>

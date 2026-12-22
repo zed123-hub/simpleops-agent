@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/jobs"
 )
@@ -386,7 +387,7 @@ func (s *Service) finishedEvent(t *Task, run *Run) Event {
 	var d strings.Builder
 	fmt.Fprintf(&d, "- 任务：#%d「%s」\n- 这次运行：#%d（%s）\n- 结果：%s\n", t.ID, t.Name, run.ID, run.TriggerDetail, resultName)
 	if run.Error != "" {
-		fmt.Fprintf(&d, "- 出错：%s\n", cutText(run.Error, 300))
+		fmt.Fprintf(&d, "- 出错：%s\n", cutText(agent.ErrorSummary(run.Error), 300))
 	}
 	if run.Summary != "" {
 		fmt.Fprintf(&d, "- 结论：\n\n%s\n", indent(cutText(run.Summary, 2000)))
@@ -436,18 +437,32 @@ func (s *Service) enqueueAfter(ctx context.Context, t *Task, run *Run, delay tim
 		updates["trial_run_id"] = run.ID
 	}
 	s.db.WithContext(ctx).Model(&Task{}).Where("id = ?", t.ID).Updates(updates)
-	kind, worker := JobRun, s.worker
+	kind, key := runJob(t, run)
+	worker := s.worker
 	if t.TriggerKind == TriggerEvent {
-		kind, worker = JobRunEvent, s.eventWorker
+		worker = s.eventWorker
 	}
-	err := s.cfg.Queue.Enqueue(ctx, kind, runPayload{RunID: run.ID},
-		jobs.Dedupe(fmt.Sprintf("task-run:%d", run.ID)), jobs.MaxAttempts(2), jobs.Delay(delay))
+	err := s.cfg.Queue.Enqueue(ctx, kind, runPayload{RunID: run.ID}, jobs.Dedupe(key), jobs.MaxAttempts(2), jobs.Delay(delay))
 	if err != nil {
+		ctx = context.WithoutCancel(ctx) // 可能就是请求被取消才没排上，收尾照样做完
 		s.db.WithContext(ctx).Model(run).Updates(map[string]any{"status": RunFailed, "error": "排队失败：" + err.Error(), "finished_at": s.now()})
+		if t.TriggerKind == TriggerOnce && t.NextRunAt != nil {
+			// 建运行记录时已经清掉了一次性任务的时间，没排上就放回去，到点（或下次调度）再跑
+			s.db.WithContext(ctx).Model(&Task{}).Where("id = ? AND next_run_at IS NULL", t.ID).Update("next_run_at", t.NextRunAt)
+		}
 		return fmt.Errorf("任务排队失败: %w", err)
 	}
 	if worker != nil {
 		worker.Wake()
 	}
 	return nil
+}
+
+// runJob 返回一次运行在后台队列里的任务种类和去重键。
+func runJob(t *Task, run *Run) (kind, key string) {
+	kind = JobRun
+	if t.TriggerKind == TriggerEvent {
+		kind = JobRunEvent
+	}
+	return kind, fmt.Sprintf("task-run:%d", run.ID)
 }

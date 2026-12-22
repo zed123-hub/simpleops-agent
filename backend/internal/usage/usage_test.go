@@ -57,6 +57,15 @@ func TestSummarizeGroupsByModelAndRange(t *testing.T) {
 	if _, err := s.Summarize(ctx, &now, &from); err == nil {
 		t.Fatal("开始晚于结束应报错")
 	}
+
+	// 输出中途断掉、估算记的用量：照常计入输入输出，另外汇总出估算了多少
+	if err := s.Add(ctx, Record{CreatedAt: now, Provider: "Kimi", Model: "kimi-k3", InputTokens: 2000, OutputTokens: 30, Calls: 1, EstimatedTokens: 2030}); err != nil {
+		t.Fatal(err)
+	}
+	withEstimate, err := s.Summarize(ctx, &from, nil)
+	if err != nil || withEstimate.Total.EstimatedTokens != 2030 || withEstimate.Models[0].EstimatedTokens != 2030 || withEstimate.Total.InputTokens != 6500 {
+		t.Fatalf("估算的部分要单独汇总出来：%+v %v", withEstimate, err)
+	}
 }
 
 // 按天统计时“一天”按请求的时区划分；周、月合并；参数不对时报错。

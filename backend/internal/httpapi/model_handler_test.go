@@ -51,6 +51,27 @@ func TestModelProfileAndUsageEndpoints(t *testing.T) {
 	}
 	secondID := jsonID(created)
 
+	// 查询模型：设一个、只能有一个；取消后都不是。不存在的模型 404。
+	code, out = call(t, router, http.MethodPut, "/api/v1/model/profiles/"+secondID+"/query", "")
+	queries := 0
+	for _, p := range out["profiles"].([]any) {
+		if p.(map[string]any)["is_query"] == true {
+			queries++
+		}
+	}
+	if code != http.StatusOK || queries != 1 {
+		t.Fatalf("设查询模型：%d %v", code, out)
+	}
+	code, out = call(t, router, http.MethodDelete, "/api/v1/model/query", "")
+	for _, p := range out["profiles"].([]any) {
+		if code != http.StatusOK || p.(map[string]any)["is_query"] == true {
+			t.Fatalf("取消查询模型：%d %v", code, out)
+		}
+	}
+	if code, _ := call(t, router, http.MethodPut, "/api/v1/model/profiles/99/query", ""); code != http.StatusNotFound {
+		t.Fatalf("不存在的模型设查询模型应 404，得到 %d", code)
+	}
+
 	// 会话选模型：不存在的模型 404；选第 1 个；0 表示跟随默认。
 	_, conv := call(t, router, http.MethodPost, "/api/v1/conversations", `{"project_id":"demo","environment":"dev"}`)
 	convPath := "/api/v1/conversations/" + jsonID(conv)
@@ -69,6 +90,19 @@ func TestModelProfileAndUsageEndpoints(t *testing.T) {
 	if first := list["conversations"].([]any)[0].(map[string]any); first["model_id"] != nil {
 		t.Fatalf("模型删除后会话应跟随默认：%v", first)
 	}
+	// 删默认模型要带上新的默认：不带 409，带了才删，默认换成选的那个。
+	_, third := call(t, router, http.MethodPost, "/api/v1/model/profiles", `{"name":"第三个","provider":"demo"}`)
+	if code, _ := call(t, router, http.MethodDelete, "/api/v1/model/profiles/"+secondID, ""); code != http.StatusConflict {
+		t.Fatalf("删默认模型没选新的默认应 409，得到 %d", code)
+	}
+	if code, out := call(t, router, http.MethodDelete, "/api/v1/model/profiles/"+secondID+"?new_default="+jsonID(third), ""); code != http.StatusNoContent {
+		t.Fatalf("选好新的默认以后删除：%d %v", code, out)
+	}
+	_, out = call(t, router, http.MethodGet, "/api/v1/model/profiles", "")
+	if left := out["profiles"].([]any); len(left) != 1 || left[0].(map[string]any)["display_name"] != "第三个" || left[0].(map[string]any)["is_default"] != true {
+		t.Fatalf("默认应换成第三个：%v", out)
+	}
+	secondID = jsonID(third)
 	// 只剩一个时不能删。
 	if code, _ := call(t, router, http.MethodDelete, "/api/v1/model/profiles/"+secondID, ""); code != http.StatusBadRequest {
 		t.Fatalf("最后一个模型不能删，得到 %d", code)

@@ -31,7 +31,7 @@ var Providers = []Preset{
 		rawBase64: true, extra: map[string]any{"thinking": map[string]any{"type": "disabled"}}},
 	// 本地开源模型（图片不出内网）。模型要能看图（Ollama 里带 vision 标签），识别图片不需要长篇推理，选不带思考的版本更快。
 	{ID: "ollama", Name: "Ollama", BaseURL: "http://127.0.0.1:11434/v1", Model: "qwen3-vl:8b", Local: true,
-		Note: "先执行 ollama pull qwen3-vl:8b；需要约 8GB 显存或内存（演示虚拟机放不下）"},
+		Note: "先执行 ollama pull qwen3-vl:8b；需要约 8GB 显存或内存"},
 	{ID: "vllm", Name: "vLLM", BaseURL: "http://127.0.0.1:8000/v1", Model: "Qwen/Qwen3-VL-8B-Instruct", Local: true,
 		Note: "模型名填启动时的模型（或 --served-model-name）"},
 	{ID: "lmstudio", Name: "LM Studio", BaseURL: "http://127.0.0.1:1234/v1", Local: true,

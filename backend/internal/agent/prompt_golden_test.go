@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent/tools"
+	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts/prompttest"
 )
@@ -67,6 +68,15 @@ func TestInstructionGolden(t *testing.T) {
 			&tools.Toolset{Knowledge: true, OtherEnvs: []inventory.ScopeSummary{stg}, Isolated: []inventory.ScopeSummary{sec}, CrossEnvOff: true}, AnswerLanguage{}},
 		{"instruction-isolated-only", project, bare, scope,
 			&tools.Toolset{Isolated: []inventory.ScopeSummary{sec}, ProductDocs: true}, AnswerLanguage{}},
+		{"instruction-catalog", project, bare, scope, &tools.Toolset{
+			Preloaded: []evidence.ToolUse{{Name: "mcp_k8s__pods_get"}},
+			Catalog: []tools.CatalogGroup{
+				{Server: "Kubernetes", ServerID: "k8s", Tools: []tools.CatalogEntry{
+					{Name: "mcp_k8s__pods_log", Brief: "Get the logs of a Kubernetes Pod"},
+					{Name: "mcp_k8s__events_list", Brief: "List Kubernetes events"}}},
+				{Server: "Grafana", ServerID: "gmcp", Tools: []tools.CatalogEntry{
+					{Name: "mcp_gmcp__search_dashboards", Brief: "Search for dashboards"}}},
+			}}, AnswerLanguage{}},
 		{"instruction-badtz", project, &inventory.Environment{ID: "dev", Name: "开发环境", Timezone: "UTC"}, scope,
 			&tools.Toolset{VendorDocs: true, Knowledge: true}, AnswerLanguage{}},
 	}
@@ -75,15 +85,32 @@ func TestInstructionGolden(t *testing.T) {
 			prompttest.Golden(t, c.name, buildInstruction(c.project, c.env, c.scope, c.ts, c.lang, now))
 		})
 	}
+
+	// 整理阶段性答复那一步的精简系统提示词（不带工具，只看环境和语言）。
+	answerCases := []struct {
+		name    string
+		project *inventory.Project
+		env     *inventory.Environment
+		scope   inventory.Scope
+		lang    AnswerLanguage
+	}{
+		{"answer-instruction-bare", project, bare, scope, AnswerLanguage{}},
+		{"answer-instruction-full-follow-en", fullProject, full, fullScope, AnswerLanguage{Language: "en-US", FollowQuestion: true}},
+	}
+	for _, c := range answerCases {
+		t.Run(c.name, func(t *testing.T) {
+			prompttest.Golden(t, c.name, buildAnswerInstruction(c.project, c.env, c.scope, c.lang, now))
+		})
+	}
 }
 
 // 步数上限、模型输出多次中断后让模型整理阶段性答复的提示，以及压缩后的工具结果。
 func TestPartialPromptGolden(t *testing.T) {
-	prompttest.Golden(t, "partial-empty", partialPrompt("本轮查询已经达到步数上限（20 轮）", nil))
+	prompttest.Golden(t, "partial-empty", partialPrompt("本轮查询已经达到步数上限（20 轮）", nil, partialResultTokens))
 	records := []toolRecord{
 		{label: "查询 Prometheus", arguments: `{"promql":"up"}`, content: `{"status":"ok","summary":"3 个目标在线","evidence_ids":["E1"]}`},
 		{label: "执行只读命令", arguments: `{"host_id":"web-01","command":"df -h"}`, content: `{"status":"ok","summary":"/ 使用 40%","evidence_ids":["E2"]}`},
 	}
-	prompttest.Golden(t, "partial-records", partialPrompt("模型输出多次中断", records))
+	prompttest.Golden(t, "partial-records", partialPrompt("模型输出多次中断", records, partialResultTokens))
 	prompttest.Golden(t, "compacted-tool-result", compactToolResult(`{"status":"ok","summary":"3 个目标在线","evidence_ids":["E1","E2"]}`))
 }

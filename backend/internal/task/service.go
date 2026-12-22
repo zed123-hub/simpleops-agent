@@ -46,18 +46,37 @@ const (
 	recentRuns           = 50 // 详情页列最近几次运行
 )
 
+// unlimitedTokens 是页面提交的“不限 token”（“最多 token”留空）。0 已经表示“没填，用默认值”（模板、一句话起草都这么传），
+// 所以另用 -1；存进数据库的是 0，和 agent.Limits.MaxTokens 的 0 一个意思。
+const unlimitedTokens = -1
+
 // Asker 是运行任务需要的对话能力（chat.Service 提供，测试时可以替换）。
 type Asker interface {
 	CreateTaskConversation(ctx context.Context, scope inventory.Scope, title string, skillIDs []uint) (*chat.Conversation, error)
 	AskWithLimits(ctx context.Context, conversationID uint, question string, sink event.Sink, limits agent.Limits) (*chat.Message, error)
 	DeleteTaskConversations(ctx context.Context, ids []uint) (int, error)
+	// Answering 判断一个会话是不是还在回答；答完不到 grace 的也算（运行记录可能正在保存）。
+	Answering(ctx context.Context, conversationID uint, grace time.Duration) (bool, error)
 	// UsesLocalModel 表示这个会话会用本地模型：不按时长掐断、不限 token，只提醒（agent.WithTimeLimit）。
 	UsesLocalModel(ctx context.Context, conversationID uint) bool
 }
 
-// Notifier 按环境的通知规则发通知（notify.Service）。为 nil 时不发。
+// Notifier 把任务结果发到任务勾选的通知方式（notify.Service）。为 nil 时不发。
 type Notifier interface {
-	Dispatch(ctx context.Context, projectID, environment string, m notify.Message) []notify.Delivery
+	// DispatchTo 发到指定的几个渠道，返回每个渠道的结果。
+	DispatchTo(ctx context.Context, projectID, environment string, targets []notify.Target, m notify.Message) []notify.Delivery
+	// CleanTargets 检查、整理任务勾选的通知方式（渠道要存在、邮件要有收件人、同一渠道合并）。
+	CleanTargets(ctx context.Context, targets []notify.Target) ([]notify.Target, error)
+	// DefaultTargets 是新任务没指定时默认勾的通知方式（网页提醒）。
+	DefaultTargets(ctx context.Context) []notify.Target
+	// Remind 只在 user 的网页提醒里留一条（追问答完了、他不在页面上，见 RemindAsker），返回留没留。
+	Remind(ctx context.Context, projectID, environment, user string, m notify.Message) (bool, error)
+}
+
+// LinkSwitch 是 notify.Service 的“通知里带不带 SimpleOps 链接”（设定 › 通知）。
+// 通知服务没实现它时（例如测试里的假通知）照旧按有没有 PublicURL 决定。
+type LinkSwitch interface {
+	IncludeLink(ctx context.Context) bool
 }
 
 // SkillChecker 确认任务指定的技能都存在、列出现有技能（skill.Service 提供）。
@@ -153,11 +172,13 @@ type Input struct {
 	RunAt          *time.Time `json:"run_at"`     // 一次性：为空表示确认后立即执行
 	EventSpec      *EventSpec `json:"event_spec"` // 事件触发的条件
 	MaxIterations  int        `json:"max_iterations"`
-	MaxTokens      int        `json:"max_tokens"`
+	MaxTokens      int        `json:"max_tokens"` // 0 = 没填，用默认值；-1 = 不限（unlimitedTokens）
 	TimeoutMinutes int        `json:"timeout_minutes"`
 	CrossEnv       bool       `json:"cross_env"` // 允许查别的环境（环境比对用）
 	NotifyMode     string     `json:"notify_mode"`
-	DailyLimit     int        `json:"daily_limit"`
+	// NotifyTargets 是发到哪些通知方式。不传（null）时：新建用默认（网页提醒），修改保持原样；传空数组表示一个都不发。
+	NotifyTargets *[]notify.Target `json:"notify_targets"`
+	DailyLimit    int              `json:"daily_limit"`
 }
 
 // fill 校验页面提交的内容，写进 t。上限没填的用默认值。
@@ -202,17 +223,16 @@ func (s *Service) fill(ctx context.Context, t *Task, in Input) error {
 	if t.TimeoutMinutes, err = pick(in.TimeoutMinutes, s.cfg.Defaults.TimeoutMinutes, maxTimeoutMinutes, "最长分钟数"); err != nil {
 		return err
 	}
-	if t.DailyLimit, err = pick(in.DailyLimit, defaultDailyLimit, maxDailyLimit, "每天最多运行次数"); err != nil {
+	daily := defaultDailyLimit
+	if in.TriggerKind == TriggerSchedule && in.Schedule != nil {
+		daily = max(daily, in.Schedule.PerDay()) // 每小时一次的任务一天要跑 24 次，默认的上限要够用
+	}
+	if t.DailyLimit, err = pick(in.DailyLimit, daily, maxDailyLimit, "每天最多运行次数"); err != nil {
 		return err
 	}
-	tokens := in.MaxTokens
-	if tokens == 0 {
-		tokens = s.cfg.Defaults.MaxTokens
+	if t.MaxTokens, err = pickTokens(in.MaxTokens, s.cfg.Defaults.MaxTokens); err != nil {
+		return err
 	}
-	if tokens < 1000 || tokens > maxTokensLimit {
-		return fmt.Errorf("%w：最多 token 只能是 1000～%d", ErrInvalid, maxTokensLimit)
-	}
-	t.MaxTokens = tokens
 	t.CrossEnv = in.CrossEnv
 
 	switch in.NotifyMode {
@@ -221,7 +241,10 @@ func (s *Service) fill(ctx context.Context, t *Task, in Input) error {
 	case NotifyNone, NotifyAlways, NotifyAbnormal:
 		t.NotifyMode = in.NotifyMode
 	default:
-		return fmt.Errorf("%w：通知方式只能是 none、always、abnormal", ErrInvalid)
+		return fmt.Errorf("%w：什么时候通知只能是 none、always、abnormal", ErrInvalid)
+	}
+	if err := s.fillTargets(ctx, t, in.NotifyTargets); err != nil {
+		return err
 	}
 
 	switch in.TriggerKind {
@@ -238,7 +261,8 @@ func (s *Service) fill(ctx context.Context, t *Task, in Input) error {
 		t.Schedule = nil
 		if in.RunAt != nil {
 			at := in.RunAt.UTC().Truncate(time.Minute)
-			if at.Before(s.now().Add(-time.Minute)) {
+			unchanged := t.ID != 0 && t.RunAt != nil && t.RunAt.Equal(at) // 只改别的内容时，原来的时间过去了也能保存
+			if !unchanged && at.Before(s.now().Add(-time.Minute)) {
 				return fmt.Errorf("%w：指定的时间已经过去了；要马上执行就选“立即”", ErrInvalid)
 			}
 			if at.After(s.now().AddDate(1, 0, 0)) {
@@ -259,6 +283,42 @@ func (s *Service) fill(ctx context.Context, t *Task, in Input) error {
 	}
 	t.TriggerKind = in.TriggerKind
 	t.Name, t.Instructions, t.ResultFormat, t.SkillIDs = name, instr, format, ids
+	return nil
+}
+
+// pickTokens 校验“最多 token”，返回要存的值：没填（0）用 def，不限（-1）存 0。
+//
+// token 上限可以不设：它只管按 token 收钱的外部模型，用本地模型的人用不着。不设时照样有轮数（最多 50）、
+// 时长（最多 60 分钟）、子 Agent（每个 6 步、一轮两批）和每天最多次数兜住，不会一直跑。
+func pickTokens(v, def int) (int, error) {
+	switch {
+	case v == unlimitedTokens:
+		return 0, nil
+	case v == 0:
+		return def, nil
+	case v < 1000 || v > maxTokensLimit:
+		return 0, fmt.Errorf("%w：最多 token 只能是 1000～%d，不想限就留空", ErrInvalid, maxTokensLimit)
+	}
+	return v, nil
+}
+
+// fillTargets 写进任务的通知方式：传了就检查后替换；没传时新任务用默认（网页提醒），已有任务保持原样。
+func (s *Service) fillTargets(ctx context.Context, t *Task, in *[]notify.Target) error {
+	switch {
+	case in != nil && s.notifier != nil:
+		targets, err := s.notifier.CleanTargets(ctx, *in)
+		if err != nil {
+			return fmt.Errorf("%w：%v", ErrInvalid, strings.TrimPrefix(err.Error(), notify.ErrInvalid.Error()+"："))
+		}
+		t.NotifyTargets = targets
+	case in != nil: // 没有通知服务（测试）：原样存
+		t.NotifyTargets = *in
+	case t.ID == 0 && s.notifier != nil:
+		t.NotifyTargets = s.notifier.DefaultTargets(ctx)
+	}
+	if t.NotifyTargets == nil {
+		t.NotifyTargets = []notify.Target{}
+	}
 	return nil
 }
 
@@ -297,6 +357,7 @@ func (s *Service) Create(ctx context.Context, scope inventory.Scope, in Input, b
 
 // Update 修改任务。改了要做的事、技能、上限或事件条件的定时 / 事件任务回到“待试跑”（要重新试跑、看过结果再启用）；
 // 只改名称、时间、通知的，状态不变（已启用的按新时间算下次运行）。触发方式不能改。
+// 一次性任务跑完以后改成新的时间，就重新启用，到点再跑一次。
 // 内置任务只能改三项上限和每天次数（见 updateBuiltin）。
 func (s *Service) Update(ctx context.Context, id uint, in Input, by string) (*Task, error) {
 	t, err := s.Get(ctx, id)
@@ -332,11 +393,17 @@ func (s *Service) Update(ctx context.Context, id uint, in Input, by string) (*Ta
 			t.Status = StatusTrial
 		}
 	case TriggerOnce:
+		moved := t.RunAt != nil && (old.RunAt == nil || !old.RunAt.Equal(*t.RunAt))
+		if t.Status == StatusDone && moved {
+			t.Status = StatusEnabled
+		}
 		if t.Status == StatusEnabled {
 			if t.RunAt == nil {
 				return nil, fmt.Errorf("%w：还没运行的一次性任务要指定时间；要马上执行，保存后点“立即运行一次”", ErrInvalid)
 			}
-			t.NextRunAt = t.RunAt
+			if moved {
+				t.NextRunAt = t.RunAt
+			}
 		}
 	}
 	// Select("*") 让空值（例如 next_run_at 清空）也写进去。
@@ -417,12 +484,7 @@ func (s *Service) RunNow(ctx context.Context, id uint, by string) (*Run, error) 
 		sample := s.sampleEvent(ctx, t)
 		ev = &sample
 	}
-	run, err := s.start(ctx, t, RunManual, by+" 手动运行", by, nil, ev)
-	if err == nil && t.TriggerKind == TriggerOnce && t.Status == StatusEnabled {
-		// 还没到点的一次性任务被手动提前跑了：不再按原定时间跑。
-		s.db.WithContext(ctx).Model(&Task{}).Where("id = ?", t.ID).Update("next_run_at", nil)
-	}
-	return run, err
+	return s.start(ctx, t, RunManual, by+" 手动运行", by, nil, ev)
 }
 
 // Enable 启用任务。定时、事件任务要试跑过（最近一次试跑跑完、没有出错）；一次性任务要还没到点；内置任务直接启用。
@@ -435,6 +497,8 @@ func (s *Service) Enable(ctx context.Context, id uint, by string) (*Task, error)
 	switch {
 	case t.Status == StatusEnabled:
 		return t, nil
+	case s.environmentGone(t):
+		return nil, fmt.Errorf("%w：%s", ErrState, environmentGoneText)
 	case t.Builtin != "":
 	case t.TriggerKind == TriggerSchedule || t.TriggerKind == TriggerEvent:
 		if t.TrialRunID == nil {
@@ -448,14 +512,14 @@ func (s *Service) Enable(ctx context.Context, id uint, by string) (*Task, error)
 		case RunQueued, RunRunning:
 			return nil, fmt.Errorf("%w：试跑还没跑完，看过结果再启用", ErrState)
 		case RunFailed, RunSkipped:
-			return nil, fmt.Errorf("%w：最近一次试跑没有成功（%s），改好后再试跑一次", ErrState, trial.Error)
+			return nil, fmt.Errorf("%w：最近一次试跑没有成功（%s），改好后再试跑一次", ErrState, agent.ErrorSummary(trial.Error))
 		}
 		if t.TriggerKind == TriggerSchedule {
 			updates["next_run_at"] = t.Schedule.Next(s.now(), s.location(t.ProjectID, t.Environment))
 		}
 	case t.TriggerKind == TriggerOnce:
 		if t.Status == StatusDone {
-			return nil, fmt.Errorf("%w：一次性任务已经跑完了；要再跑一次点“立即运行一次”", ErrState)
+			return nil, fmt.Errorf("%w：一次性任务已经跑完了；要再跑一次，编辑改个新的时间，或者点“立即运行一次”", ErrState)
 		}
 		if t.RunAt == nil || !t.RunAt.After(s.now()) {
 			return nil, fmt.Errorf("%w：指定的时间已经过去了，编辑改个时间再启用，或者点“立即运行一次”", ErrState)
@@ -483,6 +547,25 @@ func (s *Service) Pause(ctx context.Context, id uint, by string) (*Task, error) 
 		return nil, err
 	}
 	return s.Get(ctx, id)
+}
+
+// environmentGoneText 是任务的环境已经不在资源登记里时的说明。
+const environmentGoneText = "这个环境已经从资源登记里删掉了，任务不再运行；把环境加回来以后可以重新启用"
+
+// environmentGone 判断任务的环境是不是已经从资源登记里删掉了。
+func (s *Service) environmentGone(t *Task) bool {
+	_, err := s.inventory.Environment(inventory.Scope{ProjectID: t.ProjectID, Environment: t.Environment})
+	return err != nil
+}
+
+// PauseRemoved 在环境从资源登记里删掉以后调用：暂停它启用中的任务，返回暂停了几个。
+// 不暂停的话到点还会照样运行，页面上又已经看不到这个环境的任务。环境加回来以后可以重新启用。
+// 内置的“新故障自动调查”不动：告警来源跟着环境一起没了，它不会再触发；环境加回来时应该照常自动调查。
+func (s *Service) PauseRemoved(ctx context.Context, scope inventory.Scope, by string) (int, error) {
+	res := s.db.WithContext(ctx).Model(&Task{}).
+		Where("project_id = ? AND environment = ? AND status = ? AND builtin = ''", scope.ProjectID, scope.Environment, StatusEnabled).
+		Updates(map[string]any{"status": StatusPaused, "next_run_at": nil, "updated_by": by})
+	return int(res.RowsAffected), res.Error
 }
 
 // Get 取一个任务。
@@ -566,6 +649,9 @@ func (s *Service) start(ctx context.Context, t *Task, trigger, detail, by string
 	if s.cfg.Queue == nil {
 		return nil, errors.New("没有后台任务队列，不能运行任务")
 	}
+	if s.environmentGone(t) {
+		return nil, fmt.Errorf("%w：%s", ErrState, environmentGoneText)
+	}
 	if busy, err := s.busy(ctx, t.ID); err != nil {
 		return nil, err
 	} else if busy {
@@ -575,7 +661,17 @@ func (s *Service) start(ctx context.Context, t *Task, trigger, detail, by string
 	if ev != nil {
 		run = s.newEventRun(t, trigger, detail, by, *ev)
 	}
-	if err := s.db.WithContext(ctx).Create(run).Error; err != nil {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if t.TriggerKind == TriggerOnce {
+			// 还没到点的一次性任务被手动提前跑了：不再按原定时间跑。和建运行记录一起做：
+			// 跑完时看“还有没有安排下次运行”决定算不算已完成（finishRun），放到排队以后做就可能晚了。
+			if err := tx.Model(&Task{}).Where("id = ?", t.ID).Update("next_run_at", nil).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Create(run).Error
+	})
+	if err != nil {
 		return nil, fmt.Errorf("保存运行记录失败: %w", err)
 	}
 	if err := s.enqueueAfter(ctx, t, run, 0); err != nil {

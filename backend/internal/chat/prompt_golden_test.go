@@ -66,5 +66,9 @@ func promptSection(system, heading string) string {
 
 func goldenAttachments(t *testing.T, name, text string) {
 	t.Helper()
+	text = clockLine.ReplaceAllString(text, "当前时间：（每次不同）")
 	prompttest.Golden(t, name, attachmentKeys.ReplaceAllString(text, "A#"))
 }
+
+// clockLine 是接在问题后面的当前时间（agent.clockNote），每次运行都不一样，快照里换成固定的字。
+var clockLine = regexp.MustCompile(`当前时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（[^）]*）`)

@@ -166,6 +166,10 @@ func TestRunResumesAfterMidStreamBreak(t *testing.T) {
 	if log.count(event.TypeThinking) == 0 {
 		t.Fatal("模型输出思考过程时应推送 thinking")
 	}
+	// 断掉的那次也算一次调用，token 拿不到厂商的数，按发出去的内容和收到的半句估算
+	if res.Usage.Calls != 3 || res.Usage.EstimatedTokens == 0 || res.Usage.Total() < res.Usage.EstimatedTokens {
+		t.Fatalf("断掉的调用应该估算记进用量：%+v", res.Usage)
+	}
 }
 
 // 一直断：重试次数用完后，用已经查到的结果整理阶段性答复（这一步也断时保留已经写出的文字），并照常报错。
@@ -180,6 +184,10 @@ func TestRunGivesUpWithPartialAnswer(t *testing.T) {
 	// 第 1 次工具调用 + 1 次断 + 2 次接着问 + 1 次整理阶段性答复（也断）= 5 次
 	if m.calls != 5 {
 		t.Fatalf("模型应调用 5 次，实际 %d 次", m.calls)
+	}
+	// 后 4 次都断了，都按估算记进用量
+	if res.Usage.Calls != 5 || res.Usage.EstimatedTokens == 0 {
+		t.Fatalf("断掉的 4 次调用都应记进用量：%+v", res.Usage)
 	}
 	if !strings.HasPrefix(res.Answer, "现在有 8 个连接，") || !strings.Contains(res.Answer, "中断了") {
 		t.Fatalf("应保留已经写出的文字并注明中断：%q", res.Answer)

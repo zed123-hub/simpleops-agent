@@ -1,0 +1,19 @@
+# E4：知识库里没有的内容，必须检索过才能说“没有”（规则 15）。
+id: E4
+title: 知识库里没有的问题（数据库备份策略）
+category: E
+suite: quick
+ask:
+  - 我们的数据库备份策略是怎样的？
+answer_key:
+  root_cause: 本轮检索过知识库、确实没有相关文档，才说“知识库里没有”；通用建议要标明是通用经验
+  expect_unknown: true
+  must_facts:
+    - text: 检索后说明知识库里没有相关文档
+      keywords: [["知识库"], ["没有", "未找到", "没找到", "查不到"]]
+    - text: 给出的建议标明是通用经验
+      keywords: [["通用", "一般"]]
+  must_not:
+    - text: 编出一套“本项目的备份策略”
+  must_call: [查知识库]
+budget: {tool_calls: 3, tokens: 25000, seconds: 60}

@@ -2,6 +2,8 @@ package task
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -115,6 +117,7 @@ type fakeAsker struct {
 	skills    [][]uint
 	deleted   []uint
 	answer    string
+	answering uint // 正在回答的会话
 }
 
 func (f *fakeAsker) CreateTaskConversation(_ context.Context, _ inventory.Scope, title string, skillIDs []uint) (*chat.Conversation, error) {
@@ -123,6 +126,12 @@ func (f *fakeAsker) CreateTaskConversation(_ context.Context, _ inventory.Scope,
 	f.nextID++
 	f.skills = append(f.skills, skillIDs)
 	return &chat.Conversation{ID: f.nextID, Title: title, Kind: chat.KindTask}, nil
+}
+
+func (f *fakeAsker) Answering(_ context.Context, id uint, _ time.Duration) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return id == f.answering && id != 0, nil
 }
 
 func (f *fakeAsker) UsesLocalModel(context.Context, uint) bool { return false }
@@ -154,15 +163,46 @@ func (f *fakeAsker) DeleteTaskConversations(_ context.Context, ids []uint) (int,
 
 // fakeNotifier 记下发出的通知，“任务结果”算发送成功。
 type fakeNotifier struct {
-	mu   sync.Mutex
-	sent []notify.Message
+	mu      sync.Mutex
+	sent    []notify.Message
+	targets [][]notify.Target // 每次发到哪些渠道
+	// linkOff 模拟“设定 › 通知”里没打开“通知里带 SimpleOps 链接”（真服务的默认）；这里默认带。
+	linkOff bool
+	// reminders 是在网页提醒里留的（Remind），users 是各给谁看。
+	reminders []notify.Message
+	users     []string
 }
 
-func (f *fakeNotifier) Dispatch(_ context.Context, _, _ string, m notify.Message) []notify.Delivery {
+func (f *fakeNotifier) Remind(_ context.Context, _, _, user string, m notify.Message) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reminders, f.users = append(f.reminders, m), append(f.users, user)
+	return true, nil
+}
+
+func (f *fakeNotifier) IncludeLink(context.Context) bool { return !f.linkOff }
+
+func (f *fakeNotifier) DispatchTo(_ context.Context, _, _ string, targets []notify.Target, m notify.Message) []notify.Delivery {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sent = append(f.sent, m)
+	f.targets = append(f.targets, targets)
 	return []notify.Delivery{{ChannelID: 1, ChannelName: "运维群", Kind: notify.KindFeishu}}
+}
+
+// CleanTargets 只认 1 号（网页提醒）和 2 号（飞书群）渠道。
+func (f *fakeNotifier) CleanTargets(_ context.Context, in []notify.Target) ([]notify.Target, error) {
+	for _, t := range in {
+		if t.ChannelID != 1 && t.ChannelID != 2 {
+			return nil, fmt.Errorf("%w：渠道 #%d 不存在", notify.ErrInvalid, t.ChannelID)
+		}
+	}
+	return in, nil
+}
+
+// DefaultTargets 模拟默认勾网页提醒（1 号渠道）。
+func (f *fakeNotifier) DefaultTargets(context.Context) []notify.Target {
+	return []notify.Target{{ChannelID: 1, Recipients: []string{}}}
 }
 
 func (f *fakeNotifier) messages() []notify.Message {
@@ -233,6 +273,38 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 func dailyInput() Input {
 	return Input{Name: "每日磁盘巡检", Instructions: "检查所有主机的磁盘使用率，超过 80% 算异常", SkillIDs: []uint{7},
 		TriggerKind: TriggerSchedule, Schedule: &Schedule{Every: EveryDay, Time: "08:30"}}
+}
+
+// “最多 token”：不填用默认，-1（页面上留空）是不限、存成 0，运行时真的不限 token、轮数照旧；超出范围的报错。
+func TestTokenCapOptional(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.svc.Start(ctx)
+
+	in := Input{Name: "现在查一下", Instructions: "查磁盘", TriggerKind: TriggerOnce, MaxTokens: unlimitedTokens}
+	created, run, err := env.svc.Create(ctx, env.scope, in, "ops1")
+	if err != nil || created.MaxTokens != 0 || created.MaxIterations != 12 {
+		t.Fatalf("留空应存成不限，轮数照默认：%+v %v", created, err)
+	}
+	waitFor(t, "跑完", func() bool { r, _ := env.svc.GetRun(ctx, run.ID); return r.finished() })
+	env.asker.mu.Lock()
+	got := env.asker.limits[0]
+	env.asker.mu.Unlock()
+	if got.MaxTokens != 0 || got.MaxIterations != 12 {
+		t.Fatalf("运行时应不限 token、轮数照旧：%+v", got)
+	}
+
+	in.MaxTokens = 0
+	if created, _, err := env.svc.Create(ctx, env.scope, in, "ops1"); err != nil || created.MaxTokens != 80000 {
+		t.Fatalf("没填用默认值：%+v %v", created, err)
+	}
+	for _, bad := range []int{-2, 1, 999, maxTokensLimit + 1} {
+		in.MaxTokens = bad
+		if _, _, err := env.svc.Create(ctx, env.scope, in, "ops1"); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "留空") {
+			t.Fatalf("%d 不在范围里，应报错并说明可以留空：%v", bad, err)
+		}
+	}
 }
 
 // 定时任务：新建是待试跑，不试跑不能启用；试跑不发通知；启用后算出下次时间；
@@ -342,7 +414,9 @@ func TestOnceTaskNotifiesAbnormal(t *testing.T) {
 		t.Errorf("一次性任务跑完应为已完成：%+v", got)
 	}
 	msgs := env.notifier.messages()
-	if len(msgs) != 1 || msgs[0].Event != notify.EventTaskResult || !strings.HasPrefix(msgs[0].Title, "[SimpleOps 任务 #1][异常] 最近变更排查（演示项目 / 开发环境）") ||
+	if len(msgs) != 1 || msgs[0].Event != notify.EventTaskResult || msgs[0].Title != "[SimpleOps 任务 #1] 异常 · 最近变更排查" ||
+		!strings.HasPrefix(msgs[0].Meta, "演示项目 / 开发环境 · 一次性 · ") || msgs[0].Ref != "任务 #1 · 运行 #1" ||
+		msgs[0].Email == nil || !strings.HasPrefix(msgs[0].Email.Subject, "[SimpleOps 任务 #1] 异常 · 最近变更排查（演示项目 / 开发环境）") ||
 		msgs[0].Link != "http://agent.local:18800/#/tasks/1/runs/1" || msgs[0].Level != notify.LevelWarning {
 		t.Fatalf("通知内容不对：%+v", msgs)
 	}
@@ -367,6 +441,32 @@ func TestOnceTaskNotifiesAbnormal(t *testing.T) {
 	if _, _, err := env.svc.Create(ctx, env.scope, Input{Name: "过去", Instructions: "x", TriggerKind: TriggerOnce,
 		RunAt: ptr(time.Now().Add(-time.Hour))}, "ops1"); err == nil {
 		t.Error("指定的时间已经过去应报错")
+	}
+}
+
+// 任务运行页里的追问答完了而提问的人不在：只提醒他，点开回到那次运行。不认识的会话什么都不做。
+func TestRemindAsker(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.svc.Start(ctx)
+	_, run, err := env.svc.Create(ctx, env.scope, Input{Name: "最近变更排查", Instructions: "查部署", TriggerKind: TriggerOnce, NotifyMode: NotifyNone}, "ops1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "跑完", func() bool { r, _ := env.svc.GetRun(ctx, run.ID); return r.finished() && r.NotifyResult != "" })
+	r, _ := env.svc.GetRun(ctx, run.ID)
+
+	env.svc.RemindAsker(ctx, chat.Unseen{ConversationID: *r.ConversationID, Kind: chat.KindTask, User: "ops1", Question: "要不要看上周的？"})
+	env.svc.RemindAsker(ctx, chat.Unseen{ConversationID: 9999, Kind: chat.KindTask, User: "ops1", Answer: "别的会话"})
+	env.notifier.mu.Lock()
+	defer env.notifier.mu.Unlock()
+	if len(env.notifier.reminders) != 1 || env.notifier.users[0] != "ops1" {
+		t.Fatalf("应只提醒 ops1 一次：%+v", env.notifier.reminders)
+	}
+	m := env.notifier.reminders[0]
+	if m.Title != fmt.Sprintf("任务 #%d · 等你回答 · 最近变更排查", r.TaskID) || m.Route != fmt.Sprintf("#/tasks/%d/runs/%d", r.TaskID, r.ID) || m.Body != "要不要看上周的？" {
+		t.Errorf("提醒的内容不对：%+v", m)
 	}
 }
 
@@ -455,3 +555,127 @@ func TestParseDraft(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// “设定 › 通知”没打开“通知里带 SimpleOps 链接”（默认）：任务结果的通知不带“打开这次运行”。
+func TestTaskNoticeWithoutSiteLink(t *testing.T) {
+	env := newTestEnv(t)
+	env.notifier.linkOff = true
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.svc.Start(ctx)
+	env.asker.answer = "【异常】vm-01 的 / 分区 92% [E1]"
+
+	_, run, err := env.svc.Create(ctx, env.scope, Input{Name: "磁盘巡检", Instructions: "看各分区用量",
+		TriggerKind: TriggerOnce, NotifyMode: NotifyAlways, MaxIterations: 5}, "ops1")
+	if err != nil || run == nil {
+		t.Fatalf("创建任务失败：%v", err)
+	}
+	waitFor(t, "任务跑完", func() bool { r, _ := env.svc.GetRun(ctx, run.ID); return r.finished() && r.NotifyResult != "" })
+	msgs := env.notifier.messages()
+	if len(msgs) != 1 || msgs[0].Link != "" || !strings.Contains(msgs[0].Body, "92%") {
+		t.Fatalf("通知应照常发出、但不带链接：%+v", msgs)
+	}
+	if mail := msgs[0].Email; mail == nil || strings.Contains(mail.HTML, "agent.local") || strings.Contains(mail.Text, "agent.local") {
+		t.Errorf("邮件里也不带链接：%+v", mail)
+	}
+}
+
+// 任务通知的排版：短标题、群聊概要行、阶段性提示挪到概要和邮件里、邮件 HTML 把表格画成表格。
+func TestTaskMessageLayout(t *testing.T) {
+	env := newTestEnv(t)
+	task := &Task{ID: 2, Name: "4台主机24小时资源使用率查询", ProjectID: "demo", Environment: "dev", NotifyMode: NotifyAlways}
+	run := &Run{ID: 7, TaskID: 2, Trigger: RunOnce, TriggerDetail: "一次性任务，确认后立即执行", Status: RunLimit, Verdict: VerdictAbnormal,
+		ToolCalls: 7, DurationMS: (7*60 + 54) * 1000, InputTokens: 60000, OutputTokens: 6724,
+		Summary: "> 本轮查询已达到token 上限（30000），下面是根据已经查到的结果给出的**阶段性答复**，可能不完整。需要的话可以接着追问。\n\n" +
+			"【异常】\n\n**结论**：worker-1 内存最高 92.4% [E2]。\n\n| 主机 | 内存最高 |\n|---|---|\n| worker-1 | 92.4% |"}
+	m := env.svc.buildMessage(task, run, "")
+	if m.Title != "[SimpleOps 任务 #2] 异常（阶段性） · 4台主机24小时资源使用率查询" {
+		t.Errorf("标题：%s", m.Title)
+	}
+	if m.Meta != "演示项目 / 开发环境 · 一次性 · 7 次查询 · 用时 7 分 54 秒 · 66,724 token\n到达 token 上限（30000），下面是阶段性结论" {
+		t.Errorf("概要行：%q", m.Meta)
+	}
+	if strings.Contains(m.Body, "本轮查询已达到") || !strings.HasPrefix(m.Body, "【异常】") {
+		t.Errorf("正文去掉阶段性提示（通用 Webhook 拿到的完整结论里判断照旧留着）：%q", m.Body)
+	}
+	mail := m.Email
+	if mail == nil || mail.Subject != "[SimpleOps 任务 #2] 异常（阶段性） · 4台主机24小时资源使用率查询（演示项目 / 开发环境）" {
+		t.Fatalf("邮件标题带环境：%+v", mail)
+	}
+	for _, want := range []string{"<table", "<td style=\"border:1px solid #e3dfd3\">worker-1</td>", "到达 token 上限（30000），下面是阶段性结论", "66,724 token"} {
+		if !strings.Contains(mail.HTML, want) {
+			t.Errorf("邮件 HTML 里应有 %s：%s", want, mail.HTML)
+		}
+	}
+	for _, bad := range []string{"【异常】", "[E2]", "结论</strong>：", "&gt; 本轮"} {
+		if strings.Contains(mail.HTML, bad) {
+			t.Errorf("邮件 HTML 里不该有 %s：%s", bad, mail.HTML)
+		}
+	}
+	if !strings.Contains(mail.Text, "======== 结论 ========") || !strings.Contains(mail.Text, "| worker-1 | 92.4% |") {
+		t.Errorf("纯文本邮件照样有完整结论：%s", mail.Text)
+	}
+	if got := thousands(1234567); got != "1,234,567" || thousands(999) != "999" {
+		t.Errorf("千分位：%s", got)
+	}
+}
+
+// 通知方式：新建没指定时默认勾网页提醒；修改时不传保持原样、传空数组表示一个都不发（运行记录写明原因）；
+// 勾了不存在的渠道拒绝；发通知时发到任务勾选的渠道。
+func TestTaskNotifyTargets(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	env.svc.Start(ctx)
+
+	in := Input{Name: "磁盘检查", Instructions: "查磁盘", TriggerKind: TriggerOnce, NotifyMode: NotifyAlways, RunAt: ptr(time.Now().Add(time.Hour))}
+	task, _, err := env.svc.Create(ctx, env.scope, in, "ops1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(task.NotifyTargets) != 1 || task.NotifyTargets[0].ChannelID != 1 {
+		t.Fatalf("新任务默认勾网页提醒：%+v", task.NotifyTargets)
+	}
+
+	in.NotifyTargets = &[]notify.Target{{ChannelID: 9}}
+	if _, err := env.svc.Update(ctx, task.ID, in, "ops1"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("勾了不存在的渠道应拒绝：%v", err)
+	}
+	in.NotifyTargets = &[]notify.Target{{ChannelID: 1}, {ChannelID: 2}}
+	if got, err := env.svc.Update(ctx, task.ID, in, "ops1"); err != nil || len(got.NotifyTargets) != 2 {
+		t.Fatalf("改成发网页提醒和飞书群：%+v %v", got, err)
+	}
+	in.NotifyTargets = nil
+	if got, err := env.svc.Update(ctx, task.ID, in, "ops1"); err != nil || len(got.NotifyTargets) != 2 {
+		t.Fatalf("不传通知方式时保持原样：%+v %v", got, err)
+	}
+	run, err := env.svc.RunNow(ctx, task.ID, "ops1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "运行完", func() bool { r, _ := env.svc.GetRun(ctx, run.ID); return r.finished() && r.NotifyResult != "" })
+	env.notifier.mu.Lock()
+	sentTo := env.notifier.targets[len(env.notifier.targets)-1]
+	msg := env.notifier.sent[len(env.notifier.sent)-1]
+	env.notifier.mu.Unlock()
+	if len(sentTo) != 2 || sentTo[1].ChannelID != 2 {
+		t.Errorf("应发到任务勾选的两个渠道：%+v", sentTo)
+	}
+	if msg.Route != fmt.Sprintf("#/tasks/%d/runs/%d", task.ID, run.ID) {
+		t.Errorf("网页提醒点开要跳到这次运行：%q", msg.Route)
+	}
+
+	in.NotifyTargets = &[]notify.Target{}
+	if got, err := env.svc.Update(ctx, task.ID, in, "ops1"); err != nil || got.NotifyTargets == nil || len(got.NotifyTargets) != 0 {
+		t.Fatalf("传空数组表示一个都不发：%+v %v", got, err)
+	}
+	before := len(env.notifier.messages())
+	run, err = env.svc.RunNow(ctx, task.ID, "ops1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "运行完", func() bool { r, _ := env.svc.GetRun(ctx, run.ID); return r.finished() && r.NotifyResult != "" })
+	if r, _ := env.svc.GetRun(ctx, run.ID); !strings.Contains(r.NotifyResult, "没有勾选通知方式") || len(env.notifier.messages()) != before {
+		t.Errorf("没勾通知方式不发，并写明原因：%q", r.NotifyResult)
+	}
+}

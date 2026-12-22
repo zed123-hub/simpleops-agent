@@ -31,7 +31,7 @@ var allowedBeforePasswordChange = map[string]bool{
 func (h *Handlers) authenticate() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if h.Access == nil {
-			c.Set(ctxPrincipal, &access.Principal{Name: "本机开发", Role: access.RoleAdmin, Root: true, Dev: true})
+			c.Set(ctxPrincipal, &access.Principal{Name: access.DevName, Role: access.RoleAdmin, Root: true, Dev: true})
 			c.Next()
 			return
 		}
@@ -179,6 +179,8 @@ var routeSummaries = map[string]string{
 	"PUT /model/profiles/:id":         "修改模型配置",
 	"DELETE /model/profiles/:id":      "删除模型配置",
 	"PUT /model/profiles/:id/default": "设为默认模型",
+	"PUT /model/profiles/:id/query":   "设为查询模型",
+	"DELETE /model/query":             "取消查询模型",
 	"PUT /capabilities":               "修改工具开关",
 	"POST /skills":                    "新建技能",
 	"PUT /skills/:id":                 "修改技能",

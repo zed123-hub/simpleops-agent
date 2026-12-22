@@ -2,7 +2,8 @@
   故障列表（排版参考 CloudWatch 的 Log groups）：一条故障一行，点标题进入这条故障的调查对话。
     进行中：还没有人确认原因的故障，最近有动静的在前，每 15 秒自动刷新；
     历史记录：已经填了原因、点过“解决”的故障，最近解决的在前，可以按原因搜索。
-    合并：进行中列表里勾选两条以上，点“合并”，选一条保留（运维以上角色）。
+    分页：一页 100 条，左上角写的是一共有几条；
+    合并：进行中列表里勾选两条以上（同一页里），点“合并”，选一条保留（运维以上角色）。
     维护静默：右上角“维护静默”查看、新建、提前结束；静默期间建的故障标“静默”。
 -->
 <script setup lang="ts">
@@ -16,6 +17,7 @@ import SilencesDialog from './SilencesDialog.vue'
 import { formatTime } from '../../shared/markdown'
 import Icon from '../../shared/ui/Icon.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
+import ListPager from '../resources/ListPager.vue'
 import { incidentHelp } from './help'
 import {
   ago,
@@ -30,7 +32,12 @@ import {
 const props = defineProps<{ scope: Scope; timezone: string; status: IncidentStatus }>()
 const emit = defineEmits<{ open: [id: number]; 'update:status': [value: IncidentStatus]; showSources: [] }>()
 
+const PAGE_SIZE = 100
 const incidents = ref<Incident[]>([])
+/** 符合条件的一共有几条（incidents 只是当前这一页） */
+const total = ref(0)
+const page = ref(1)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const query = ref('')
 const loading = ref(false)
 const error = ref('')
@@ -58,7 +65,11 @@ function onMerged(target: Incident) {
 async function refresh() {
   loading.value = true
   try {
-    incidents.value = (await listIncidents(props.scope, props.status, query.value)).incidents
+    const res = await listIncidents(props.scope, props.status, query.value, page.value, PAGE_SIZE)
+    incidents.value = res.incidents
+    total.value = res.total
+    // 后面的页解决完、没有了：回到现在的最后一页
+    if (page.value > pageCount.value) page.value = pageCount.value
     // 已经不在列表里的（解决了、被合并了）不再勾着
     selected.value = selected.value.filter((id) => incidents.value.some((i) => i.id === id))
     error.value = ''
@@ -69,20 +80,27 @@ async function refresh() {
   }
 }
 
+/** 回到第一页重新载入（已经在第一页就直接刷新） */
+function toFirstPage() {
+  if (page.value === 1) refresh()
+  else page.value = 1
+}
+
 // 切换项目环境或“进行中 / 历史记录”时重新载入。
 watch(
   () => [props.scope, props.status],
   () => {
     selected.value = []
-    refresh()
+    toFirstPage()
   },
   { immediate: true },
 )
+watch(page, refresh)
 
 // 搜索框停止输入 300 毫秒后再查，避免每敲一个字发一次请求。
 watch(query, () => {
   window.clearTimeout(searchTimer)
-  searchTimer = window.setTimeout(refresh, 300)
+  searchTimer = window.setTimeout(toFirstPage, 300)
 })
 
 // “进行中”列表自动刷新，新告警进来、调查完成都能看到。
@@ -116,7 +134,7 @@ defineExpose({ refresh })
             <button role="tab" :class="{ active: !isHistory }" @click="emit('update:status', 'open')">{{ t('进行中') }}</button>
             <button role="tab" :class="{ active: isHistory }" @click="emit('update:status', 'resolved')">{{ t('历史记录') }}</button>
           </div>
-          <span class="count muted small">{{ t('{n} 条', { n: incidents.length }) }}</span>
+          <span class="count muted small">{{ t('{n} 条', { n: total }) }}</span>
           <button v-if="selectable && selected.length >= 2" class="small" :title="t('把勾选的故障合并成一条')" @click="showMerge = true">
             <Icon name="merge" :size="13" /> {{ t('合并 {n} 条', { n: selected.length }) }}
           </button>
@@ -180,6 +198,7 @@ defineExpose({ refresh })
           </p>
         </div>
       </div>
+      <ListPager :page="page" :page-count="pageCount" :matched="total" :page-size="PAGE_SIZE" @update:page="(p) => (page = p)" />
     </div>
     <MergeDialog v-if="showMerge" :incidents="selectedIncidents" @close="showMerge = false" @merged="onMerged" />
     <SilencesDialog v-if="showSilences" :scope="scope" :timezone="timezone" @close="showSilences = false" />
@@ -199,7 +218,7 @@ tr.clickable { cursor: pointer; }
 tr.clickable:hover td { background: var(--color-surface-2); }
 .title { font-weight: 500; }
 .more { margin-left: 6px; font-size: 11.5px; }
-th.check, td.check { width: 28px; padding-right: 0; }
+th.check, td.check { display: table-cell; width: 28px; padding-right: 0; }
 td.check input { margin: 0; cursor: pointer; }
 tr.picked td { background: var(--color-accent-soft); }
 .target { max-width: 240px; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12.5px; }

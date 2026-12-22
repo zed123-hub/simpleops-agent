@@ -364,7 +364,7 @@ func (h *Handlers) moveInventory(c *gin.Context) {
 	}
 	result, err := h.Editor.Move(req)
 	if err != nil {
-		h.respondInventoryChange(c, err)
+		h.respondInventoryChange(c, h.Inventory.Scopes(), err)
 		return
 	}
 	h.auditStdioMCP(c, result.StdioMCP)

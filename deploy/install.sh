@@ -5,7 +5,7 @@
 #   rpm/deb： 包管理器已经把文件放好，运行 sudo simpleops-agent-setup（就是这个脚本）
 #
 # 三种包装出来的位置一样：
-#   /usr/bin/simpleops-server、simpleops-check    程序（网页已经编在 simpleops-server 里）
+#   /usr/bin/simpleops-server                 程序（网页已经编在里面）；simpleops-check 是指向它的链接，用来做预检
 #   /usr/share/simpleops-agent                脚本（deploy/）、使用手册（docs/manual/）、配置模板（configs/）
 #   /etc/simpleops-agent                      配置 config.yaml、环境变量 simpleops.env、交给 Agent 的凭据 credentials/
 #   /var/lib/simpleops-agent                  数据：资源登记 inventory.json、加密的 Key、网页上接的数据库地址（加密）
@@ -55,7 +55,9 @@ else
   BIN_SRC="$PACKAGE_DIR"
   [[ -x "$BIN_SRC/simpleops-server" ]] || BIN_SRC="$PACKAGE_DIR/bin"
   [[ -x "$BIN_SRC/simpleops-server" ]] || { echo "没找到 simpleops-server，请在解压后的安装包目录里执行 bash deploy/install.sh" >&2; exit 1; }
-  install -m 755 "$BIN_SRC/simpleops-server" "$BIN_SRC/simpleops-check" "$BIN_DIR/"
+  install -m 755 "$BIN_SRC/simpleops-server" "$BIN_DIR/"
+  # 预检命令和服务是同一个程序，看用哪个名字启动。从旧版本升级时，这里把原来单独的那个程序换成链接。
+  ln -sfn simpleops-server "$BIN_DIR/simpleops-check"
   install -d -m 755 "$SHARE_DIR"
   rm -rf "$SHARE_DIR/deploy" "$SHARE_DIR/docs" "$SHARE_DIR/configs"
   cp -r "$PACKAGE_DIR/deploy" "$PACKAGE_DIR/docs" "$PACKAGE_DIR/configs" "$SHARE_DIR/"
@@ -94,7 +96,7 @@ if [[ ! -f "$INVENTORY" ]]; then
   fi
   if [[ "${LANG:-}" != zh* ]]; then
     sed -i -e 's#"name": "默认项目"#"name": "Default project"#' -e 's#"name": "默认环境"#"name": "Default environment"#' \
-      -e 's#"description": "新装时[^"]*"#"description": "Register the machine the Agent runs on here first. Rename it later, or move the server to a real project and environment."#' "$INVENTORY"
+      -e 's#"description": "新装时[^"]*"#"description": "Register the machine the Agent runs on here first. Rename it later, or move the server to another environment."#' "$INVENTORY"
   fi
   echo "已建好资源登记 $INVENTORY（默认项目 / 默认环境，时区 ${tz:-UTC}），打开网页后按引导登记这台机器"
 fi

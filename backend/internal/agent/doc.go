@@ -23,6 +23,13 @@ type ModelSource interface {
 	Pick(id uint) ModelChoice
 }
 
+// QuerySource 是 ModelSource 可选实现的接口：设定里可以指定一个“查询模型”，查的每一步用它，
+// 写结论用本轮的模型（见 phased.go）。
+type QuerySource interface {
+	// QueryChoice 返回查询模型；没设、用不了、或者就是 answerID 本身时返回零值（Model 为 nil），只用一个模型。
+	QueryChoice(answerID uint) ModelChoice
+}
+
 // ModelChoice 是本轮选定的模型。
 type ModelChoice struct {
 	// ID 是模型配置的编号；0 表示不是网页上配置的（例如配置文件兜底、测试里的固定模型）。
@@ -78,24 +85,81 @@ type Usage struct {
 	OutputTokens int `json:"output_tokens"` // 输出（模型写的文字和工具调用）
 	Calls        int `json:"calls"`         // 调用了几次模型
 	// Thinking 是思考型模型本轮各次调用的思考时长之和（见 readAssistantMessage），页面在答复上方显示“思考了 N 秒”。
-	// 没有思考过程的模型、不逐字输出时为 0。失败那次调用的思考时间也算（token 拿不到，时间是实打实等了的）。
+	// 没有思考过程的模型、不逐字输出时为 0。失败那次调用的思考时间也算（时间是实打实等了的）。
 	Thinking time.Duration `json:"-"`
+	// EstimatedTokens 是上面输入、输出里估算出来的那部分：输出读到一半断掉的调用，厂商的用量在流的最后一块，
+	// 收不到，但请求已经发出去、模型也已经在算，厂商照样会计费，所以按发出去的内容和收到的部分估一个数记上（见 failed_usage.go）。
+	EstimatedTokens int `json:"estimated_tokens,omitempty"`
+	// CachedTokens 是输入里厂商从提示词缓存读的部分（usage.prompt_tokens_details.cached_tokens），厂商不报时为 0。
+	// 缓存命中的输入通常比普通输入便宜得多；提示词开头固定（clockNote、subAgentInstruction）就是为了多命中。
+	CachedTokens int `json:"cached_tokens,omitempty"`
+	// Query 是上面这些里查询模型用掉的部分（设了查询模型时，见 phased.go），用量表按两个模型分开记。
+	// 不单独存进答复，所以不出现在 JSON 里。
+	Query QueryUsage `json:"-"`
+}
+
+// QueryUsage 是查询模型的用量。
+type QueryUsage struct {
+	InputTokens, OutputTokens, Calls, CachedTokens int
+	EstimatedTokens                                int // 上面估算出来的那部分（断掉的调用）
+}
+
+// Answer 返回写结论的模型（默认模型或会话选的模型）的用量：总数扣掉查询模型的部分。
+func (u Usage) Answer() Usage {
+	return Usage{InputTokens: u.InputTokens - u.Query.InputTokens, OutputTokens: u.OutputTokens - u.Query.OutputTokens,
+		Calls: u.Calls - u.Query.Calls, Thinking: u.Thinking,
+		EstimatedTokens: u.EstimatedTokens - u.Query.EstimatedTokens, CachedTokens: u.CachedTokens - u.Query.CachedTokens}
+}
+
+// merge 把另一份用量加进来（查询模型没用上的答复，见 phasedModel.discardedUsage）。
+func (u *Usage) merge(o Usage) {
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.Calls += o.Calls
+	u.EstimatedTokens += o.EstimatedTokens
+	u.CachedTokens += o.CachedTokens
+	u.Query.InputTokens += o.Query.InputTokens
+	u.Query.OutputTokens += o.Query.OutputTokens
+	u.Query.Calls += o.Query.Calls
+	u.Query.EstimatedTokens += o.Query.EstimatedTokens
+	u.Query.CachedTokens += o.Query.CachedTokens
 }
 
 // Total 是输入和输出之和。
 func (u Usage) Total() int { return u.InputTokens + u.OutputTokens }
 
 // Add 累加模型一次输出报告的用量。
+// 查询模型输出的消息（带 phaseKey 标记）同时记进 Query。
 func (u *Usage) Add(msg *schema.Message) {
 	u.Calls++
+	query := fromQuery(msg)
+	if query {
+		u.Query.Calls++
+	}
 	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
 		return
 	}
 	usage := msg.ResponseMeta.Usage
-	u.InputTokens += usage.PromptTokens
-	u.OutputTokens += usage.CompletionTokens
+	in, out := usage.PromptTokens, usage.CompletionTokens
 	// 个别服务只报总数，不分输入输出：算作输入，保证总数不丢。
-	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 {
-		u.InputTokens += usage.TotalTokens
+	if in == 0 && out == 0 {
+		in = usage.TotalTokens
 	}
+	cached := min(usage.PromptTokenDetails.CachedTokens, in)
+	u.InputTokens += in
+	u.OutputTokens += out
+	u.CachedTokens += cached
+	if query {
+		u.Query.InputTokens += in
+		u.Query.OutputTokens += out
+		u.Query.CachedTokens += cached
+	}
+}
+
+// cachedOf 取出一次模型输出报告的缓存命中 token（没有报告时为 0），运行记录里每次调用记一笔。
+func cachedOf(msg *schema.Message) int {
+	if msg == nil || msg.ResponseMeta == nil || msg.ResponseMeta.Usage == nil {
+		return 0
+	}
+	return msg.ResponseMeta.Usage.PromptTokenDetails.CachedTokens
 }

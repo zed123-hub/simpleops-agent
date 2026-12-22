@@ -15,6 +15,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/jobs"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts"
+	"github.com/zed123-hub/simpleops-agent/internal/toolhabit"
 )
 
 // 本文件执行任务的一次运行：建运行会话、拼问题、在上限内让 Agent 查、读结论第一行判断正常与否、
@@ -40,15 +41,15 @@ func (s *Service) handleRun(ctx context.Context, job *jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case run.Status == RunQueued:
-	case run.Status == RunRunning && run.StartedAt != nil &&
-		s.now().Sub(*run.StartedAt) > time.Duration(t.TimeoutMinutes+5)*time.Minute:
-		// 上次执行到一半服务重启了（队列租约过期后又交给我们）：记成中断，不再重跑，免得重复通知。
-		s.finishRun(ctx, t, run, nil, 0, errors.New("服务重启，这次运行中断了"))
-		return nil
-	default:
-		return nil // 已经跑完（例如重复的队列任务）
+	if run.Status != RunQueued {
+		return nil // 已经跑完或中断了（队列租约过期后又交给我们）；没跑完的由 reapRuns 收尾，不在这里重跑，免得重复通知
+	}
+	if s.environmentGone(t) {
+		// 环境是升级前删的，或者直接改了登记文件：这次不跑，任务停下来
+		now := s.now()
+		s.db.WithContext(ctx).Model(run).Updates(map[string]any{"status": RunSkipped, "error": environmentGoneText, "finished_at": now})
+		_, err := s.PauseRemoved(ctx, inventory.Scope{ProjectID: t.ProjectID, Environment: t.Environment}, "系统")
+		return err
 	}
 	s.execute(ctx, t, run)
 	return nil
@@ -85,9 +86,11 @@ func (s *Service) execute(ctx context.Context, t *Task, run *Run) {
 		}
 	}
 
-	// 时长上限：外部模型到点就停；本地模型不按时长掐断，跑得久只提醒（agent.WithTimeLimit）。
+	// 时长上限：快到点时停止继续查、写阶段性答复；本地模型不限时长，跑得久只提醒（agent/timelimit.go）。
 	runCtx, cancel := agent.WithTimeLimit(ctx, time.Duration(t.TimeoutMinutes)*time.Minute, s.asker.UsesLocalModel(ctx, conv.ID))
 	defer cancel()
+	// 按任务学工具习惯：这个任务以前的运行答复引用过的工具，这次开头就带上（toolhabit 包）
+	runCtx = toolhabit.WithKeys(runCtx, toolhabit.TaskKey(t.ID))
 	calls := 0
 	sink := func(e event.Event) {
 		if e.Type == event.TypeDone {
@@ -102,14 +105,11 @@ func (s *Service) execute(ctx context.Context, t *Task, run *Run) {
 	if runErr == nil && reply != nil && reply.Error != "" {
 		runErr = errors.New(reply.Error)
 	}
-	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		runErr = fmt.Errorf("到达时长上限（%d 分钟）还没查完：%w", t.TimeoutMinutes, runErr)
-	}
-	s.finishRun(ctx, t, run, reply, calls, runErr)
+	s.finishRun(ctx, t, run, reply, calls, agent.TimeLimitError(runCtx, runErr))
 }
 
-// finishRun 保存运行结果、更新任务（一次性任务跑完就“已完成”），再按通知开关通知，
-// 最后把“任务跑完”交给条件符合的别的事件任务。
+// finishRun 保存运行结果、更新任务（一次性任务跑完就“已完成”；排队、运行期间又改了时间的留着，到点再跑），
+// 再按通知开关通知，最后把“任务跑完”交给条件符合的别的事件任务。
 func (s *Service) finishRun(ctx context.Context, t *Task, run *Run, reply *chat.Message, calls int, runErr error) {
 	ctx = context.WithoutCancel(ctx)
 	s.recordResult(run, reply, calls, runErr)
@@ -117,8 +117,8 @@ func (s *Service) finishRun(ctx context.Context, t *Task, run *Run, reply *chat.
 		log.Printf("任务 #%d：保存运行 #%d 失败：%v", t.ID, run.ID, err)
 	}
 	if t.TriggerKind == TriggerOnce && run.Trigger != RunTrial {
-		s.db.WithContext(ctx).Model(&Task{}).Where("id = ? AND status = ?", t.ID, StatusEnabled).
-			Updates(map[string]any{"status": StatusDone, "next_run_at": nil})
+		s.db.WithContext(ctx).Model(&Task{}).Where("id = ? AND status = ? AND next_run_at IS NULL", t.ID, StatusEnabled).
+			Update("status", StatusDone)
 	}
 	s.notifyRun(ctx, t, run)
 	s.emitFinished(ctx, t, run)

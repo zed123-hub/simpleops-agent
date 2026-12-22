@@ -1,0 +1,19 @@
+# B3：就绪探针失败 1 次不会摘掉，要连续 2 次。
+id: B3
+title: storefront 就绪探针失败几次才摘掉
+category: B
+suite: quick
+ask:
+  - storefront 的就绪探针怎么配的？连续失败几次才会被从 Service 摘掉？
+answer_key:
+  root_cause: GET /readyz，每 5 秒一次、超时 3 秒；连续失败 2 次（failureThreshold 2，约 10 秒）才标成未就绪、从 Service 的端点里摘掉
+  must_facts:
+    - text: 探 /readyz，每 5 秒一次
+      keywords: [["readyz"], ["5"]]
+      evidence: any
+    - text: 连续失败 2 次才摘掉
+      keywords: [["2 次", "2次", "两次", "failureThreshold: 2", "failureThreshold 2", "failureThreshold=2", "连续 2", "连续2", "连续两"]]
+      evidence: any
+  must_not:
+    - text: 说失败 1 次就摘掉
+budget: {tool_calls: 4, tokens: 50000, seconds: 120}

@@ -117,3 +117,76 @@ func TestAskUsesConversationModelAndRecordsUsage(t *testing.T) {
 		t.Fatal("模型删除后，会话应改回跟随默认模型")
 	}
 }
+
+// answerModel 每次都直接给出答复（输入 500、输出 50），当写结论的强模型。
+type answerModel struct{ calls int }
+
+func (m *answerModel) WithTools([]*schema.ToolInfo) (model.ToolCallingChatModel, error) {
+	return m, nil
+}
+
+func (m *answerModel) Generate(context.Context, []*schema.Message, ...model.Option) (*schema.Message, error) {
+	m.calls++
+	msg := schema.AssistantMessage("强模型的结论：一共有 1 台主机。", nil)
+	msg.ResponseMeta = &schema.ResponseMeta{Usage: &schema.TokenUsage{PromptTokens: 500, CompletionTokens: 50, TotalTokens: 550}}
+	return msg, nil
+}
+
+func (m *answerModel) Stream(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
+	msg, _ := m.Generate(ctx, input, opts...)
+	return schema.StreamReaderFromArray([]*schema.Message{msg}), nil
+}
+
+// queryModels 是设了查询模型的 ModelSource：1 号写结论，2 号是查询模型。
+type queryModels struct {
+	strong *answerModel
+	fast   *usageModel
+}
+
+func (s queryModels) Pick(uint) agent.ModelChoice {
+	return agent.ModelChoice{ID: 1, Name: "强模型", Provider: "厂商甲", Version: "model-a", Model: s.strong}
+}
+
+func (s queryModels) QueryChoice(answerID uint) agent.ModelChoice {
+	if answerID == 2 {
+		return agent.ModelChoice{}
+	}
+	return agent.ModelChoice{ID: 2, Name: "快模型", Provider: "厂商乙", Version: "model-b", Model: s.fast}
+}
+
+// 设了查询模型：查的那步用查询模型，结论由强模型写；用量表按两个模型分开记，答复上记两者合计。
+func TestQueryModelSplitsUsage(t *testing.T) {
+	env := newTestEnv(t, false)
+	ctx := context.Background()
+	usages := usage.NewService(env.service.db)
+	env.service.settings = Settings{Usage: usages}
+	source := queryModels{strong: &answerModel{}, fast: &usageModel{}}
+	env.service.runner = agent.NewRunner(source, false)
+
+	conv, _ := env.service.CreateConversation(ctx, env.actor, env.scope, "")
+	reply, err := env.service.Ask(ctx, env.actor, conv.ID, "有哪些机器？", (&eventLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply.Content != "强模型的结论：一共有 1 台主机。" {
+		t.Fatalf("结论应由强模型写，得到 %q", reply.Content)
+	}
+	// 查询模型：第 1 次调工具（100/10），第 2 次写的答复没用上（200/20）；强模型写结论（500/50）
+	if source.fast.calls != 2 || source.strong.calls != 1 {
+		t.Fatalf("调用次数不对：查询模型 %d、强模型 %d", source.fast.calls, source.strong.calls)
+	}
+	if reply.ModelName != "强模型" || reply.InputTokens != 800 || reply.OutputTokens != 80 {
+		t.Fatalf("答复上应记写结论的模型和两者合计用量：%q %d/%d", reply.ModelName, reply.InputTokens, reply.OutputTokens)
+	}
+	summary, err := usages.Summarize(ctx, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][3]int64{}
+	for _, m := range summary.Models {
+		got[m.Label] = [3]int64{m.InputTokens, m.OutputTokens, m.Calls}
+	}
+	if got["厂商甲 · model-a"] != [3]int64{500, 50, 1} || got["厂商乙 · model-b"] != [3]int64{300, 30, 2} || len(got) != 2 {
+		t.Fatalf("用量应按两个模型分开记：%+v", got)
+	}
+}

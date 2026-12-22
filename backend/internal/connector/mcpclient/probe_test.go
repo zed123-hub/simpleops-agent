@@ -10,8 +10,8 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 )
 
-// 试连列出全部工具（不按 allowed_tools 过滤），不进连接缓存；假服务没有标注，按名字猜只读。
-func TestProbeListsAllToolsAndGuessesByName(t *testing.T) {
+// 试连列出全部工具（不按 allowed_tools 过滤），不进连接缓存；假服务标了注解，按标注给建议。
+func TestProbeListsAllToolsAndFollowsAnnotations(t *testing.T) {
 	fake := &mcptest.Fake{}
 	m := NewManager("test", fake.Dialer())
 	defer m.Close()
@@ -21,20 +21,39 @@ func TestProbeListsAllToolsAndGuessesByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("试连失败：%v", err)
 	}
-	if probed.Annotated || probed.Server != "fake-monitoring test" {
-		t.Fatalf("假服务没有标注、名字应为 fake-monitoring test：%+v", probed)
+	if !probed.Annotated || probed.Server != "fake-monitoring test" {
+		t.Fatalf("假服务做了标注、名字应为 fake-monitoring test：%+v", probed)
 	}
 	hints := map[string]string{}
 	suggested := map[string]bool{}
+	titles := map[string]string{}
 	for _, tool := range probed.Tools {
-		hints[tool.Name], suggested[tool.Name] = tool.Hint, tool.Suggested
+		hints[tool.Name], suggested[tool.Name], titles[tool.Name] = tool.Hint, tool.Suggested, tool.Title
 	}
-	if len(hints) != 3 || hints["get_alerts"] != "name_read" || !suggested["get_alerts"] ||
-		hints["delete_dashboard"] != "name_other" || suggested["delete_dashboard"] || suggested["failing_query"] {
-		t.Fatalf("应列出全部 3 个工具，只建议勾选 get_alerts：%v %v", hints, suggested)
+	if len(hints) != 3 || hints["get_alerts"] != "read_only" || !suggested["get_alerts"] ||
+		hints["failing_query"] != "read_only" || !suggested["failing_query"] ||
+		hints["delete_dashboard"] != "destructive" || suggested["delete_dashboard"] {
+		t.Fatalf("应列出全部 3 个工具，建议勾选两个只读的，删除看板标破坏性：%v %v", hints, suggested)
+	}
+	if titles["delete_dashboard"] != "删除看板" {
+		t.Fatalf("标注里的标题应该带上：%v", titles)
 	}
 	if len(m.sessions) != 0 {
 		t.Fatal("试连不应留在连接缓存里")
+	}
+}
+
+// 服务完全没有标注时，按名字猜只读（get_ 开头的勾上），其余按会改东西处理。
+func TestClassifyGuessesByNameWithoutAnnotations(t *testing.T) {
+	probed := Classify([]*mcp.Tool{{Name: "get_alerts"}, {Name: "failing_query"}, {Name: "delete_dashboard"}})
+	if probed.Annotated {
+		t.Fatal("没有任何标注，不应认为服务做了标注")
+	}
+	want := map[string]string{"get_alerts": "name_read", "failing_query": "name_other", "delete_dashboard": "name_other"}
+	for _, tool := range probed.Tools {
+		if tool.Hint != want[tool.Name] || tool.Suggested != (tool.Name == "get_alerts") {
+			t.Fatalf("%s 的建议不对：%+v", tool.Name, tool)
+		}
 	}
 }
 

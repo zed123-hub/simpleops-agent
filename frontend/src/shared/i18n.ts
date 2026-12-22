@@ -134,7 +134,7 @@ export function initLocale() {
 type BeforeReload = () => void
 const beforeReload: BeforeReload[] = []
 
-/** 换语言刷新页面之前要做的事（例如记下当前打开的会话） */
+/** 刷新页面之前要做的事（例如记下当前打开的会话），换语言、页面没加载出来时用 */
 export function rememberBeforeReload(fn: BeforeReload) {
   beforeReload.push(fn)
 }
@@ -143,6 +143,11 @@ export function rememberBeforeReload(fn: BeforeReload) {
 export function setLocale(next: Locale) {
   if (next === locale) return
   localStorage.setItem(STORAGE_KEY, next)
+  reloadPage()
+}
+
+/** 记下现在在哪一页再刷新，刷新后回到原处 */
+export function reloadPage() {
   for (const fn of beforeReload) {
     try {
       fn()

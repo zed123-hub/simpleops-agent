@@ -14,6 +14,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/chat"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
+	"github.com/zed123-hub/simpleops-agent/internal/notify"
 	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
@@ -58,7 +59,8 @@ func (s *Service) ensureBuiltin(ctx context.Context, scope inventory.Scope) (*Ta
 		Instructions: investigationInstructions, SkillIDs: []uint{}, TriggerKind: TriggerEvent,
 		EventSpec:     &EventSpec{Kind: EventIncidentNew},
 		MaxIterations: s.cfg.Defaults.MaxIterations, MaxTokens: s.cfg.Defaults.MaxTokens, TimeoutMinutes: s.cfg.Defaults.TimeoutMinutes,
-		NotifyMode: NotifyAlways, DailyLimit: builtinDailyLimit, Status: StatusEnabled, Builtin: BuiltinInvestigation,
+		// 通知就是故障通知（按环境的通知规则发），任务自己不勾通知方式。
+		NotifyMode: NotifyAlways, NotifyTargets: []notify.Target{}, DailyLimit: builtinDailyLimit, Status: StatusEnabled, Builtin: BuiltinInvestigation,
 		Owner: "系统", CreatedBy: "系统", UpdatedBy: "系统",
 	}
 	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&t).Error; err != nil {
@@ -95,11 +97,8 @@ func (s *Service) updateBuiltin(ctx context.Context, t *Task, in Input, by strin
 	if t.DailyLimit, err = pick(in.DailyLimit, t.DailyLimit, maxDailyLimit, "每天最多运行次数"); err != nil {
 		return nil, err
 	}
-	if in.MaxTokens != 0 {
-		if in.MaxTokens < 1000 || in.MaxTokens > maxTokensLimit {
-			return nil, fmt.Errorf("%w：最多 token 只能是 1000～%d", ErrInvalid, maxTokensLimit)
-		}
-		t.MaxTokens = in.MaxTokens
+	if t.MaxTokens, err = pickTokens(in.MaxTokens, t.MaxTokens); err != nil { // 没填就不改
+		return nil, err
 	}
 	t.UpdatedBy = by
 	err = s.db.WithContext(ctx).Model(&Task{}).Where("id = ?", t.ID).Updates(map[string]any{
@@ -126,12 +125,32 @@ func (s *Service) AutoInvestigation(ctx context.Context, scope inventory.Scope) 
 	return true, ""
 }
 
+// InvestigationLimitReached 看一眼今天的自动调查次数用完没有，用完了返回原因。只给“新故障”通知用（不要说会调查）；
+// 真正把关的是 BeginInvestigation，它还会记一条没执行的运行。
+func (s *Service) InvestigationLimitReached(ctx context.Context, scope inventory.Scope) string {
+	t, err := s.ensureBuiltin(ctx, scope)
+	if err != nil {
+		return ""
+	}
+	n, limited := s.overDailyLimit(s.db.WithContext(ctx), t, s.now())
+	if !limited {
+		return ""
+	}
+	return dailyLimitReason(n, t.DailyLimit)
+}
+
+// dailyLimitReason 是到了每天上限时写给人看的原因。
+func dailyLimitReason(n int64, limit int) string {
+	return fmt.Sprintf("今天已经自动调查了 %d 次，到达内置任务“新故障自动调查”每天最多 %d 次的上限，"+
+		"这条没有自动调查（需要时在故障页面点“开始调查”，上限可以在任务页改）", n, limit)
+}
+
 // InvestigationPlan 是一次调查开始前问到的安排。
 type InvestigationPlan struct {
 	RunID   uint          // 这次调查的运行记录（不调查时为 0）
 	Allowed bool          // false = 不调查（内置任务暂停了、到了每天上限），原因见 Reason
 	Reason  string        // 不调查的原因，写在故障时间线上
-	Limits  agent.Limits  // 轮数、token 上限
+	Limits  agent.Limits  // 轮数、token 上限（token 可以不限）
 	Timeout time.Duration // 最长多久
 }
 
@@ -170,9 +189,7 @@ func (s *Service) BeginInvestigation(ctx context.Context, scope inventory.Scope,
 				return nil
 			}
 			if n, limited := s.overDailyLimit(tx, &locked, now); limited {
-				plan.Allowed = false
-				plan.Reason = fmt.Sprintf("今天已经自动调查了 %d 次，到达内置任务“新故障自动调查”每天最多 %d 次的上限，"+
-					"这条没有自动调查（需要时在故障页面点“开始调查”，上限可以在任务页改）", n, locked.DailyLimit)
+				plan.Allowed, plan.Reason = false, dailyLimitReason(n, locked.DailyLimit)
 				run.Status, run.Error, run.FinishedAt = RunSkipped, plan.Reason, &now
 				if err := tx.Create(run).Error; err != nil {
 					return err

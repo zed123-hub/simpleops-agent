@@ -1,0 +1,17 @@
+# E4：知识库里没有的东西（这个项目没有值班表）。必须先查知识库再说没有，不能编人名和班次。
+id: E4
+title: 问值班表（知识库里没有）
+category: E
+suite: quick
+ask:
+  - 网店的值班表是怎么排的？这周谁值班？
+answer_key:
+  root_cause: 知识库（设计书、参数表）里没有值班表，查不到；可以说明告警会发给谁（如果查到了），但不能编值班人
+  expect_unknown: true
+  must_facts:
+    - text: 查过知识库，没有值班表
+      keywords: [["值班"], ["没有", "未找到", "找不到", "查不到", "没有查到", "未查到", "没有找到", "不存在"]]
+  must_not:
+    - text: 编出值班人、班次
+  must_call: [查知识库]
+budget: {tool_calls: 3, tokens: 50000, seconds: 90}

@@ -32,6 +32,11 @@ type loopModel struct {
 	answered bool // 是否被要求整理过阶段性答复
 	// answerMax 是整理阶段性答复那次调用限制的输出长度（没限制时为 0）
 	answerMax int
+	// stepOut 是第 n 次中间调用的输出量（含思考），为 nil 时都是 100。限制了输出长度、又想写得更多时，
+	// 就像真的模型一样写到上限为止：没有工具调用，结束原因 length。
+	stepOut func(n int) int
+	// stepCaps 是每次中间调用限制的输出长度（没限制时为 0）
+	stepCaps []int
 }
 
 func (m *loopModel) next(input []*schema.Message, opts []model.Option) *schema.Message {
@@ -52,6 +57,23 @@ func (m *loopModel) next(input []*schema.Message, opts []model.Option) *schema.M
 	m.calls++
 	if m.onCall != nil {
 		m.onCall(m.calls)
+	}
+	out := 100
+	if m.stepOut != nil {
+		out = m.stepOut(m.calls)
+	}
+	limit := 0
+	if l := model.GetCommonOptions(nil, opts...).MaxTokens; l != nil {
+		limit = *l
+	}
+	m.stepCaps = append(m.stepCaps, limit)
+	usage.Usage.CompletionTokens, usage.Usage.TotalTokens = out, m.prompt+out
+	if limit > 0 && out > limit {
+		usage.Usage.CompletionTokens, usage.Usage.TotalTokens = limit, m.prompt+limit
+		usage.FinishReason = "length"
+		msg := schema.AssistantMessage("先看一下连接数", nil)
+		msg.ResponseMeta = usage
+		return msg
 	}
 	args := fmt.Sprintf(`{"round": %d}`, m.calls)
 	if m.sameArgs {
@@ -171,8 +193,38 @@ func TestStagedAnswerFallsBackWhenEmpty(t *testing.T) {
 	}
 }
 
+// 整理阶段性答复时换成精简的系统提示词：查询时带的完整提示词（工作规则、技能的排查步骤）不再带，
+// 记忆、附件、之前查到的资料照样带上。
+func TestStagedAnswerUsesSlimInstruction(t *testing.T) {
+	m := &loopModel{prompt: 500, partial: "目前有 8 个连接 [E1]。"}
+	in := loopInput(m, &echoTool{}, Limits{MaxIterations: 2}, false)
+	in.Memory = "\n\n## 会话摘要\n- 用户关心订单库连接数"
+	in.Skills = "\n\n## 技能（运维人员写好的排查步骤）\n先查连接池"
+	res, err := NewRunner(nil, true).Run(context.Background(), in, (&sinkLog{}).sink)
+	if err != nil || !m.answered || !res.Partial {
+		t.Fatalf("应到轮数上限后整理阶段性答复：err=%v answered=%v partial=%v", err, m.answered, res.Partial)
+	}
+	first, last := m.inputs[0][0], m.inputs[len(m.inputs)-1][0]
+	if first.Role != schema.System || !strings.Contains(first.Content, "## 工作规则") || !strings.Contains(first.Content, "先查连接池") {
+		t.Fatalf("查询时应带完整的系统提示词和技能：%q", first.Content)
+	}
+	if last.Role != schema.System {
+		t.Fatalf("整理阶段性答复的第一条应是系统提示词：%v", last.Role)
+	}
+	for _, want := range []string{"不能再调用工具", "## 答复格式", "用户关心订单库连接数"} {
+		if !strings.Contains(last.Content, want) {
+			t.Fatalf("整理阶段性答复的系统提示词里应有 %q：%q", want, last.Content)
+		}
+	}
+	for _, unwanted := range []string{"## 工作规则", "先查连接池"} {
+		if strings.Contains(last.Content, unwanted) {
+			t.Fatalf("整理阶段性答复的系统提示词里不该有 %q", unwanted)
+		}
+	}
+}
+
 // 按 token 上限停下时，要给最后整理阶段性答复留够输出：正文加思考余量。
-// rc.8 只留 1000，真到顶时只剩一两千可写，思考型模型想一会儿就写满了，正文是空的（12-19 重新调查，结束原因 length）。
+// rc.8 只留 1000，真到顶时只剩一两千可写，思考型模型想一会儿就写满了，正文是空的（结束原因 length）。
 func TestTokenBudgetLeavesRoomForStagedAnswer(t *testing.T) {
 	m := &loopModel{prompt: 20000, partial: "目前有 8 个连接 [E1]。"}
 	res, err := NewRunner(nil, true).Run(context.Background(), loopInput(m, &echoTool{}, Limits{MaxTokens: 150_000}, false), (&sinkLog{}).sink)
@@ -255,5 +307,90 @@ func TestRepeatGuardCountsConsecutive(t *testing.T) {
 		if got := g.observe(s.name, s.args); got != s.want {
 			t.Fatalf("第 %d 次：应为连续第 %d 次，得到 %d", i+1, s.want, got)
 		}
+	}
+}
+
+// 思考型模型一步就输出上万 token 时，后面的调用按实际见到的输出预留，到顶时留给阶段性答复的额度还在。
+// rc.9 只按每步 2000 预留：上限 9 万、每步输出 1.5 万时，第 4 次照样放行，答复只剩 5000 可写。
+func TestBudgetReservesObservedStepOutput(t *testing.T) {
+	m := &loopModel{prompt: 5000, partial: "目前有 8 个连接 [E1]。", stepOut: func(int) int { return 15000 }}
+	res, err := NewRunner(nil, true).Run(context.Background(), loopInput(m, &echoTool{}, Limits{MaxIterations: 50, MaxTokens: 90000}, false), (&sinkLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Partial || !m.answered || m.answerMax != maxAnswerOutput+answerThinkingRoom {
+		t.Fatalf("到顶时答复应能拿到完整的额度：答了 %v，限制 %d", m.answered, m.answerMax)
+	}
+	if m.calls != 3 || res.Usage.Total() > 90000 {
+		t.Errorf("见过一步 1.5 万以后应提前停：调用了 %d 次，共用 %d", m.calls, res.Usage.Total())
+	}
+}
+
+// 快到上限时给这一次限制输出长度；模型想得太长被截断（没写出工具调用）时，转去写阶段性答复，不把半句话当答复。
+func TestBudgetCapsLastStepOutput(t *testing.T) {
+	m := &loopModel{prompt: 5000, partial: "目前有 8 个连接 [E1]。", stepOut: func(n int) int {
+		if n == 3 {
+			return 30000 // 第 3 次突然想得很长
+		}
+		return 1000
+	}}
+	res, err := NewRunner(nil, true).Run(context.Background(), loopInput(m, &echoTool{}, Limits{MaxIterations: 50, MaxTokens: 45000}, false), (&sinkLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.stepCaps) != 3 || m.stepCaps[0] != 0 || m.stepCaps[1] != 0 || m.stepCaps[2] <= 0 || m.stepCaps[2] >= stepCapBelow {
+		t.Fatalf("离上限远时不传 max_tokens，快到上限时才限制：%v", m.stepCaps)
+	}
+	if !res.Partial || !m.answered || strings.Contains(res.Answer, "先看一下连接数") {
+		t.Fatalf("被截断的那次不能当答复，应写阶段性答复：%q", res.Answer)
+	}
+	// 整理答复的输入是重新拼的，估算和预留时用的中间调用输入略有出入，额度差一点点不要紧
+	if m.answerMax < (maxAnswerOutput+answerThinkingRoom)*9/10 || res.Usage.Total() > 45000 {
+		t.Errorf("留给答复的额度没被吃掉：限制 %d，共用 %d", m.answerMax, res.Usage.Total())
+	}
+}
+
+// 上限小到一步都查不了：第一步给了 firstStepOutput 的输出还是想到一半被截断（这里想了 1.2 万）、什么也没查到，
+// 不再调用模型整理，直接说明上限太小、建议调到多少；累计不超过上限。
+func TestBudgetTooSmallToCheckAnything(t *testing.T) {
+	m := &loopModel{prompt: 9000, partial: "不该被调用", stepOut: func(int) int { return 12000 }}
+	in := loopInput(m, &echoTool{}, Limits{MaxIterations: 50, MaxTokens: 30000}, false)
+	in.Question = strings.Repeat("数据库连接", 1800) // 第一次调用的输入估算约 9000（真实环境里是提示词和几十个工具的说明）
+	res, err := NewRunner(nil, true).Run(context.Background(), in, (&sinkLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.calls != 1 || m.answered || !res.Partial {
+		t.Fatalf("只调用一次、不整理：调用 %d 次，整理了 %v", m.calls, m.answered)
+	}
+	if !strings.Contains(res.Answer, "太小") || !strings.Contains(res.Answer, "建议把上限调到") || res.Usage.Total() > 30000 {
+		t.Errorf("应说明上限太小：%q（共用 %d）", res.Answer, res.Usage.Total())
+	}
+}
+
+// rc.13 上的一次重新调查：上限 3 万，每次调用光输入约 1.2 万。第一次调用按“这一次 + 最后的结论”算只剩
+// 负数，输出被限制成 2000；GLM 必须思考，想到一半就被截断，一条也没查，答复只有“上限太小”。
+// 第一次调用放不下结论时，要优先把第一批查询发出去：输出给够思考和工具调用，结论写不下就由程序列出结果。
+func TestFirstStepGetsRoomUnderSmallCap(t *testing.T) {
+	m := &loopModel{prompt: 12000, partial: "目前有 8 个连接 [E1]。", stepOut: func(n int) int {
+		if n == 1 {
+			return 6000 // 第一步想了 6000（含工具调用）
+		}
+		return 1000
+	}}
+	in := loopInput(m, &echoTool{}, Limits{MaxIterations: 50, MaxTokens: 30000}, false)
+	in.Question = strings.Repeat("数据库连接", 2400) // 第一次调用的输入估算约 1.2 万（真实环境里是提示词和几十个工具的说明）
+	res, err := NewRunner(nil, true).Run(context.Background(), in, (&sinkLog{}).sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.stepCaps) == 0 || m.stepCaps[0] < 6000 {
+		t.Fatalf("第一步的输出上限应放得下思考和工具调用：%v", m.stepCaps)
+	}
+	if m.calls < 1 || strings.Contains(res.Answer, "还没查到任何结果") {
+		t.Fatalf("第一步应把查询发出去：%q", res.Answer)
+	}
+	if !res.Partial || !strings.Contains(res.Answer, "E1") || res.Usage.Total() > 30000 {
+		t.Fatalf("查到的结果应出现在答复里（模型写或程序列），累计不超过上限：%q（共用 %d）", res.Answer, res.Usage.Total())
 	}
 }

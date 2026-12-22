@@ -44,9 +44,10 @@ func (h *Handlers) replaceInventory(c *gin.Context) {
 		errorJSON(c, http.StatusBadRequest, "登记内容读取失败或超过 2 MB")
 		return
 	}
+	before := h.Inventory.Scopes()
 	stdio, err := h.Editor.ReplaceAll(raw)
 	h.auditStdioMCP(c, stdio)
-	h.respondInventoryChange(c, err)
+	h.respondInventoryChange(c, before, err)
 }
 
 // changeInventory 新增、修改或删除一个资源。POST /api/v1/inventory/changes
@@ -60,9 +61,10 @@ func (h *Handlers) changeInventory(c *gin.Context) {
 		errorJSON(c, http.StatusBadRequest, "请求格式错误："+err.Error())
 		return
 	}
+	before := h.Inventory.Scopes()
 	stdio, err := h.Editor.Apply(change)
 	h.auditStdioMCP(c, stdio)
-	h.respondInventoryChange(c, err)
+	h.respondInventoryChange(c, before, err)
 }
 
 // stdioActions 是 stdio MCP 服务变化对应的操作日志类型和中文动词。
@@ -110,12 +112,32 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
+// pauseRemovedTasks 暂停这次修改删掉的环境（before 里有、现在没有）启用中的任务，返回暂停了几个。
+func (h *Handlers) pauseRemovedTasks(c *gin.Context, before []inventory.ScopeSummary) int {
+	if h.Tasks == nil {
+		return 0
+	}
+	paused := 0
+	for _, old := range before {
+		if _, err := h.Inventory.Environment(old.Scope); err == nil {
+			continue
+		}
+		n, err := h.Tasks.PauseRemoved(c.Request.Context(), old.Scope, actorOf(c))
+		if err != nil {
+			log.Printf("暂停 %s 的任务失败：%v", old.Scope, err)
+		}
+		paused += n
+	}
+	return paused
+}
+
 // respondInventoryChange 统一返回修改结果：校验不通过时返回 400 和全部问题。
-func (h *Handlers) respondInventoryChange(c *gin.Context, err error) {
+// before 是修改前的环境列表：删掉了环境时，它的任务一起暂停。
+func (h *Handlers) respondInventoryChange(c *gin.Context, before []inventory.ScopeSummary, err error) {
 	var validation *inventory.ValidationError
 	switch {
 	case err == nil:
-		c.JSON(http.StatusOK, gin.H{"ok": true, "scopes": h.Inventory.Scopes()})
+		c.JSON(http.StatusOK, gin.H{"ok": true, "scopes": h.Inventory.Scopes(), "paused_tasks": h.pauseRemovedTasks(c, before)})
 	case errors.As(err, &validation):
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "没有保存：登记内容有问题", "problems": validation.Problems})
 	default:

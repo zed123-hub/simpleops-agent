@@ -30,7 +30,7 @@ const (
 	// mcpResultForModel 是交给模型的结果最多多少字，太长会挤占模型的上下文。
 	mcpResultForModel = 8000
 	// mcpResultUnattended 是没人看着的回答（故障自动调查、任务）里交给模型的结果最多多少字。
-	// 这些回答有 token 上限，而每条结果在后面每调用一次模型时都要重发一遍（12-19 的一次调查里整份 Pod YAML、
+	// 这些回答有 token 上限，而每条结果在后面每调用一次模型时都要重发一遍（有一次调查里整份 Pod YAML、
 	// 一大段日志就是这样把 30 万用掉的）。截断处有标记，模型需要细节时可以换更精确的参数再查。
 	mcpResultUnattended = 4000
 	// mcpDetailForUser 是来源详情里保存的结果最多多少字。
@@ -40,7 +40,7 @@ const (
 // buildMCPTools 连接本环境登记的所有 MCP 接入，返回允许调用的工具。
 // 某个接入连不上时不影响其它工具，原因放进 unavailable，告诉模型和日志。
 // 在资源管理里整个停用的接入不去连接，记进 unavailable；停用的单个工具不交给模型，记进 disabled。
-func buildMCPTools(ctx context.Context, rc *runContext) (built []tool.BaseTool, labels map[string]string, unavailable, disabled []string) {
+func buildMCPTools(ctx context.Context, rc *runContext) (built []*mcpTool, labels map[string]string, unavailable, disabled []string) {
 	labels = map[string]string{}
 	if rc.deps.MCP == nil {
 		return nil, labels, nil, nil
@@ -146,6 +146,7 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 
 	text := textclean.Printable(resultText(result))  // 去掉二进制等不可打印内容
 	text, maskedCount := sensitive.MaskSecrets(text) // 项目方的服务可能把配置、令牌原样返回，交给模型和页面之前先打码
+	summary := mcpSummary(text)                      // 在加打码说明之前写摘要，整份 YAML/JSON 才解析得了
 	if maskedCount > 0 {
 		text += fmt.Sprintf("\n[SimpleOps 已把结果里 %d 处密码、令牌等打码]", maskedCount)
 	}
@@ -163,7 +164,7 @@ func (t *mcpTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ..
 		if t.rc.unattended {
 			limit = mcpResultUnattended
 		}
-		return finish(evidence.StatusOK, truncate(oneLine(text), 300), "",
+		return finish(evidence.StatusOK, summary, "",
 			map[string]any{"result": truncate(text, limit)})
 	}
 }

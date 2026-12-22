@@ -1,8 +1,9 @@
 <!--
   左侧栏：
-    品牌 / 收起按钮
+    品牌 / 提醒（铃铛，网页提醒的未读数，见 features/inbox）/ 收起按钮
     环境选择（ScopePicker.vue：一套 Agent 只管一个项目，上面小标题写项目名、下拉只选环境；管理员在最下面有“管理环境…”，跳到资源管理页的“项目和环境”）
-    页面切换：新对话 / 故障 / 任务 / 开发 / 资源管理
+    页面切换：新对话 / 故障 / 任务 / 开发 / 知识库 / 我的记忆 / 资源管理
+      “我的记忆”（features/memory）：Agent 记住的关于自己的偏好、纠正和情况，只有自己看得到；程序关了个人记忆时不显示。
       “新对话”（代替原来单独的“新会话”按钮和“对话”）点了就开一个新对话；
       回到以前的对话点下面会话树里的那一条。正在看一个空的新对话时它是选中状态。
       “知识库”是 Agent 里的一页（features/kbconnect）：当前环境查自家知识库平台的哪个库、“打开知识库平台”、本环境登记的别家知识库。
@@ -13,9 +14,10 @@
 import { computed, ref } from 'vue'
 import type { Scope } from '../../api/types'
 import { t } from '../../shared/i18n'
-import { devAssistantOn, isAdmin } from '../../shared/me'
+import { devAssistantOn, isAdmin, userMemoryOn } from '../../shared/me'
 import Icon from '../../shared/ui/Icon.vue'
 import ConversationTree from '../conversations/ConversationTree.vue'
+import InboxBell from '../inbox/InboxBell.vue'
 import type { ConversationStore } from '../conversations/useConversations'
 import type { SettingsSection } from '../settings/SettingsView.vue'
 import ScopePicker from './ScopePicker.vue'
@@ -23,7 +25,7 @@ import UserMenu from './UserMenu.vue'
 import { isBlankConversation } from '../conversations/useConversations'
 import logoUrl from '../../assets/brand/logo.png'
 
-export type Tab = 'chat' | 'incidents' | 'tasks' | 'devworks' | 'knowledge' | 'resources' | 'settings'
+export type Tab = 'chat' | 'incidents' | 'tasks' | 'devworks' | 'knowledge' | 'memory' | 'resources' | 'settings'
 
 const props = defineProps<{
   store: ConversationStore
@@ -51,10 +53,13 @@ const allTabs: { id: Tab; label: string; icon: string; adminOnly?: boolean; beta
   { id: 'tasks', label: t('任务'), icon: 'clock' },
   { id: 'devworks', label: t('开发'), icon: 'code', beta: true }, // 运维开发助手（Beta，配置里可以关）：开发单（docs/design/27）
   { id: 'knowledge', label: t('知识库'), icon: 'book' }, // 当前环境查哪个库、打开知识库平台（没接也显示，页面上说明）
+  { id: 'memory', label: t('我的记忆'), icon: 'memory' }, // 个人记忆（docs/design/32）：每个人只看得到自己的
   { id: 'resources', label: t('资源管理'), icon: 'server', adminOnly: true }, // 资源登记和凭据只有管理员能看能改
 ]
 const tabs = computed(() =>
-  allTabs.filter((t) => (!t.adminOnly || isAdmin.value) && (t.id !== 'devworks' || devAssistantOn.value)),
+  allTabs.filter(
+    (t) => (!t.adminOnly || isAdmin.value) && (t.id !== 'devworks' || devAssistantOn.value) && (t.id !== 'memory' || userMemoryOn.value),
+  ),
 )
 /** 一套 Agent 只管一个项目：小标题写项目名（以前的版本留下几个项目时不写，下拉菜单里按项目分组） */
 const projectName = computed(() => {
@@ -84,6 +89,7 @@ function select(id: number) {
   <!-- 收起时只显示一列图标 -->
   <aside v-if="collapsed" class="rail">
     <button class="icon" :title="t('展开侧栏')" @click="emit('update:collapsed', false)"><Icon name="sidebar" :size="18" /></button>
+    <InboxBell compact />
     <button
       v-for="tb in tabs"
       :key="tb.id"
@@ -108,6 +114,7 @@ function select(id: number) {
       <img class="logo" :src="logoUrl" alt="" />
       <strong>SimpleOps</strong>
       <span class="spacer"></span>
+      <InboxBell />
       <button class="icon" :title="t('收起侧栏')" @click="emit('update:collapsed', true)"><Icon name="sidebar" :size="17" /></button>
     </div>
 

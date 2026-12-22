@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -59,14 +60,20 @@ func (h *Handlers) updateModelProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, view)
 }
 
-// deleteModelProfile 删除一个模型；选了它的会话改回跟随默认模型。DELETE /api/v1/model/profiles/:id
+// deleteModelProfile 删除一个模型；选了它的会话改回跟随默认模型。DELETE /api/v1/model/profiles/:id?new_default=3
+// 删的是默认模型时要带 new_default（删除后用哪个当默认），不带返回 409，由页面让人选。
 func (h *Handlers) deleteModelProfile(c *gin.Context) {
 	id, ok := idParam(c)
 	if !ok {
 		return
 	}
+	newDefault, err := strconv.ParseUint(c.DefaultQuery("new_default", "0"), 10, 32)
+	if err != nil {
+		errorJSON(c, http.StatusBadRequest, "new_default 应为模型编号")
+		return
+	}
 	ctx := c.Request.Context()
-	if err := h.Models.Delete(ctx, id); err != nil {
+	if err := h.Models.Delete(ctx, id, uint(newDefault)); err != nil {
 		modelError(c, err)
 		return
 	}
@@ -90,6 +97,28 @@ func (h *Handlers) setDefaultModel(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"profiles": h.Models.List()})
 }
 
+// setQueryModel 把一个模型设为查询模型（查的过程用它，写结论用默认模型或会话选的模型）。PUT /api/v1/model/profiles/:id/query
+func (h *Handlers) setQueryModel(c *gin.Context) {
+	id, ok := idParam(c)
+	if !ok {
+		return
+	}
+	if err := h.Models.SetQuery(c.Request.Context(), id); err != nil {
+		modelError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"profiles": h.Models.List()})
+}
+
+// clearQueryModel 取消查询模型，之后只用一个模型。DELETE /api/v1/model/query
+func (h *Handlers) clearQueryModel(c *gin.Context) {
+	if err := h.Models.ClearQuery(c.Request.Context()); err != nil {
+		errorJSON(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"profiles": h.Models.List()})
+}
+
 // testModelSettings 用提交的设置调用一次模型，不保存。POST /api/v1/model/test
 func (h *Handlers) testModelSettings(c *gin.Context) {
 	var req llm.Request
@@ -100,26 +129,30 @@ func (h *Handlers) testModelSettings(c *gin.Context) {
 	c.JSON(http.StatusOK, h.Models.Test(c.Request.Context(), req))
 }
 
-// listRemoteModels 从厂商接口获取可用的模型名。POST /api/v1/model/models
-// 用 POST 是因为请求里可能带着 key，不能放进网址。
+// listRemoteModels 获取可以选的模型版本：先问厂商，取不到再读公开模型目录（见 llm/model_list.go）。
+// POST /api/v1/model/models。用 POST 是因为请求里可能带着 key，不能放进网址。
 func (h *Handlers) listRemoteModels(c *gin.Context) {
 	var req llm.Request
 	if err := c.ShouldBindJSON(&req); err != nil {
 		errorJSON(c, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	models, err := h.Models.ListModels(c.Request.Context(), req)
+	list, err := h.Models.ListModels(c.Request.Context(), req)
 	if err != nil {
 		errorJSON(c, http.StatusBadRequest, err.Error())
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"models": models})
+	c.JSON(http.StatusOK, list)
 }
 
 // modelError 把模型服务的错误转成 HTTP 状态码。
 func modelError(c *gin.Context, err error) {
 	if errors.Is(err, llm.ErrNotFound) {
 		errorJSON(c, http.StatusNotFound, err.Error())
+		return
+	}
+	if errors.Is(err, llm.ErrNeedDefault) {
+		errorJSON(c, http.StatusConflict, err.Error())
 		return
 	}
 	errorJSON(c, http.StatusBadRequest, err.Error())

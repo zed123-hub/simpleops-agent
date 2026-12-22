@@ -78,7 +78,7 @@ func waitBeforeResume(ctx context.Context, d time.Duration) bool {
 // brokenAnswer 是重试和整理阶段性答复都失败时保存的答复：已经输出的文字原样保留，后面注明断在哪里。
 func brokenAnswer(partial string, err error) string {
 	partial = strings.TrimRight(partial, " \n")
-	note := "> 模型输出到这里中断了（" + err.Error() + "），自动重试后还是没能写完。以上是中断前已经写出的内容，可能不完整，可以接着追问。"
+	note := "> 模型输出到这里中断了（" + errorReason(err) + "），自动重试后还是没能写完。以上是中断前已经写出的内容，可能不完整，可以接着追问。"
 	if partial == "" {
 		return ""
 	}

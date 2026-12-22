@@ -85,4 +85,11 @@ func TestAnswerLanguageFollowsQuestion(t *testing.T) {
 	if prompt := recorder.system(); !strings.Contains(prompt, "- 使用中文。") || strings.Contains(prompt, "用用户这一次提问所用的语言") {
 		t.Fatal("无人提问时应按环境设定（默认中文）")
 	}
+	// 反例：一项上限都没给，AskWithLimits 也一定当成没人看着（以前按“有没有上限”推断，会被当成有人看着）
+	if _, err := env.service.AskWithLimits(ctx, conv.ID, "patrol please", (&eventLog{}).sink, agent.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	if prompt := recorder.system(); !strings.Contains(prompt, "- 使用中文。") || strings.Contains(prompt, "用用户这一次提问所用的语言") {
+		t.Fatal("没给上限的后台提问也是没人看着")
+	}
 }

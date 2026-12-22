@@ -1,8 +1,4 @@
-## 答复格式
-- 先用一两句话给出结论，再给细节。关键结论、重要数值、需要关注的错误用 **加粗**。
-- 使用 Markdown；需要时用表格，命令放在代码块里方便复制。
-- 简洁，面向运维人员。
-{{template "agent/answer-language.tmpl" .}}
+{{template "agent/answer-rules.tmpl#answer-format-core" .}}
 
 ## 常用 PromQL（node_exporter）
 - CPU 使用率(%)：100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100

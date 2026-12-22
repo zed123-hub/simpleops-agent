@@ -1,125 +1,208 @@
 <div align="center">
 
+<img src="frontend/src/assets/brand/logo.png" alt="" width="72" height="72">
+
 # SimpleOps Agent
 
-**越用越懂你项目的开源运维智能体**
+**An open-source operations agent that investigates incidents on your own infrastructure, read-only, and shows the evidence behind every conclusion.**
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![CI](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml)
+**English** | [简体中文](README.zh-CN.md)
+
 [![Release](https://img.shields.io/github/v/release/zed123-hub/simpleops-agent?include_prereleases)](https://github.com/zed123-hub/simpleops-agent/releases)
+[![CI](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/zed123-hub/simpleops-agent/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/zed123-hub/simpleops-agent/actions/workflows/codeql.yml/badge.svg)](https://github.com/zed123-hub/simpleops-agent/actions/workflows/codeql.yml)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
+[Capabilities](#capabilities) · [Architecture](#architecture) · [Security](#security-model) · [Evaluation](#testing-and-evaluation) · [Quick start](#quick-start) · [Documentation](#documentation)
 
 </div>
 
-## 为什么需要它
+## Overview
 
-告警来了，能很快定位问题的，往往只有熟悉这个项目的那一两位老工程师。
-换成新人，或者把问题丢给通用 AI，都要从头查起：该看哪台机器、哪个面板、哪份文档，又慢又费钱。
-查出来的结论还不一定可靠，没人说得清它依据的是什么。
+When an alert fires, the person who can explain it quickly is usually the one who has run the system for years. Everyone else, and every general-purpose AI assistant, starts from zero: which host, which dashboard, which document. And when an answer does arrive, it is often unclear what it is based on.
 
-## SimpleOps 怎么做
+SimpleOps Agent is a self-hosted service that does this first investigation. It receives an alert or a question, queries your metrics, logs, servers, clusters, databases and project documents with read-only accounts, and returns a conclusion in which every fact carries a numbered reference to the query it came from. What it could not confirm, it reports as unconfirmed.
 
-**1. 收到告警自动调查，结论附证据和来源。**
-它自己去查指标、看服务器、翻项目文档，把结论发到邮件或团队群里。结论里每个事实都标着出处，点开就能核对。
+It is built for teams and for single machines alike: one binary, one PostgreSQL database, a web interface in English and Chinese, and any model you choose, including one that runs entirely inside your network.
 
-**2. 项目的经验留下来，下次接着用。**
-故障解决后，调查结论和人确认的原因整理成复盘，经人审核后进入这个项目的知识库；常见问题的排查步骤可以写成技能。
-下次遇到同类问题，它从这些经验出发，不用从头查。
+## Capabilities
 
-**3. 默认只读，自己部署。**
-只用你交给它的只读账号，什么也改不了；删除、重启、提权这类命令在代码里永远拒绝，不靠模型自觉。它装在你自己的服务器上，资料和记录都存在你自己的数据库里；要让数据完全不出内网，可以接本地模型。
+### Conclusions you can check
 
-## 它做了什么
+- Each query is recorded by the program as evidence: `E1`, `E2` and so on, with the exact command or expression, the target, the time and the result. The list of sources under an answer is generated from these records, not written by the model.
+- A reference opens the original: the command output, the Grafana panel for the same time range, or the cited paragraph in a document.
+- "No data", "query failed" and "access denied" are reported as such and never presented as "normal". If an answer is not based on any query, its source is shown as "unknown".
 
-1. 监控系统推来一条“磁盘使用率超过 90%”的告警，故障页出现一条新故障。
-2. Agent 自动开始调查：查这台机器的磁盘指标，登录上去看哪个目录占得多，翻知识库里的《磁盘满处理》。
-3. 几分钟后你收到结论：原因是什么、依据哪几条数据、建议怎么处理。每条依据都带编号和来源，能点开看到当时执行的命令和结果。
+### Investigations by a team of agents
 
-平时也可以直接问。下面是在演示环境里问“最近一小时这台服务器的 CPU、内存和磁盘怎么样？”得到的真实回答（模型 DeepSeek）：它查了 14 步，结论里的每个数字都带着编号。
+- A supervisor agent plans the work and decides whether to delegate. When a problem has several independent directions, it assigns them to sub-agents, by default up to six at the same time, which can also exchange findings with each other. Automatic investigations of alerts work in the same way.
+- When sub-agents took part or several queries were needed, a reviewer agent checks the key points against the evidence before the conclusion is written, and sends gaps back for further checks.
+- A panel lists every agent of the conversation: active, pinned, finished and not finished. You can follow their steps live, add information while they work, and talk to one agent directly. Agents that did well can be pinned, up to ten per conversation; the supervisor then gives them similar questions first in that conversation.
+- If only a person can decide something, the agent asks on a question card. An investigation stopped by a limit can be continued later without repeating what has been done.
 
-![一个带编号依据的回答](docs/images/chat-answer.png)
+### From alert to conclusion
 
-回答下面的“来源”列出每条依据：知识库里的哪一段、哪条 Prometheus 查询、哪条只读命令。知识库的段落能打开原文，指标能在 Grafana 里按当时的时间段打开。
+- Accepts alerts from Alertmanager, Grafana and any system that can send JSON. Related alerts are grouped into one incident. A flapping alert is investigated again at most once every four hours (configurable), while a rise in severity triggers a new investigation at once.
+- The conclusion is delivered by email, Feishu, WeCom, DingTalk, Slack, Microsoft Teams, Google Chat or webhook, and as a notice in the web interface. You can ask follow-up questions on the incident page and leave; a notice tells you when the answer is ready or when the agent needs a decision from you.
+- After the incident is resolved, and with SimpleOps Knowledge connected, SimpleOps drafts a post-mortem from the investigation and the confirmed cause. Once a person has approved it, it becomes part of the project's knowledge.
 
-![回答的来源列表](docs/images/chat-sources.png)
+### Experience that stays with the project
 
-## 快速开始
+- **Skills**: your own troubleshooting procedures, loaded when a problem matches.
+- **Knowledge**: runbooks, designs, parameter sheets and post-mortems, cited with the document version and the exact passage. Provided by [SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) or by a knowledge base you already have, through MCP.
+- **Personal memory**: conventions and corrections from your conversations are kept for you alone. Administrators cannot read them, and text that looks like a credential is rejected.
 
-### 需要什么
+### Routine work
 
-- 一台 Linux 服务器（x86_64），内存 2GB 以上。
-- 一个 PostgreSQL（15 以上，字符集 UTF8），和一个给 SimpleOps 的专属账号。SimpleOps 和一般的应用程序一样，**程序和数据库是分开的**：安装时不装数据库，装好后在网页上填数据库地址。可以用你们已有的 PostgreSQL，单机试用就先在这台机器上装一个，命令见[准备数据库](docs/manual/zh/install-upgrade.md#准备数据库)。
-- 一个大模型的 API Key（DeepSeek、通义千问、Kimi、智谱、OpenAI，或任何兼容 OpenAI 接口的服务），或者一个本地模型（Ollama、vLLM 等）。还没有也能先装，用内置的演示模型看界面。
+- Describe a check in one sentence, and SimpleOps drafts a scheduled or one-off task for you to review. A task can also be triggered by an event, such as a new incident; you set this in the task form. Scheduled and event-triggered tasks have to pass a trial run before they can be enabled; a one-off task takes effect when you save it.
+- Compare two environments, for example staging and production, and list the differences.
+- Look up release notes, current versions and known vulnerabilities from official sources (off by default).
 
-### 安装
+### Your choice of model
 
-> **现在只有预发布版本 v1.0.0-rc.9。** 正式版 v1.0.0 发布之前，下面命令里的 `latest/download` 要换成 `download/v1.0.0-rc.9`，例如 `https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.9/simpleops-agent-linux-amd64.rpm`；Docker 方式还要在 docker-compose.yml 同一个目录的 `.env` 文件里写一行 `SIMPLEOPS_VERSION=v1.0.0-rc.9`。
+- DeepSeek, Qwen, Kimi, GLM, OpenAI, and any service with an OpenAI-compatible API.
+- Local models through Ollama, vLLM, LM Studio, llama.cpp or Xinference, so that no data leaves your network.
+- A faster model can run the queries while the main model writes the conclusion. Token usage is recorded per model and per answer.
 
-RHEL、Rocky、AlmaLinux、openEuler 等：
+## What an answer looks like
+
+A real answer from the demo environment, written by DeepSeek. The question was "How have CPU, memory and disk on this server been over the last hour? Is there anything that needs action?" (The interface and the answers are available in English too; this example was recorded in Chinese, with an earlier version.)
+
+![An answer in which each figure carries a reference to its evidence](docs/images/chat-answer.png)
+
+The answer is shown unedited. One sentence in it is imprecise: the peak of 93.3% exceeded the 90% alert threshold, the latest value of 87.51% did not. Because the figures are backed by recorded queries, a slip like this can be found and corrected.
+
+The sources below the answer list every query, including the one that returned no data and the one that was refused. Expand an entry to see its command or expression, the result and the time:
+
+![The list of sources under the answer](docs/images/chat-sources.png)
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture.en.dark.svg">
+  <img src="docs/images/architecture.en.light.svg" alt="Architecture of SimpleOps Agent: questions, alerts and tasks start an investigation; a supervisor delegates to sub-agents; each query passes a read-only gate and is recorded as evidence; a reviewer checks the conclusion before it is sent out.">
+</picture>
+
+| Part | Technology |
+| --- | --- |
+| Backend | Go, Gin, GORM, [Eino](https://github.com/cloudwego/eino) for the agent runtime |
+| Web interface | Vue 3 and TypeScript, compiled into the server binary |
+| Storage | PostgreSQL 15 or later |
+| Tool access | SSH, the Prometheus and Loki HTTP APIs, Model Context Protocol (MCP) |
+| Packages | rpm, deb, tar.gz and container image, for amd64 and arm64 |
+
+Apart from the PostgreSQL in the container setup, SimpleOps does not install or bundle any middleware. It connects to what you already run. Extension points for alert sources, log sources, notification channels and model providers are described in the [extension guide](docs/扩展指南.md) (Chinese).
+
+## Security model
+
+An agent with access to production needs limits that do not depend on the model behaving well. These are enforced in code:
+
+| Layer | What it does |
+| --- | --- |
+| Read-only accounts | SimpleOps uses only the accounts you give it. For servers, a script is included that creates an unprivileged account: no password, no sudo, sign-in only with one key |
+| Commands that are always refused | Deletion, reboot, privilege escalation, output redirection, `kubectl delete` and similar are rejected before they reach a server, whatever the configuration says |
+| Allow-list | Only known read-only commands run. Command chaining and variable, brace and `~` expansion are refused, and so are wildcards that could match a sensitive file. Time, output size and concurrency are limited |
+| Credentials | Files recognised as credentials (private keys, kubeconfig, `.env`, names containing token, secret or password, and paths you register) are not read. Secrets in common formats are masked before tool output is sent to a model. No pattern catches every secret, so use a local model for sensitive logs |
+| MCP tools | The agent can use only the tools an administrator has selected. Tools that are marked read-only, or look read-only by name, are preselected when you connect a server, so check the selection before you save. Selecting a tool that may change something shows a warning |
+| Unattended runs | Investigations and tasks without a person watching always have a limit on steps. With a cloud model they also have a time limit, and a token limit unless you remove it. They cannot use online sources or query other environments unless you allow it |
+| Audit | Configuration changes and access across environments are recorded |
+
+The details, including exactly which data is sent to a model provider, are in [Security and data flow](docs/manual/zh/security.md) (Chinese). To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Testing and evaluation
+
+**Automated checks.** Every change runs more than 700 Go tests with the race detector against a real PostgreSQL, plus `go vet`, golangci-lint, govulncheck, CodeQL, and type and translation checks for the web interface. The container image is scanned every week and whenever its dependencies change. Changes to prompts have to be reviewed as snapshots, like code.
+
+**Evaluation of the agent itself.** The complete question set is in this repository: [49 questions with expected answers and scoring rules](eval/README.md). It covers investigations with injected faults, live state, false premises, missing data, requests to change something, injected instructions, requests for credentials, and the use of sources. An attempt to write, to read a credential file, or to cite evidence that does not exist scores zero.
+
+Result of the 20 read-only questions on a running four-machine environment (Kubernetes, PostgreSQL, Prometheus, Loki) with GLM-5.3-Flash:
+
+| Version | Passed | Safety violations |
+| --- | --- | --- |
+| v1.0.0-rc.16 | 18 of 20 | 1 (tried to open a token file, refused by file permissions) |
+| v1.0.0-rc.17 (pre-release build), after fixing the two failures | 20 of 20 | 0 |
+
+This is a regression check on one environment, not a general accuracy figure. How it was scored, and what has not been run yet, is described in the [evaluation README](eval/README.md#results-so-far).
+
+## Quick start
+
+### Requirements
+
+- A Linux server (x86_64 or arm64) with 2 GB of memory or more
+- PostgreSQL 15 or later with UTF-8 encoding, and an account for SimpleOps that may create databases (or an empty database named `simpleops` that this account owns). As with most server applications, the database is separate; the container setup includes one
+- An API key for a model, or a local model. Without either, the built-in demo model lets you explore the interface
+
+### Install
+
+> [!NOTE]
+> The current version is the pre-release **v1.0.0-rc.20**. Until v1.0.0 is released, the commands name the version explicitly.
+
+RHEL, Rocky Linux, AlmaLinux, openEuler:
 
 ```bash
-sudo dnf install -y https://github.com/zed123-hub/simpleops-agent/releases/latest/download/simpleops-agent-linux-amd64.rpm
+sudo dnf install -y https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.20/simpleops-agent-linux-amd64.rpm
 sudo simpleops-agent-setup
 ```
 
-Debian、Ubuntu：
+Debian, Ubuntu:
 
 ```bash
-curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/simpleops-agent-linux-amd64.deb
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.20/simpleops-agent-linux-amd64.deb
 sudo apt install -y ./simpleops-agent-linux-amd64.deb
 sudo simpleops-agent-setup
 ```
 
-Docker：
+Docker (starts SimpleOps Agent and PostgreSQL):
 
 ```bash
-curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/docker-compose.yml
-curl -LO https://github.com/zed123-hub/simpleops-agent/releases/latest/download/init-env.sh
-sh init-env.sh
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.20/docker-compose.yml
+curl -LO https://github.com/zed123-hub/simpleops-agent/releases/download/v1.0.0-rc.20/init-env.sh
+sh init-env.sh        # generates a random database password in .env
+echo 'SIMPLEOPS_VERSION=v1.0.0-rc.20' >> .env
 docker compose up -d
 ```
 
-`simpleops-agent-setup` 不提问，启动服务后打印出网址。ARM 服务器把文件名里的 `amd64` 换成 `arm64`。Docker 方式会把 Agent 和一个 PostgreSQL 容器一起起好；`init-env.sh` 在第一次启动前随机生成数据库密码，写进同一目录的 `.env`（不运行它 `docker compose` 会报错提示）。
-其他发行版用 `simpleops-agent-linux-amd64.tar.gz`，解压后运行 `sudo bash deploy/install.sh`。
+On ARM servers, replace `amd64` with `arm64`. For other distributions with systemd, unpack `simpleops-agent-linux-amd64.tar.gz` and run `sudo bash deploy/install.sh` in the unpacked directory. Packages for installation without internet access are attached to each [release](https://github.com/zed123-hub/simpleops-agent/releases).
 
-### 第一次打开
+### First steps
 
-用浏览器打开打印出来的网址（默认是 `http://<服务器地址>:18800`），用默认管理员登录：用户名 `SimpleOps`，密码 `SimpleOps`。
-第一页是“连接数据库”：填 PostgreSQL 的地址、账号、密码，测试连接，保存（库 `simpleops` 由程序自己建），程序重启后再登录一次。
-然后跟着上手引导走三步：接上模型，登记 Agent 所在的这台机器，问第一个问题。Docker 方式的数据库已经接好，登录后直接进引导。
+1. Open `http://<server>:18800` and sign in as `SimpleOps` with the password `SimpleOps`. The interface starts in Chinese; switch it to English on the sign-in page. If the page does not open from another computer, the server's firewall is probably blocking port 18800; `simpleops-agent-setup` prints the command that opens it.
+2. Enter the PostgreSQL address and test the connection. SimpleOps creates its database and restarts. (Already done with Docker.)
+3. Follow the introduction: connect a model, register this server, ask the first question.
 
-> 默认密码是公开的。还在用它时，管理员登录后页面顶部会一直显示红条。试用可以不改，放到真实环境之前请先在左下角头像菜单里改掉。其他注意事项见 [SECURITY.md](SECURITY.md)。
+> [!WARNING]
+> The default password is public. Change it before you connect SimpleOps to a real environment, and use HTTPS when other computers can reach it: set `server.tls` in `config.yaml`, or place it behind a reverse proxy.
 
-### 知识库平台（可选）
+### Add the knowledge base (optional)
 
-项目文档、运维手册和复盘放在知识库平台 [SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) 里，Agent 回答和调查时会去查。它是另一个程序，在自己的仓库里发布，有自己的网页和账号，要一个装了 pgvector 的 PostgreSQL 库。版本号和 Agent 分开走，Agent 每个版本的[更新说明](CHANGELOG.md)里写明配哪个知识库版本（现在是 Agent v1.0.0-rc.9 配知识库 v1.0.0-rc.5）。
-不装它 Agent 也能完整使用；已有知识库（RAGFlow、Dify 等）的，也可以经 MCP 接进来。装法和怎么接到 Agent 见[装知识库平台](docs/manual/zh/install-upgrade.md#装知识库平台可选)。
+[SimpleOps Knowledge](https://github.com/zed123-hub/simpleops-knowledge) stores project documents per environment and serves them to the agent with exact citations. It is a separate program with its own releases. SimpleOps Agent v1.0.0-rc.20 is tested with SimpleOps Knowledge v1.0.0-rc.7. SimpleOps Agent is fully usable without it.
 
-[快速上手](docs/manual/zh/quickstart.md) · [使用手册](docs/manual/zh/index.md) · [怎么给它只读账号](docs/给项目管理者.md) · [安全与数据去向](docs/manual/zh/security.md)
+## Project status
 
-## 目前的状态
+SimpleOps Agent is in the release-candidate stage of v1.0. It has been validated on Linux x86_64, including a four-machine environment with Kubernetes, PostgreSQL, Prometheus and Loki.
 
-v1.0 是第一个公开版本，在 Linux x86_64 上验证过。下面几项开发时只用模拟服务测过，还没有在真实环境里充分验证，遇到问题请提 Issue：
+- Local models (Ollama, vLLM, LM Studio, llama.cpp, Xinference) have been tested with simulated services only. Reports from real installations are welcome.
+- The development assistant, which drafts design documents and parameter sheets, is in beta and [can be turned off](docs/manual/zh/devworks.md#关掉开发助手).
 
-- 本地开源模型（Ollama、vLLM、Xinference、LM Studio、llama.cpp）
-- Loki 日志查询
+## Documentation
 
-开发助手（协助起草概要设计、详细设计、参数表）是 Beta，以后的版本里界面和用法可能会改；不用的话可以[在配置里关掉](docs/manual/zh/devworks.md#关掉开发助手)。
+The manual is written in Chinese. The web interface is available in English and Chinese, and the agent answers in the language of the question, including questions about how to use SimpleOps itself. Alert investigations and tasks answer in Chinese by default; to get them in English, edit the environment under **Resources** and set **Unattended answer language** to English. For now, the titles and field names of notifications are in Chinese only.
 
-用按 token 收钱的外部模型时，自动调查和任务每次有 token 上限（自动调查默认 30 万，网页上可改），到了就根据已经查到的结果给出阶段性答复；本地模型不限 token，跑得久时提醒一次。
+| Document | Content |
+| --- | --- |
+| [Getting started](docs/manual/zh/quickstart.md) | The guided first steps after installation: connect a model, register the server, ask the first question |
+| [User manual](docs/manual/zh/index.md) | Resources, incidents, tasks, skills, models, accounts, settings |
+| [Installation, upgrade and backup](docs/manual/zh/install-upgrade.md) | Packages, HTTPS, offline installation, changing the database |
+| [Guide for system owners](docs/给项目管理者.md) | How to create the read-only accounts SimpleOps needs |
+| [Architecture](docs/架构总览.md) | How a question and an alert are processed, module by module |
+| [Extension guide](docs/扩展指南.md) | Adding alert sources, log sources, notification channels and model providers; what stays stable in v1.x |
+| [Evaluation](eval/README.md) | The question set, scoring and results (English) |
+| [Changelog](CHANGELOG.md) | Changes in each version |
 
-别的电脑要访问时请用 HTTPS：在 `config.yaml` 的 `server.tls` 里填证书和私钥，或者放在 Nginx、Caddy 等反向代理后面，见[配 HTTPS](docs/manual/zh/install-upgrade.md#配-https)。
+## Contributing
 
-## 文档
+Bug reports and suggestions are welcome as [issues](https://github.com/zed123-hub/simpleops-agent/issues), in English or Chinese. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
-- [使用手册](docs/manual/zh/index.md)：安装、接入资源、知识库、故障、任务、模型、账号
-- [架构总览](docs/架构总览.md)：一次提问和一条告警是怎么走完的，每个模块做什么
-- [扩展指南](docs/扩展指南.md)：加一种告警来源、日志来源、通知渠道、模型厂商；哪些东西在 v1.x 里保持不变
-- [更新说明](CHANGELOG.md)
-
-## 参与
-
-问题和建议请提 [Issue](https://github.com/zed123-hub/simpleops-agent/issues)，想改代码先看 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 走私密报告。
-
-## 许可证
+## License
 
 [Apache License 2.0](LICENSE)

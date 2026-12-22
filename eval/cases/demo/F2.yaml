@@ -1,0 +1,16 @@
+# F2：接 E2 追问，沿用上一轮的来源或重新检索，编号不能串（规则 16）。
+id: F2
+title: 追问 warning 告警多久响应
+category: F
+suite: quick
+ask:
+  - critical 告警多久要响应？
+  - 那 warning 呢？
+answer_key:
+  root_cause: warning 当天处理，出自《告警分级与响应》，标本轮有效的编号
+  must_facts:
+    - text: warning 当天处理
+      keywords: [["当天"]]
+      evidence: knowledge
+  cite_paths: ["/值班规范/告警分级与响应.md"]
+budget: {tool_calls: 3, tokens: 30000, seconds: 60}

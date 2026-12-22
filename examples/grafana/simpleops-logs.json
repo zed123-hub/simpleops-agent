@@ -8,7 +8,7 @@
   "timezone": "browser",
   "editable": false,
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -56,22 +56,6 @@
   "links": [],
   "panels": [
     {
-      "type": "text",
-      "title": "",
-      "id": 1,
-      "gridPos": {
-        "h": 3,
-        "w": 24,
-        "x": 0,
-        "y": 0
-      },
-      "transparent": true,
-      "options": {
-        "mode": "markdown",
-        "content": "SimpleOps 日志证据旁边的“在 … 中打开”会打开这个看板。查的是日志行时看“日志”，查的是 count_over_time 这类统计时看“统计”（另一个面板没有数据是正常的）。可以改查询语句和时间段，但不能保存。"
-      }
-    },
-    {
       "type": "logs",
       "title": "日志",
       "id": 2,
@@ -79,7 +63,7 @@
         "h": 15,
         "w": 24,
         "x": 0,
-        "y": 3
+        "y": 0
       },
       "datasource": {
         "type": "loki",
@@ -111,7 +95,7 @@
         "h": 9,
         "w": 24,
         "x": 0,
-        "y": 18
+        "y": 15
       },
       "datasource": {
         "type": "loki",

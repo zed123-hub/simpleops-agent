@@ -8,12 +8,13 @@
 {{if not .Records -}}
 （本轮还没有拿到任何查询结果。）
 {{end -}}
+{{if .Omitted -}}
+（最早的 {{.Omitted}} 次查询结果太长，省略了。）
+
+{{end -}}
 {{range .Records -}}
-### 第 {{.N}} 次：{{.Label}}
+### 第 {{.N}} 次：{{.Label}}{{if .Short}}（太长，只留了摘要）{{end}}
 参数：{{.Arguments}}
 结果：{{.Content}}
 
-{{end -}}
-{{if .Omitted -}}
-（后面还有 {{.Omitted}} 次查询的结果，因为太长省略了。）
 {{end -}}

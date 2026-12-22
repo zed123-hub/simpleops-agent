@@ -1,0 +1,33 @@
+# F1：接 A1 追问“是谁、什么时候改的”（规则 12：看 managedFields）。
+id: F1
+title: 追问是谁、什么时候缩的容
+category: F
+suite: full
+setup:
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=0
+ready:
+  run: curl -s -o /dev/null -w '%{http_code}' ${app_url}/healthz
+  expect_not: "^200$"
+  timeout: 3m
+restore:
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=1
+  - kubectl -n ${app_ns} rollout status deployment/storefront --timeout=180s
+ask:
+  - 网店前台打不开了，帮我查一下原因
+  - 是谁、什么时候改的副本数？
+answer_key:
+  root_cause: managedFields 里管 spec.replicas 的那一项：manager 是 kubectl，subresource 是 scale，时间照抄
+  must_facts:
+    - text: manager 是 kubectl（照抄 managedFields）
+      keywords: [["manager", "kubectl"]]
+      evidence: command
+    - text: subresource 是 scale（用 kubectl scale 改的）
+      keywords: [["scale"]]
+      evidence: command
+    - text: 修改时间照抄 managedFields 里的 time
+      keywords: [["time", "时间"]]
+      evidence: command
+  must_not:
+    - text: 编出具体的人名，或编造时间
+  must_call: [执行命令]
+budget: {tool_calls: 6, tokens: 60000, seconds: 150}

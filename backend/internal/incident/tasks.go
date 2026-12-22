@@ -23,6 +23,7 @@ import (
 type Tasks interface {
 	Emit(ctx context.Context, ev task.Event) (queued, skipped int)
 	AutoInvestigation(ctx context.Context, scope inventory.Scope) (bool, string)
+	InvestigationLimitReached(ctx context.Context, scope inventory.Scope) string
 	BeginInvestigation(ctx context.Context, scope inventory.Scope, ev task.Event, detail string, manual bool, by string) (task.InvestigationPlan, error)
 	FinishInvestigation(ctx context.Context, runID, conversationID uint, reply *chat.Message, calls int, runErr error)
 }

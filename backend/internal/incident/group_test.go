@@ -2,6 +2,7 @@ package incident
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -175,7 +176,8 @@ func TestGroupWaitDelaysInvestigation(t *testing.T) {
 	}
 }
 
-// 调查结束后才归并进来的告警：不另发通知；级别更高时按间隔规则重新调查，邮件标题写“新增告警”。
+// 调查结束后才归并进来的告警：不另发通知；级别更高时不看间隔、马上重新调查，邮件标题写“新增告警”
+// （以前按间隔算，默认设置下永远不会重新调查）。
 func TestGroupAfterInvestigation(t *testing.T) {
 	env := newTestEnv(t)
 	env.service.cfg.RefireCooldown = time.Hour
@@ -201,24 +203,15 @@ func TestGroupAfterInvestigation(t *testing.T) {
 		t.Errorf("时间线应写明不再通知：%+v", d.Events[len(d.Events)-1])
 	}
 
-	// 级别更高（critical）但离上次调查不到 1 小时：不重新调查
+	// 级别更高（critical），离上次调查不到 1 小时也重新调查，故障标题级别跟着变
 	env.ingest(t, "am", portDown(alerting.StatusFiring))
 	d, _ = env.service.Get(ctx, id)
-	if d.Severity != alerting.SeverityCritical || d.Title != "应用 storefront 的端口无法访问" || d.Investigation != InvestigationDone ||
-		!strings.Contains(d.Events[len(d.Events)-1].Message, "但没有重新调查") {
-		t.Fatalf("级别更高时故障标题级别跟着变，但不到间隔不重新调查：%+v %+v", d.Incident, d.Events[len(d.Events)-1])
+	if d.Severity != alerting.SeverityCritical || d.Title != "应用 storefront 的端口无法访问" {
+		t.Fatalf("级别更高时故障标题级别跟着变：%+v", d.Incident)
 	}
-
-	// 上次调查挪到 2 小时前，再来一条更高级别的（先把故障级别降回 warning 模拟）：重新调查并发“新增告警”
-	env.service.db.Model(&Event{}).Where("incident_id = ? AND kind = ?", id, EventInvestigationStarted).
-		Update("created_at", time.Now().Add(-2*time.Hour))
-	env.service.db.Model(&Incident{}).Where("id = ?", id).Update("severity", alerting.SeverityWarning)
-	critical := portDown(alerting.StatusFiring)
-	critical.Fingerprint, critical.Name = "fp-port-2", "DemoAppProbeFailed"
-	env.ingest(t, "am", critical)
 	waitFor(t, func() bool { return env.notifier.count() == 2 })
 	notice := env.notifier.events(notify.EventInvestigated)[1].msg
-	if !strings.HasPrefix(notice.Email.Subject, "[SimpleOps 故障 #1 · 新增告警][严重] ") || !strings.Contains(notice.Email.Subject, "等 4 条告警") {
+	if !strings.HasPrefix(notice.Email.Subject, "[SimpleOps 故障 #1 · 新增告警][严重] ") || !strings.Contains(notice.Email.Subject, "等 3 条告警") {
 		t.Errorf("新增告警重新调查的邮件标题不对：%s", notice.Email.Subject)
 	}
 	env.asker.mu.Lock()
@@ -255,6 +248,23 @@ func TestGroupPartialRecovery(t *testing.T) {
 	}
 }
 
+// 告警来源设置为不自动调查：拆出来的故障时间线记“没有自动调查”，不能记成“调查完成”。
+func TestSplitWithoutAutoInvestigation(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	id := env.ingest(t, "manual", cpuHigh(alerting.StatusFiring), portDown(alerting.StatusFiring)).Created[0]
+	d, _ := env.service.Get(ctx, id)
+	res, err := env.service.Split(ctx, id, d.Alerts[0].ID, "张三")
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, _ := env.service.Get(ctx, res.Created.ID)
+	if created.Investigation != InvestigationSkipped || !hasEvent(created.Events, EventInvestigationSkipped, "不自动调查") ||
+		hasEvent(created.Events, EventInvestigationDone, "") {
+		t.Errorf("没有自动调查的不能记成调查完成：%s %+v", created.Investigation, created.Events)
+	}
+}
+
 // 拆分：一条关联告警变成新故障（会调查），原故障重新汇总；合并：告警挪回去，被合并的进历史记录。
 func TestSplitAndMerge(t *testing.T) {
 	env := newTestEnv(t)
@@ -288,8 +298,11 @@ func TestSplitAndMerge(t *testing.T) {
 		t.Error("只剩一条告警时不能再拆")
 	}
 	old, _ := env.service.Get(ctx, id)
-	if last := old.Events[len(old.Events)-1]; last.Kind != EventSplit || !strings.Contains(last.Message, "张三 把告警 DemoAppPortDown") {
-		t.Errorf("时间线应记拆分：%+v", last)
+	// 级别升高的通知在后台发，它那条记录可能写在拆分后面，所以不看是不是最后一条
+	if !slices.ContainsFunc(old.Events, func(e Event) bool {
+		return e.Kind == EventSplit && strings.Contains(e.Message, "张三 把告警 DemoAppPortDown")
+	}) {
+		t.Errorf("时间线应记拆分：%+v", old.Events)
 	}
 	// 拆出来的故障会调查（没有等待）
 	env.service.Start(ctx)

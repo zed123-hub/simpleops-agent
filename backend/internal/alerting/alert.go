@@ -142,11 +142,11 @@ func normalize(a *Alert) {
 // normalizeSeverity 把各家的级别写法归成 critical / warning / info。
 func normalizeSeverity(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "critical", "crit", "fatal", "disaster", "high", "p1", "page", "严重", "紧急":
+	case "critical", "crit", "fatal", "disaster", "high", "p0", "p1", "sev0", "sev1", "emergency", "emerg", "page", "严重", "紧急", "致命":
 		return SeverityCritical
 	case "info", "information", "informational", "low", "notice", "ok", "提示":
 		return SeverityInfo
-	default: // warning、average、medium、空 等都算 warning
+	default: // warning、error、average、medium、p2、空 等都算 warning
 		return SeverityWarning
 	}
 }

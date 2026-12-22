@@ -1,7 +1,8 @@
 <!--
   设定 › 并发与重试（管理员可见；后端 internal/runsettings）：
     - 同时回答上限：整台服务同时进行的回答最多几个（网页提问、告警自动调查、记忆整理都算），多出来的排队；
-    - 自动重试次数：模型服务限流或暂时忙时等一会儿再试几次（0～3）。
+    - 自动重试次数：模型服务限流或暂时忙时等一会儿再试几次（0～3）；
+    - 多 Agent：允许主管派子 Agent（默认允许）、同时最多几个子 Agent（1～6，默认 6）、查得多时写答复前先交复核员查结论要点（默认开）。
   保存后立即生效、不用重启，存在数据库里（重启、升级都保留），并记操作日志。
   上面一行显示现在有几个在回答、几个在排队，页面打开时每 5 秒刷新一次（只刷新这两个数，不动正在改的表单）。
 -->
@@ -15,8 +16,27 @@ import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import { settingsHelp } from './help'
 
+/** 同时最多几个子 Agent 能设的最大值（后端 runsettings.MaxSubAgents）；0 或没填表示默认，也是 6 */
+const MAX_SUB_AGENTS = 6
+
+/** 取出可以改的几项，没填的按默认补齐（子 Agent 上限 0 表示默认 6） */
+function valuesOf(v: RunSettingsValues): Required<RunSettingsValues> {
+  return {
+    max_concurrent_turns: v.max_concurrent_turns,
+    model_retries: v.model_retries,
+    team_off: !!v.team_off,
+    max_sub_agents: v.max_sub_agents || MAX_SUB_AGENTS,
+    review_off: !!v.review_off,
+  }
+}
+
+/** 两份设置是不是一样 */
+function same(a: Required<RunSettingsValues>, b: Required<RunSettingsValues>): boolean {
+  return (Object.keys(a) as (keyof RunSettingsValues)[]).every((k) => a[k] === b[k])
+}
+
 const settings = ref<RunSettings | null>(null)
-const form = ref<RunSettingsValues>({ max_concurrent_turns: 3, model_retries: 3 })
+const form = ref<Required<RunSettingsValues>>({ max_concurrent_turns: 3, model_retries: 3, team_off: false, max_sub_agents: MAX_SUB_AGENTS, review_off: false })
 const error = ref('')
 const busy = ref(false)
 
@@ -24,10 +44,7 @@ const busy = ref(false)
 const unlimited = computed(() => !!settings.value && settings.value.max_concurrent_turns <= 0)
 
 function fill(s: RunSettings) {
-  form.value = {
-    max_concurrent_turns: unlimited.value ? s.defaults.max_concurrent_turns : s.max_concurrent_turns,
-    model_retries: s.model_retries,
-  }
+  form.value = { ...valuesOf(s), max_concurrent_turns: unlimited.value ? s.defaults.max_concurrent_turns : s.max_concurrent_turns }
 }
 
 async function load() {
@@ -60,26 +77,16 @@ onMounted(() => {
 })
 onUnmounted(() => window.clearInterval(timer))
 
-const saved = computed<RunSettingsValues | null>(() =>
-  settings.value ? { max_concurrent_turns: settings.value.max_concurrent_turns, model_retries: settings.value.model_retries } : null,
-)
-const changed = computed(
-  () =>
-    !!saved.value &&
-    (unlimited.value ||
-      saved.value.max_concurrent_turns !== form.value.max_concurrent_turns ||
-      saved.value.model_retries !== form.value.model_retries),
-)
-const isDefault = computed(
-  () =>
-    !!settings.value &&
-    form.value.max_concurrent_turns === settings.value.defaults.max_concurrent_turns &&
-    form.value.model_retries === settings.value.defaults.model_retries,
-)
+const saved = computed(() => (settings.value ? valuesOf(settings.value) : null))
+const defaults = computed(() => (settings.value ? valuesOf(settings.value.defaults) : null))
+const changed = computed(() => !!saved.value && (unlimited.value || !same(saved.value, form.value)))
+const isDefault = computed(() => !!defaults.value && same(form.value, defaults.value))
 const valid = computed(() => {
   const c = form.value.max_concurrent_turns
   const r = form.value.model_retries
-  return Number.isInteger(c) && c >= 1 && c <= 20 && Number.isInteger(r) && r >= 0 && r <= 3
+  const a = form.value.max_sub_agents
+  return Number.isInteger(c) && c >= 1 && c <= 20 && Number.isInteger(r) && r >= 0 && r <= 3 &&
+    Number.isInteger(a) && a >= 1 && a <= MAX_SUB_AGENTS
 })
 
 async function save() {
@@ -138,11 +145,28 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleString(dateLocale) :
           <span class="muted small">{{ t('0～3，默认 {model_retries}，0 表示不重试', { model_retries: settings.defaults.model_retries }) }}</span>
         </label>
       </div>
+
+      <h4 class="sub">{{ t('多 Agent') }}</h4>
+      <div class="card params team">
+        <label class="check">
+          <input v-model="form.team_off" type="checkbox" :true-value="false" :false-value="true" />
+          <span>{{ t('允许主管派子 Agent') }}<HelpTip :text="settingsHelp.teamEnabled" /></span>
+        </label>
+        <label class="field">
+          <span>{{ t('同时最多几个子 Agent') }}<HelpTip :text="settingsHelp.maxSubAgents" /></span>
+          <input v-model.number="form.max_sub_agents" type="number" min="1" :max="MAX_SUB_AGENTS" step="1" :disabled="form.team_off" />
+          <span class="muted small">{{ t('1～{max}，默认 {max}', { max: MAX_SUB_AGENTS }) }}</span>
+        </label>
+        <label class="check">
+          <input v-model="form.review_off" type="checkbox" :true-value="false" :false-value="true" :disabled="form.team_off" />
+          <span>{{ t('查得多时，写答复前先交复核员') }}<HelpTip :text="settingsHelp.review" /></span>
+        </label>
+      </div>
       <p v-if="unlimited" class="muted small">{{ t('配置文件里写的是不限。保存后按上面的数字限制，以后以这一页为准。') }}</p>
       <div class="foot">
-        <span v-if="!valid" class="error-text small">{{ t('同时回答上限填 1～20，重试次数填 0～3') }}</span>
+        <span v-if="!valid" class="error-text small">{{ t('同时回答上限填 1～20，重试次数填 0～3，子 Agent 填 1～6') }}</span>
         <span class="spacer"></span>
-        <button v-if="!isDefault" class="plain small" @click="form = { ...settings.defaults }">{{ t('填入默认值') }}</button>
+        <button v-if="!isDefault && defaults" class="plain small" @click="form = { ...defaults }">{{ t('填入默认值') }}</button>
         <button v-if="changed && !unlimited && saved" @click="form = { ...saved }">{{ t('还原') }}</button>
         <button class="primary" :disabled="busy || !changed || !valid" @click="save">{{ busy ? t('保存中…') : t('保存') }}</button>
       </div>
@@ -161,6 +185,12 @@ const time = (iso?: string) => (iso ? new Date(iso).toLocaleString(dateLocale) :
 .params .field > span:first-child { display: flex; align-items: center; }
 .params input { width: 100%; }
 .foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.sub { margin: 18px 0 8px; font-size: 14px; }
+.team { display: flex; flex-direction: column; gap: 6px; padding-top: 12px; }
+.team .field { max-width: 320px; }
+.check { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.check > span { display: flex; align-items: center; }
+.params.team input[type='checkbox'] { width: auto; margin: 0; }
 .error-text { color: var(--color-error); }
 @media (max-width: 640px) {
   .params { grid-template-columns: 1fr; }

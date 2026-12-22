@@ -25,17 +25,18 @@ section() {
 # footer 是每个 Release 都附的安装提示：预发布版本怎么装、拉不到镜像时用离线包。
 footer() {
   local repo="${GITHUB_REPOSITORY:-zed123-hub/simpleops-agent}"
-  # 离线数据库镜像就是 setup-db.sh 默认镜像的原样导出（release.yml 的 offline 一步也从这里取）
+  # 离线数据库镜像就是 docker-compose.yml 里那个镜像的原样导出（release.yml 的 offline 一步也从那里取）
   local pg_image
   pg_image="$(sed -n 's/^ *image: *\(pgvector\/[^ ]*\)$/\1/p' "$(dirname "$changelog")/deploy/docker/docker-compose.yml" | head -n1)"
   echo
   echo "---"
   echo
   if [[ "$tag" == *-* ]]; then
-    echo "**这是预发布版本。** README 里的安装命令装的是最新的正式版本；要试这个版本，把下载地址里的 \`latest/download\` 换成 \`download/$tag\`，例如："
+    echo "**这是预发布版本。** 装这个版本的命令："
     echo
     echo '```bash'
     echo "sudo dnf install -y https://github.com/$repo/releases/download/$tag/simpleops-agent-linux-amd64.rpm"
+    echo "sudo simpleops-agent-setup"
     echo '```'
     echo
     echo "知识库平台（可选）在自己的仓库 zed123-hub/simpleops-knowledge 发布，版本号和 Agent 分开走，装上面更新说明里写的配套版本：https://github.com/zed123-hub/simpleops-knowledge/releases"

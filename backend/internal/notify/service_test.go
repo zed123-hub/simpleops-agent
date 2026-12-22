@@ -102,7 +102,9 @@ func TestChannelCRUD(t *testing.T) {
 	}
 	list, _ := s.ListChannels(ctx)
 	js, _ := json.Marshal(list)
-	if len(list) != 1 || strings.Contains(string(js), "token-secret") || strings.Contains(string(js), "SEC\"") || list[0].SecretHint == "" {
+	// 第一个是安装时就有的内置渠道“网页提醒”
+	if len(list) != 2 || list[0].Kind != KindInbox || !list[0].Builtin || strings.Contains(string(js), "token-secret") ||
+		strings.Contains(string(js), "SEC\"") || list[1].SecretHint == "" {
 		t.Errorf("列表不能带地址和密钥：%s", js)
 	}
 	// 只改名字：地址和签名密钥保留
@@ -120,9 +122,9 @@ func TestChannelCRUD(t *testing.T) {
 	if _, err := s.SaveRules(ctx, "demo", "dev", []RuleInput{{ChannelID: ch.ID, Events: []string{EventNew}}}, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	_, n, err := s.DeleteChannel(ctx, ch.ID)
-	if err != nil || n != 1 {
-		t.Errorf("删除渠道应一起删掉 1 条规则：%d %v", n, err)
+	d, err := s.DeleteChannel(ctx, ch.ID)
+	if err != nil || d.Rules != 1 {
+		t.Errorf("删除渠道应一起删掉 1 条规则：%d %v", d.Rules, err)
 	}
 	if rules, _ := s.Rules(ctx, "demo", "dev"); len(rules) != 0 {
 		t.Errorf("规则应已删除：%+v", rules)
@@ -235,8 +237,8 @@ func TestTestChannel(t *testing.T) {
 	_, saved, _ := s.channel(ctx, ch.ID)
 	_ = saved
 	list, _ := s.ListChannels(ctx)
-	if list[0].LastTestAt == nil || list[0].LastTestError == "" {
-		t.Errorf("测试结果应记在渠道上：%+v", list[0])
+	if got := list[len(list)-1]; got.LastTestAt == nil || got.LastTestError == "" { // list[0] 是内置的网页提醒
+		t.Errorf("测试结果应记在渠道上：%+v", got)
 	}
 
 	// 连不上的地址：错误里不能出现地址（地址里带令牌）
@@ -274,5 +276,26 @@ func TestGenericWebhookSignature(t *testing.T) {
 	if !strings.HasPrefix(h.Get("X-SimpleOps-Signature"), "sha256=") || h.Get("X-SimpleOps-Timestamp") == "" ||
 		!strings.Contains(rec.bodies[0], `"event":"test"`) {
 		t.Errorf("通用 Webhook 应带签名头：%v %s", h, rec.bodies[0])
+	}
+}
+
+// 全局选项：默认不带 SimpleOps 链接；保存后立即按新的值，页面能看到 public_url 和谁改的。
+func TestNotifyOptions(t *testing.T) {
+	s, _ := newTestService(t, &recorder{})
+	s.SetPublicURL("http://agent.example.com:18800")
+	ctx := context.Background()
+	if s.IncludeLink(ctx) {
+		t.Fatal("默认应不带链接")
+	}
+	view, err := s.OptionsView(ctx)
+	if err != nil || view.IncludeLink || view.PublicURL != "http://agent.example.com:18800" || view.UpdatedAt != nil {
+		t.Fatalf("默认选项不对：%+v %v", view, err)
+	}
+	view, err = s.SaveOptions(ctx, Options{IncludeLink: true}, "admin")
+	if err != nil || !view.IncludeLink || view.UpdatedBy != "admin" || view.UpdatedAt == nil || !s.IncludeLink(ctx) {
+		t.Fatalf("保存后应带链接：%+v %v", view, err)
+	}
+	if _, err := s.SaveOptions(ctx, Options{IncludeLink: false}, "ops"); err != nil || s.IncludeLink(ctx) {
+		t.Fatalf("再关掉应不带：%v", err)
 	}
 }

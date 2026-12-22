@@ -39,8 +39,10 @@ func TestToolInfoGolden(t *testing.T) {
 		must(newCompareEnvironmentsTool(rc)),
 		newLoadSkillTool(rc, []SkillDoc{{ID: 1, Name: "主机磁盘满排查"}, {ID: 2, Name: "Pod 反复重启排查"}}),
 		newReadAttachmentTool(rc, []AttachmentDoc{{ID: 12, Name: "deploy.sh"}, {ID: 13, Name: "值班手册.docx"}}),
+		&loadToolsTool{ts: &Toolset{}},
 		&mcpTool{name: "mcp_gmcp__search_dashboards", server: inventory.MCPServer{ID: "gmcp", Name: "Grafana MCP"},
 			tool: &mcp.Tool{Name: "search_dashboards", Description: strings.Repeat("查看板。", 300),
+				Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 				InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}}}},
 	}
 	for _, tl := range all {

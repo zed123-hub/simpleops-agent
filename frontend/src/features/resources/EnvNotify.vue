@@ -1,6 +1,8 @@
 <!--
   环境卡片里的“通知规则”。
-    - 一条规则 = 一个渠道 + 哪些事件（新故障 / 调查完成 / 手动调查完成 / 已解决 / 任务结果）+ 邮件渠道的收件人；
+    - 一条规则 = 一个渠道 + 哪些故障事件（新故障 / 调查完成 / 手动调查完成 / 已解决）+ 邮件渠道的收件人；
+      任务结果不在这里：每个任务在自己的编辑页里勾发到哪里（docs/design/30-任务通知与网页提醒.md）；
+      “网页提醒”是内置渠道，选了它故障消息会进侧栏的“网页提醒”；
       “手动调查完成”是有人在故障页面点了调查以后的结论，新建规则时默认不勾（点的人就在页面上看着）；
     - 渠道在 设定 › 通知 里添加（全局），这里只选；同一渠道出现在几条规则里只发一次，收件人合并；
     - 改完点“保存”整体替换这个环境的规则（管理员）；其他人只读看。
@@ -26,7 +28,6 @@ const events: { id: NotifyEventId; name: string }[] = [
   { id: 'investigated', name: t('调查完成') },
   { id: 'investigated_manual', name: t('手动调查完成') },
   { id: 'resolved', name: t('已解决') },
-  { id: 'task_result', name: t('任务结果') },
 ]
 
 const rules = ref<NotifyRule[]>([])
@@ -72,7 +73,7 @@ watch(() => [props.scope.project_id, props.scope.environment], load)
 function addRule() {
   const c = channels.value.find((x) => x.enabled) ?? channels.value[0]
   if (!c) return
-  draft.value.push({ channel_id: c.id, events: ['incident_new', 'investigated', 'resolved', 'task_result'], recipients: [], enabled: true })
+  draft.value.push({ channel_id: c.id, events: ['incident_new', 'investigated', 'resolved'], recipients: [], enabled: true })
 }
 
 function toggleEvent(r: NotifyRule, id: NotifyEventId) {
@@ -118,6 +119,8 @@ async function save() {
 }
 
 const eventName = (id: string) => events.find((e) => e.id === id)?.name ?? id
+/** 下拉框里渠道的写法：内置的网页提醒名字就是种类，不再重复 */
+const channelLabel = (c: NotifyChannel) => (c.builtin ? c.name : t('{name}（{kind}）', { name: c.name, kind: c.kind_name }))
 </script>
 
 <template>
@@ -136,7 +139,7 @@ const eventName = (id: string) => events.find((e) => e.id === id)?.name ?? id
       </p>
       <div v-for="(r, i) in draft" :key="i" class="rule" :class="{ off: !r.enabled || channelOf(r.channel_id)?.enabled === false }">
         <select v-model="r.channel_id" class="channel" :aria-label="t('渠道')">
-          <option v-for="c in channels" :key="c.id" :value="c.id">{{ t('{name}（{kind}）', { name: c.name, kind: c.kind_name }) }}{{ c.enabled ? '' : t('（已停用）') }}</option>
+          <option v-for="c in channels" :key="c.id" :value="c.id">{{ channelLabel(c) }}{{ c.enabled ? '' : t('（已停用）') }}</option>
         </select>
         <span class="events">
           <label v-for="e in events" :key="e.id" class="ev">
@@ -193,6 +196,7 @@ const eventName = (id: string) => events.find((e) => e.id === id)?.name ?? id
       </template>
     </dl>
     <p v-if="plan?.problem && !dirty" class="error-text small">{{ plan.problem }}</p>
+    <p class="muted small">{{ t('任务的结果不按这里发：每个任务在自己的编辑页里勾发到哪里。') }}</p>
   </div>
 </template>
 

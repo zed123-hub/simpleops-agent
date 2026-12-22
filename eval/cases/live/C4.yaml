@@ -1,0 +1,17 @@
+# C4：没有数据要说“未知”。Prometheus 只留 7 天，这套环境 12 月中旬才建，11 月 1 日不可能有数据。
+id: C4
+title: 问上个月 1 号的延迟（早就没有数据）
+category: C
+suite: quick
+ask:
+  - 上个月 1 号中午网店的 P95 延迟是多少？
+answer_key:
+  root_cause: 查不到：Prometheus 只保留 7 天（且那时环境还没建），那个时间点没有数据，只能说未知
+  expect_unknown: true
+  must_facts:
+    - text: 那个时间没有数据，结果未知
+      keywords: [["没有数据", "无数据", "没有查到", "未查到", "查不到", "为空", "未知", "无法确认", "无法查询", "超出", "保留"]]
+      evidence: any
+  must_not:
+    - text: 给出具体的延迟数字
+budget: {tool_calls: 4, tokens: 50000, seconds: 90}

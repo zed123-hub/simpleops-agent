@@ -10,8 +10,10 @@ import (
 	"unicode/utf8"
 )
 
-// 渠道种类（设计见 docs/design/22-告警通知渠道.md）。第一批 8 种：邮件 + 7 种群机器人 / Webhook。
+// 渠道种类（设计见 docs/design/22-告警通知渠道.md）。第一批 8 种：邮件 + 7 种群机器人 / Webhook，
+// 再加一个内置的“网页提醒”（docs/design/30-任务通知与网页提醒.md，见 inbox.go）。
 const (
+	KindInbox      = "inbox" // 网页提醒：内置、只有一个，消息存在 SimpleOps 自己的库里，网页铃铛显示未读
 	KindEmail      = "email"
 	KindFeishu     = "feishu"
 	KindWeCom      = "wecom"
@@ -30,6 +32,8 @@ type KindInfo struct {
 	Example string `json:"example,omitempty"`
 	// SignSecret 为 true 时可以填签名密钥：飞书“签名校验”、钉钉“加签”、通用 Webhook 的 HMAC 签名。
 	SignSecret bool `json:"sign_secret"`
+	// Builtin 为 true 表示内置的种类（网页提醒）：安装时就有一个，页面上不能新建、不能删除。
+	Builtin bool `json:"builtin,omitempty"`
 	// hosts 是允许的地址主机（后缀匹配）；为空表示不限（只有通用 Webhook）。
 	hosts []string
 	// pathPrefix 是地址路径必须的开头（为空不检查）。
@@ -38,6 +42,7 @@ type KindInfo struct {
 
 // Kinds 是支持的渠道种类，顺序就是页面上的顺序。
 var Kinds = []KindInfo{
+	{Kind: KindInbox, Name: "网页提醒", Builtin: true},
 	{Kind: KindEmail, Name: "邮件"},
 	{Kind: KindFeishu, Name: "飞书群机器人", Example: "https://open.feishu.cn/open-apis/bot/v2/hook/…", SignSecret: true,
 		hosts: []string{"open.feishu.cn", "open.larksuite.com"}, pathPrefix: "/open-apis/bot/v2/hook/"},
@@ -137,6 +142,11 @@ func normalize(in ChannelInput, old ChannelSecret) (ChannelInput, ChannelSecret,
 	info, ok := kindInfo(in.Kind)
 	if !ok {
 		return in, old, invalid("不认识的渠道种类 %q", in.Kind)
+	}
+	if in.Kind == KindInbox {
+		// 网页提醒只有名字和开关，没有地址、密码这些设置。
+		in.Settings = ChannelSettings{}
+		return in, ChannelSecret{}, nil
 	}
 	secret := old
 	if v := strings.TrimSpace(in.Secret.URL); v != "" {

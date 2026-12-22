@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -172,5 +173,40 @@ func TestLimitAndTLSValidation(t *testing.T) {
 	cfg, err = load(t, dbSection+"agent:\n  unattended:\n    max_iterations: 0\n    max_tokens: 0\n")
 	if err != nil || cfg.Agent.Unattended.MaxIterations != 0 {
 		t.Fatalf("写 0 表示不限这一项，应能启动、不被默认值盖掉：%v %+v", err, cfg.Agent.Unattended)
+	}
+}
+
+// ssh.credential_paths：本站额外的凭据路径。写错时启动报错并指出是哪一项。
+func TestCredentialPathsValidation(t *testing.T) {
+	cfg, err := load(t, dbSection+"ssh:\n  credential_paths:\n    - /opt/app/conf/prod\n    - /srv/keys/master.txt\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.SSH.CredentialPaths) != 2 || cfg.SSH.CredentialPaths[0] != "/opt/app/conf/prod" {
+		t.Fatalf("credential_paths 没读进来：%+v", cfg.SSH.CredentialPaths)
+	}
+	bad := map[string]string{
+		"相对路径":   "opt/app/conf",
+		"带通配符":   "/opt/app/*.yml",
+		"波浪线":    "~/.config/app",
+		"空字符串":   "\"\"",
+		"只写一个 /": "/",
+		"前面有空格":  "\" /opt/app/conf\"",
+		"后面有空格":  "\"/opt/app/conf \"",
+		"带控制字符":  "\"/opt/app\\tconf\"",
+	}
+	for name, value := range bad {
+		_, err := load(t, dbSection+"ssh:\n  credential_paths:\n    - /ok/path\n    - "+value+"\n")
+		if err == nil {
+			t.Errorf("%s（%s）：应该报错", name, value)
+			continue
+		}
+		if !strings.Contains(err.Error(), "ssh.credential_paths 第 2 项") {
+			t.Errorf("%s：报错要指出是第几项，实际：%v", name, err)
+		}
+	}
+	// ~ 只有写在开头才会被 shell 展开；路径中间的 ~ 是普通字符，可以登记。
+	if _, err := load(t, dbSection+"ssh:\n  credential_paths:\n    - /srv/backup~old/keys\n"); err != nil {
+		t.Errorf("路径中间的 ~ 应该可以登记：%v", err)
 	}
 }

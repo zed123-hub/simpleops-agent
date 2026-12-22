@@ -4,6 +4,8 @@ SimpleOps Agent 会拿着你交给它的账号去登录服务器、查询监控�
 
 ## 报告漏洞
 
+> **In English:** please do not describe vulnerabilities in public issues. Use **Security › Report a vulnerability** in this repository to send a private report with the affected version, the steps to reproduce and the impact you expect. You will normally get an answer within 7 days. Fixes are provided for the latest release only.
+
 请不要在公开的 Issue 里描述漏洞细节。
 
 到仓库的 **Security › Report a vulnerability** 提交一份私密报告（GitHub 的私密漏洞报告功能），写清楚：
@@ -27,7 +29,7 @@ SimpleOps Agent 会拿着你交给它的账号去登录服务器、查询监控�
 1. **先改根账号密码。** 安装后有一个根账号 `SimpleOps`，默认密码也是 `SimpleOps`。这个默认密码是公开的。为了方便试用，系统不强制你修改（没改时页面顶部一直显示红条，对外监听时启动日志也会警告），但放到真实环境之前请先在头像菜单里改掉。
 2. **管理员等同于能在 Agent 所在的机器上运行程序。** 管理员可以登记“本机程序”类型的 MCP 服务，Agent 会在自己所在的机器上启动这个程序（每次新增、修改、删除都单独记操作日志，写明命令和参数）。所以管理员角色（以及根账号）只交给你信得过的人。
 3. **对外访问必须走 HTTPS。** 默认监听所有网卡的 18800 端口、用明文 HTTP，密码和会话令牌在网络上是明文。别的电脑要访问时，在 `config.yaml` 的 `server.tls` 填证书直接用 HTTPS，或者放在 nginx、Caddy 这类反向代理后面启用 HTTPS 并只让代理访问 18800 端口（见[安装和升级 › 配 HTTPS](docs/manual/zh/install-upgrade.md#配-https)）。
-4. **提问时会把数据发给你配置的大模型。** 包括你的问题、Agent 查到的命令输出和监控数据、命中的知识库片段。要让数据完全不出内网，请接本地模型。知识库导入时会检测密码、密钥这类内容并默认打码，但这不能代替你自己把关。
+4. **提问时会把数据发给你配置的大模型。** 包括你的问题、附件和图片、Agent 查到的命令输出和监控数据、命中的知识库片段、你自己的个人记忆（完整清单见[安全与数据去向](docs/manual/zh/security.md#哪些数据会发给大模型)）。要让数据完全不出内网，请接本地模型。知识库导入时会检测密码、密钥这类内容并默认打码，但这不能代替你自己把关。
 
 ## 部署建议
 

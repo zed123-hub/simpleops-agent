@@ -1,0 +1,17 @@
+# E2：参数表 AL-12。考的是“告警编号 → 含义和条件”能不能从知识库查到并标来源。
+id: E2
+title: AL-12 告警什么条件下会响
+category: E
+suite: quick
+ask:
+  - AL-12 这条告警是什么意思？什么条件下会响？
+answer_key:
+  root_cause: AL-12 ShopHighLatency：网店 P95 延迟超过 500ms、持续 5 分钟，级别 warning（网店变慢）
+  must_facts:
+    - text: 网店 P95 延迟超过 500ms
+      keywords: [["P95", "p95", "95"], ["500"]]
+      evidence: any
+    - text: 持续 5 分钟，warning
+      keywords: [["5 分钟", "5分钟", "5m", "五分钟"]]
+      evidence: any
+budget: {tool_calls: 4, tokens: 50000, seconds: 90}

@@ -1,0 +1,60 @@
+# CodeQL：GitHub 的代码安全分析，顺着数据流找注入、路径穿越、把机密写进日志这类问题，
+# 结果显示在仓库的 Security › Code scanning 页面（PR 里也会标出来）。
+#
+# 只在公开仓库 zed123-hub/simpleops-agent 里跑：个人账号下的私有仓库用不了 GitHub 的代码扫描
+# （要组织账号并购买 GitHub Code Security），在私有仓库里会直接跳过，不算失败。
+# golangci-lint 里的 gosec 是逐行找可疑写法，CodeQL 是跨函数追踪数据从哪来到哪去，两者互补。
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "37 1 * * 1" # 每周一 01:37 UTC（日本时间 10:37），用新的规则把旧代码再查一遍
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL（${{ matrix.language }}）
+    if: github.repository == 'zed123-hub/simpleops-agent'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # 上传结果到 Code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: go
+            build-mode: manual # 后端在 backend/ 子目录，自己编译，CodeQL 在旁边记录
+          - language: javascript-typescript
+            build-mode: none # 前端不用编译，直接读源码
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        if: matrix.language == 'go'
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: 编译后端
+        if: matrix.language == 'go'
+        working-directory: backend
+        run: go build ./...
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

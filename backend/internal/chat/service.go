@@ -23,7 +23,9 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/filestore"
 	"github.com/zed123-hub/simpleops-agent/internal/inventory"
 	"github.com/zed123-hub/simpleops-agent/internal/skill"
+	"github.com/zed123-hub/simpleops-agent/internal/toolhabit"
 	"github.com/zed123-hub/simpleops-agent/internal/usage"
+	"github.com/zed123-hub/simpleops-agent/internal/usermemory"
 )
 
 // ErrNotFound 表示会话不存在（或者不是调用者能用的，见 actor.go）。
@@ -49,6 +51,10 @@ type Service struct {
 
 	foldMu  sync.Mutex
 	folding map[uint]bool // 正在压缩记忆的会话
+
+	team teamSettings // 多 Agent 的设置（collab.go）
+
+	unseen func(ctx context.Context, u Unseen) // 提问的人不在页面上时告诉他（unseen.go）；为空时不提醒
 }
 
 // Settings 是“设定”页面里影响每轮对话的配置。某一项为空表示不用这项功能（全部工具可用、没有技能、不记用量）。
@@ -75,6 +81,18 @@ type Options struct {
 	// Unwatched 是网页回答在页面关掉后（没人看着）的上限：轮数、token（token 只管外部模型）。
 	// 有人看着时不限；页面关掉超过 unwatchedGrace 以后才生效（见 webLimits）。零值表示页面关了也不限。
 	Unwatched agent.Limits
+	// ToolCatalog 是按需带工具说明（rc.12，docs/design/29）：本轮 MCP 工具超过 Over 个时只给模型一份目录，
+	// 开头最多带 Preload 个预选工具的完整说明。Over 为 0 表示一直全部带上。
+	ToolCatalog ToolCatalogOptions
+	// Habits 记下每类问题用了哪些工具，下次开头就带上（toolhabit 包）；为空时不学，只按技能预选。
+	Habits     *toolhabit.Store
+	UserMemory *usermemory.Service
+}
+
+// ToolCatalogOptions 是按需带工具说明的设置（config.yaml 的 agent.tool_catalog）。
+type ToolCatalogOptions struct {
+	Over    int
+	Preload int
 }
 
 // unwatchedGrace 是页面断开多久才算“没人看着”。刷新页面、切到别的会话、网络抖一下都会短暂断开，不算关掉页面。
@@ -128,6 +146,7 @@ func (s *Service) cleanFiles(ctx context.Context) {
 		} else if n > 0 {
 			log.Printf("清理了 %d 个没人用的附件原件", n)
 		}
+		s.cleanTraces(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -184,7 +203,7 @@ func (s *Service) StartAndSubscribe(ctx context.Context, a Actor, conversationID
 		unsubscribe func()
 	)
 	_, err := s.startTurn(ctx, a, conversationID, question, opts, func(t *liveTurn) {
-		snapshot, events, unsubscribe, _ = t.subscribe() // 刚登记、还没开始跑，不会失败
+		snapshot, events, unsubscribe, _ = t.subscribe(t.askedBy, true) // 提问的人自己在看；刚登记、还没开始跑，不会失败
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -198,6 +217,10 @@ type AskOptions struct {
 	AttachmentIDs []uint
 	// ForceKnowledge 表示第一步必须检索知识库：用户点了答复下面的“查知识库再答”。
 	ForceKnowledge bool
+	// Continue 表示用户点了阶段性答复下面的“接着查”：从上次存的进度接着走，查过的不重查（collab.go）。
+	Continue bool
+	// RestartAgent 是用户点进之前问题里的一个子 Agent 直接对它说话（例如 "m42/A1"）：这一轮一开始就按上次的进度重启它。
+	RestartAgent string
 }
 
 // startTurn 占住会话、保存问题（并把附件绑定到这条提问上），然后在后台回答。beforeRun 在回答开始跑之前调用（可以为 nil）。
@@ -218,14 +241,31 @@ func (s *Service) startTurn(ctx context.Context, a Actor, conversationID uint, q
 	if err := s.checkAttachments(ctx, a, conv, attachmentIDs); err != nil {
 		return nil, err
 	}
+	if opts.Continue { // 先确认有进度可以接着查，没有就不占会话
+		if _, err := s.loadCheckpoint(ctx, conv.ID); err != nil {
+			return nil, err
+		}
+	}
 	turnCtx, cancel := context.WithCancelCause(s.baseContext())
-	t, msg, err := s.turns.begin(ctx, conv, a, question, attachmentIDs, cancel)
+	// 网页回答有人看着：回答途中能插话、回答询问卡片、对子 Agent 说话（collab.go）
+	t, msg, err := s.turns.begin(ctx, conv, a, question, attachmentIDs, cancel, agent.NewLive())
 	if err != nil {
 		cancel(nil)
 		return nil, err
 	}
 	s.renameIfNew(ctx, conv, question)
 	t.forceKnowledge = opts.ForceKnowledge
+	t.resume, t.restartRef = opts.Continue, opts.RestartAgent
+	if ref := opts.RestartAgent; ref != "" {
+		// 提问上记下是对哪个子 Agent 说的（页面显示“→ 对「查 db01」说”）。开始回答前就记好，页面接着看这一轮时读得到
+		to := ref
+		if p, err := s.priorAgent(ctx, conv.ID, ref); err == nil {
+			to = strings.TrimSpace(ref + " " + p.Agent.Title)
+		}
+		if err := s.db.WithContext(ctx).Model(msg).Update("to_agent", to).Error; err != nil {
+			log.Printf("会话 #%d：记下对哪个子 Agent 说的失败（不影响回答）：%v", conv.ID, err)
+		}
+	}
 	if beforeRun != nil {
 		beforeRun(t)
 	}
@@ -234,12 +274,14 @@ func (s *Service) startTurn(ctx context.Context, a Actor, conversationID uint, q
 	background.Go(turnCtx, fmt.Sprintf("网页回答（会话 #%d）", conv.ID), func() {
 		defer s.turns.wg.Done()
 		defer cancel(nil)
-		_, _ = s.run(turnCtx, t, conv, msg, limits, nil) // 结果和错误都已经保存在答复里、推送给了页面
+		reply, _ := s.run(turnCtx, t, conv, msg, limits, nil) // 结果和错误都已经保存在答复里、推送给了页面
+		s.tellAnswered(turnCtx, t, conv, reply)
 	})
 	return t, nil
 }
 
-// webLimits 返回网页回答的上限：有人看着时不限；页面关掉超过 unwatchedGrace 以后按 opts.Unwatched 限，
+// webLimits 返回网页回答的上限：有人看着时不限（只算能停止这一轮的人，见 liveTurn.subs）；
+// 页面关掉超过 unwatchedGrace 以后按 opts.Unwatched 限，
 // 到顶时给阶段性答复（agent.Limits.Unattended）。又有人打开看时，上限随之不再生效。
 func (s *Service) webLimits(t *liveTurn) agent.Limits {
 	u := s.opts.Unwatched
@@ -250,6 +292,16 @@ func (s *Service) webLimits(t *liveTurn) agent.Limits {
 	limits.MaxIterations, limits.MaxTokens = u.MaxIterations, u.MaxTokens
 	limits.Unattended = func() bool { return t.unwatched(unwatchedGrace) }
 	return limits
+}
+
+// teamWatched 告诉子 Agent 现在有没有人看着（agent.TeamOptions.Watched）。网页回答有人看着时子 Agent 不限步数、
+// 消息条数和派活批数，和主管一样；页面关掉 unwatchedGrace 以后（和主管的上限同一个时刻，webLimits）
+// 回到原来的上限。从头到尾没人看着的回答（任务、故障自动调查）返回 nil：子 Agent 一直按上限。
+func teamWatched(t *liveTurn, unattended bool) func() bool {
+	if unattended {
+		return nil
+	}
+	return func() bool { return !t.unwatched(unwatchedGrace) }
 }
 
 // UsesLocalModel 告诉任务、故障调查、开发助手：这个会话这次会不会用本地模型（agent.ModelChoice.Local）。
@@ -268,9 +320,10 @@ func (s *Service) Ask(ctx context.Context, a Actor, conversationID uint, questio
 }
 
 // AskWithLimits 以“自动调查”的身份提问并等它答完，本轮使用指定的上限。
-// 没人看着的场景（例如收到告警后自动调查）用它，必须给出轮数和 token 上限，到了上限给阶段性答复。
+// 没人看着的场景（例如收到告警后自动调查）用它，必须给出轮数上限（token 上限可以不设），到了上限给阶段性答复。
 // 会话正好在回答别人的追问时，等它答完再问（直到 ctx 超时）。
 func (s *Service) AskWithLimits(ctx context.Context, conversationID uint, question string, sink event.Sink, limits agent.Limits) (*Message, error) {
+	limits.Background = true // 从头到尾没人看着：不管设没设上限，工具照样收紧、子 Agent 照样有上限
 	return s.askAndWait(ctx, SystemActor, conversationID, question, sink, limits, true)
 }
 
@@ -288,7 +341,7 @@ func (s *Service) askAndWait(ctx context.Context, a Actor, conversationID uint, 
 	turnCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	for {
-		t, msg, err := s.turns.begin(ctx, conv, a, question, nil, cancel)
+		t, msg, err := s.turns.begin(ctx, conv, a, question, nil, cancel, nil)
 		if err == nil {
 			s.renameIfNew(ctx, conv, question)
 			s.turns.wg.Add(1)
@@ -314,7 +367,8 @@ func (s *Service) Subscribe(ctx context.Context, a Actor, conversationID uint) (
 		return nil, nil, nil, err
 	}
 	if t := s.turns.local(conversationID); t != nil {
-		return t.subscribe()
+		name, _ := a.askedBy()
+		return t.subscribe(name, a.canStop(t.askedByID))
 	}
 	state, err := s.turns.state(ctx, conversationID)
 	if err != nil {
@@ -380,18 +434,40 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		reply.Content = "> 还在排队时就停止了，没有开始回答。"
 		return s.finish(ctx, t, conv, reply, choice, spent, nil, nil, err, publish)
 	}
-	defer release()
+	// 卡片没人回答、别的活都干完、整轮停下来等人时先让出名额（agent.Live.Pause），等到回答再排队领回来
+	slot := &pauseSlot{release: release}
+	defer slot.releaseNow()
+	if t.live != nil {
+		asking := func() { s.tellAsking(ctx, t, conv) } // 提问的人不在页面上：提醒他有卡片在等他
+		t.live.Asked, t.live.Pause = asking, s.livePause(ctx, slot, publish, asking)
+		t.live.AllowCard = s.allowCard(t.askedByID)
+	}
 	s.turns.markRunning(ctx, t)
 
 	// 第 2 步：本轮用会话选的模型（没选、或选的模型已删除时用默认模型），开始时定下来，中途换模型只影响下一轮。
 	choice = s.runner.Pick(modelIDOf(conv))
+	// 设定里指定了查询模型时，查的每一步用它，写结论还用 choice（agent/phased.go）。
+	t.queryModel = s.runner.PickQuery(choice)
 	publish(event.Event{Type: event.TypeStarted, Data: event.Started{
 		ConversationID: conv.ID, Model: choice.Name, ModelID: choice.ID, AskedBy: t.askedBy}})
+	// 上一轮之后压缩过会话：答复开头提示一次（folds.go）
+	s.showCompaction(ctx, conv.ID, publish)
 
 	// 第 3 步：准备项目环境、记忆（摘要 + 最近原话）、证据记录器和本轮工具（按资源管理里的工具开关和设定里的技能），运行 Agent。
 	scope := inventory.Scope{ProjectID: conv.ProjectID, Environment: conv.Environment}
 	recorder := evidence.NewRecorder()
+	// 运行记录（谁派了谁、每次调用模型和工具、往来消息），回答中推给页面，答完存进 run_traces（collab.go）
+	t.trace = agent.NewTrace(publish)
+	// 点了“接着查”：上次的证据按原来的顺序先放回来，编号和上次一样
+	var checkpoint *checkpointRow
+	if t.resume {
+		if cp, err := s.loadCheckpoint(ctx, conv.ID); err == nil {
+			checkpoint = cp
+			seedCheckpointEvidence(recorder, cp)
+		}
+	}
 	var imageSteps []agent.Step
+	var turnTools *tools.Toolset
 	result, runErr := func() (result *agent.TurnResult, err error) {
 		// 模型适配、工具、MCP 里哪里出了程序错误（panic）都只算这一轮出错：记下堆栈、照常保存答复，
 		// 不能让整个服务退出（后台回答和自动调查都在单独的 goroutine 里跑）。
@@ -418,6 +494,12 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		if err != nil {
 			return nil, err
 		}
+		// 个人记忆：只在个人会话里、只用提问人自己的（usermemory.go）。小索引接在会话记忆后面，加上记一笔、查记忆两个工具。
+		if t.memory = s.turnMemoryFor(ctx, conv, t, limits, question, publish); t.memory != nil {
+			memory += t.memory.indexPrompt(ctx)
+			t.memory.showConsolidation(ctx)
+			turn.Memory = t.memory
+		}
 		// 从头到尾没人看着的回答（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
 		// 也只查自己的环境（任务打开了“允许查别的环境”时除外，见 tools/crossenv.go）。
 		// 网页回答页面关了才有上限，问的人还是那个人，工具照旧。
@@ -435,10 +517,12 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 			return nil, err
 		}
 		turn.Attachments = docs
-		turnTools, err := tools.Build(ctx, s.toolDeps, turn)
+		turnTools, err = tools.Build(ctx, s.toolDeps, turn)
 		if err != nil {
 			return nil, err
 		}
+		// 接的 MCP 工具多时只给模型一份目录，开头带上技能里提到的、按过去同类问题学到的工具（toolhabits.go）
+		s.useToolCatalog(ctx, conv.ID, scope, turnTools)
 		attachmentOnly := question.Content == attachmentOnlyQuestion
 		if attachmentOnly {
 			// 只发了附件：当新话题，先说附件是什么、问要做什么
@@ -453,10 +537,17 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		input := agent.TurnInput{
 			Project: project, Env: env, Scope: scope,
 			History: history, Question: questionText, Tools: turnTools, Skills: skillPrompt, Limits: limits, Model: choice,
+			QueryModel:  t.queryModel,
 			Attachments: attachments,
 			Knowledge:   probe.hint(),
 			Memory:      memory, ToolResultTokens: s.toolResultTokens(turn.Unattended),
 			Language: language,
+			Team:     s.teamOptions(ctx, conv, question, t.restartRef, t.askedBy),
+			Live:     t.live, Trace: t.trace, Recorder: recorder,
+		}
+		input.Team.Watched = teamWatched(t, turn.Unattended)
+		if checkpoint != nil {
+			input.Resume = &checkpoint.Checkpoint
 		}
 		// 有迹象要查知识库 / 官方手册时，第一步就查（lookup.go）。无人值守的任务、自动调查照旧由模型自己决定。
 		if !turn.Unattended {
@@ -479,6 +570,7 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		return result, err
 	}()
 	reply.Steps = imageSteps
+	t.result = result
 	if result != nil {
 		reply.Content = result.Answer
 		reply.Steps = append(imageSteps, result.Steps...)
@@ -488,7 +580,13 @@ func (s *Service) run(ctx context.Context, t *liveTurn, conv *Conversation, ques
 		}
 	}
 	items, skills = recorder.All(), recorder.Skills()
-	return s.finish(ctx, t, conv, reply, choice, spent, items, skills, runErr, publish)
+	if turnTools != nil {
+		t.toolUses = turnTools.ToolUses()
+	}
+	saved, err := s.finish(ctx, t, conv, reply, choice, spent, items, skills, runErr, publish)
+	// 记下这次用了哪些工具、答复引用了哪些，下次同类问题开头就带上（toolhabits.go）
+	s.learnTools(ctx, scope, turnTools, saved, err)
+	return saved, err
 }
 
 // errInternal 是回答中途程序出错（panic）时给页面看的说明；堆栈只写服务日志，不放进答复。
@@ -518,18 +616,38 @@ func (s *Service) finish(ctx context.Context, t *liveTurn, conv *Conversation, r
 	case runErr != nil:
 		reply.Error = runErr.Error()
 	}
-	if reply.Stopped {
+	if partial := t.result != nil && t.result.Partial; reply.Stopped || partial {
 		for i := range reply.Steps {
 			if reply.Steps[i].Status == "" { // 停止时还没执行完的工具
 				reply.Steps[i].Status, reply.Steps[i].Summary = "stopped", "已停止，没有结果"
 			}
 		}
-		items = markCanceled(items)
+		items = markCanceled(items, reply.Stopped)
 	}
+	// 模型合写的编号（[E1、E2]、【E1】）先统一成 [E1][E2]，下面整理编号、核对来源只认这种写法（evidence/citation.go）
+	reply.Content = evidence.NormalizeCitations(reply.Content, items)
+	// 来源只留本轮用到的、编号从 E1 起重排（沿用了没用上的去掉），正文和步骤里的编号跟着换（evidence/renumber.go）
+	allItems := items // 重排前的全部证据：存进度时要按原来的编号存（collab.go）
+	items, renumbered := evidence.Renumber(items, reply.Content)
+	reply.Content = evidence.RewriteCitations(reply.Content, renumbered)
+	for i := range reply.Steps {
+		reply.Steps[i].EvidenceIDs = evidence.RewriteIDs(reply.Steps[i].EvidenceIDs, renumbered)
+	}
+	// 答复里的 [M编号]：提问人自己现在还算数的记忆才留下，单独列进来源（不算证据），用到了在开头提示一句（usermemory.go）
+	var memories []evidence.MemoryUse
+	reply.Content, memories = t.memory.cite(ctx, reply.Content)
+	showRecall(publish, memories)
 	report := evidence.BuildReport(items, reply.Content)
+	report.Memories = memories
 	report.Skills = skills
+	report.Tools = t.toolUses
 	report.KnowledgeUnchecked = t.knowledgeUnchecked
+	report.Truncated = t.result != nil && t.result.Truncated
 	reply.Sources = &report
+	// 答复以外、答完还看得到的文字里的编号也跟着换：小字提示、询问卡片，下面存的运行记录、置顶的报告
+	recite := func(text string) string { return evidence.RewriteNotes(text, allItems, renumbered) }
+	t.reciteActivities(publish, recite)
+	reply.Activities = t.activitySnapshot()
 
 	// 用独立的 context 保存：即使回答被停止、服务正在停止，也把已有结果存下来。
 	save := context.WithoutCancel(ctx)
@@ -539,19 +657,42 @@ func (s *Service) finish(ctx context.Context, t *liveTurn, conv *Conversation, r
 		return nil, fmt.Errorf("保存答复失败: %w", err)
 	}
 	s.db.WithContext(save).Model(conv).Update("updated_at", reply.CreatedAt)
-	s.recordUsage(save, conv, choice, spent, conv.Kind)
+	traced := s.saveTrace(save, conv, reply, t.trace, t.result, allItems, renumbered, recite)
+	s.settlePins(save, conv, reply, t, traced) // 在推送 done 之前：页面收到 done 重新读名册时已经是新的
+	// 设了查询模型时按两个模型分开记：写结论的模型记总数扣掉查询的部分，查询模型单独一条。
+	s.recordUsage(save, conv, choice, spent.Answer(), conv.Kind)
+	if spent.Query.Calls > 0 {
+		s.recordUsage(save, conv, t.queryModel, agent.Usage{
+			InputTokens: spent.Query.InputTokens, OutputTokens: spent.Query.OutputTokens, Calls: spent.Query.Calls,
+			EstimatedTokens: spent.Query.EstimatedTokens}, conv.Kind)
+	}
 
 	if runErr != nil {
 		publish(event.Event{Type: event.TypeError, Data: event.Error{Message: runErr.Error()}})
 	}
+	reply.SeenBy = t.viewers() // 推送 done 之前记：页面收到以后就断开了
 	publish(event.Event{Type: event.TypeDone, Data: event.Done{
 		MessageID: reply.ID, Content: reply.Content, Sources: report, Stopped: reply.Stopped, Error: reply.Error,
 		Model: choice.Name, ModelID: choice.ID, InputTokens: spent.InputTokens, OutputTokens: spent.OutputTokens,
-		Calls: spent.Calls, ThinkingMS: reply.ThinkingMS,
+		Calls: spent.Calls, ThinkingMS: reply.ThinkingMS, Renumbered: changedIDs(renumbered), Resumable: reply.Resumable,
 	}})
 	s.turns.end(t, status, reply.ID)
 	s.scheduleFold(conv.ID)
 	return reply, runErr
+}
+
+// changedIDs 返回编号有变化的那部分对照（页面据此把回答过程中显示的步骤编号换成新的），都没变时为 nil。
+func changedIDs(ids map[string]string) map[string]string {
+	var out map[string]string
+	for old, now := range ids {
+		if old != now {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[old] = now
+		}
+	}
+	return out
 }
 
 // recordUsage 把一次模型调用的用量记进用量表（删会话也不会丢）。kind 是 chat、incident 或 memory（记忆摘要）。
@@ -563,7 +704,7 @@ func (s *Service) recordUsage(ctx context.Context, conv *Conversation, choice ag
 	err := s.settings.Usage.Add(ctx, usage.Record{
 		ModelID: choice.ID, Provider: choice.Provider, Model: choice.Version,
 		ProjectID: conv.ProjectID, Environment: conv.Environment, ConversationID: conv.ID, Kind: kind,
-		InputTokens: spent.InputTokens, OutputTokens: spent.OutputTokens, Calls: spent.Calls,
+		InputTokens: spent.InputTokens, OutputTokens: spent.OutputTokens, Calls: spent.Calls, EstimatedTokens: spent.EstimatedTokens,
 	})
 	if err != nil {
 		log.Printf("警告：%v", err)
@@ -608,6 +749,7 @@ func (s *Service) prepareTurn(ctx context.Context, conv *Conversation, scope inv
 	}
 	plan.RecordPinned(recorder)
 	turn.Skills = plan.LoadableDocs()
+	turn.Pinned = plan.PinnedDocs()
 	return turn, plan.PromptSection(question), nil
 }
 
@@ -626,13 +768,16 @@ func (s *Service) SkillTarget(ctx context.Context, conversationID uint) (skill.T
 	return target, nil
 }
 
-// markCanceled 把“因为用户停止而被取消”的查询改成好懂的说法，
+// markCanceled 把停下来时还没查完、被取消的查询改成好懂的说法（byUser：有人点了停止；否则是到了上限），
 // 不然来源里会显示一长串带 context canceled 的连接错误，看起来像是系统出了故障。
-func markCanceled(items []evidence.Evidence) []evidence.Evidence {
+func markCanceled(items []evidence.Evidence, byUser bool) []evidence.Evidence {
+	summary, reason := "用户停止时这次查询还没完成，没有结果", "已手动停止，查询被取消"
+	if !byUser {
+		summary, reason = "到上限停下时这次查询还没完成，没有结果", "到了这次运行的上限，查询被取消"
+	}
 	for i := range items {
 		if items[i].Status == evidence.StatusError && strings.Contains(items[i].Error, context.Canceled.Error()) {
-			items[i].Summary = "用户停止时这次查询还没完成，没有结果"
-			items[i].Error = "已手动停止，查询被取消"
+			items[i].Summary, items[i].Error = summary, reason
 		}
 	}
 	return items

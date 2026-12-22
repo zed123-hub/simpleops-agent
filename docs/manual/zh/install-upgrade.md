@@ -38,7 +38,17 @@ CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector 要超级用户启用一次
 
 任选一种。装好后照上面建账号（在本机用 `sudo -u postgres psql` 进去执行），程序里填主机 `127.0.0.1`、端口 `5432`。
 
-- RHEL、Rocky、AlmaLinux 9（PostgreSQL 官方仓库）：
+- RHEL、Rocky、AlmaLinux 8～10（系统自带的软件源）。命令最少，云服务器通常走云厂商的镜像，国内也快：
+
+  ```bash
+  sudo dnf module install -y postgresql:16/server   # 10 没有模块，改成 sudo dnf install -y postgresql-server
+  sudo dnf install -y pgvector                      # 只有装知识库平台才要；8 的软件源里没有，要装的话整段改用下面的 PostgreSQL 官方仓库
+  sudo postgresql-setup --initdb
+  sudo sed -i -E 's/^(host\s+all\s+all\s+\S+\s+)\S+$/\1scram-sha-256/' /var/lib/pgsql/data/pg_hba.conf   # 默认是 ident，用密码连不上
+  sudo systemctl enable --now postgresql
+  ```
+
+- RHEL、Rocky、AlmaLinux 9（PostgreSQL 官方仓库；8 把下面地址里的 `EL-9` 换成 `EL-8`）：
 
   ```bash
   sudo dnf install -y https://download.postgresql.org/pub/repos/yum/reporpms/EL-9-x86_64/pgdg-redhat-repo-latest.noarch.rpm
@@ -65,7 +75,7 @@ CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector 要超级用户启用一次
   sudo docker exec -it postgres psql -U postgres     # 进去建账号
   ```
 
-不装知识库平台时，前两种去掉 `pgvector` 那个包也行。测试连接时如果报 `ident` 或 `peer` 认证失败，把 `pg_hba.conf` 里 `127.0.0.1/32` 那一行的认证方式改成 `scram-sha-256`，再 `sudo systemctl reload postgresql-17`（Debian/Ubuntu 是 `postgresql`）。
+不装知识库平台时，前三种去掉 `pgvector` 那个包也行。测试连接时如果报 `ident` 或 `peer` 认证失败，把 `pg_hba.conf` 里 `127.0.0.1/32` 那一行的认证方式改成 `scram-sha-256`，再 `sudo systemctl reload postgresql-17`（系统自带的软件源和 Debian、Ubuntu 是 `postgresql`）。
 
 ## 安装
 
@@ -76,7 +86,7 @@ CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector 要超级用户启用一次
 | RHEL、Rocky、AlmaLinux、openEuler 等 | `simpleops-agent-linux-amd64.rpm` | `sudo dnf install ./simpleops-agent-linux-amd64.rpm`，再运行 `sudo simpleops-agent-setup` |
 | Debian、Ubuntu | `simpleops-agent-linux-amd64.deb` | `sudo apt install ./simpleops-agent-linux-amd64.deb`，再运行 `sudo simpleops-agent-setup` |
 | 其他带 systemd 的 Linux | `simpleops-agent-linux-amd64.tar.gz` | 解压后在解压出的目录里运行 `sudo bash deploy/install.sh` |
-| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` 和 `init-env.sh`（Releases 里也有） | 两个文件放同一个目录，先 `sh init-env.sh`（随机生成数据库密码写进 `.env`），再 `docker compose up -d`（它把 Agent 和一个 PostgreSQL 容器一起起好），文件开头写了可以改的几项 |
+| 容器 | 仓库里的 `deploy/docker/docker-compose.yml` 和 `init-env.sh`（Releases 里也有） | 两个文件放同一个目录，先 `sh init-env.sh`（随机生成数据库密码写进 `.env`），再 `docker compose up -d`（它把 Agent 和一个 PostgreSQL 容器一起起好）。默认拉 `latest`，它只跟正式版：装预发布版要先在 `.env` 里写一行 `SIMPLEOPS_VERSION=<版本标签>`。其他可以改的几项写在文件开头 |
 
 rpm 和 deb 只负责放文件，所以装完要再运行一次 `simpleops-agent-setup` 完成设置；tar 包的 `install.sh` 做的是同一件事。设置过程不提任何问题：
 
@@ -102,18 +112,57 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 | 内容 | 位置 |
 | --- | --- |
-| 程序 | `/usr/bin/simpleops-server`、`/usr/bin/simpleops-check`、`/usr/bin/simpleops-agent-setup` |
+| 程序 | `/usr/bin/simpleops-server`、`/usr/bin/simpleops-agent-setup`，预检命令 `/usr/bin/simpleops-check`（指向 `simpleops-server` 的链接） |
 | 脚本、配置模板、这份手册的副本 | `/usr/share/simpleops-agent/` |
 | 服务配置、安装令牌、脚本交来的凭据 | `/etc/simpleops-agent/`（`config.yaml`、`simpleops.env`、`credentials/`） |
 | 数据（资源登记、网页交来的凭据、加密密钥、数据库地址） | `/var/lib/simpleops-agent/` |
 
 服务用专门的系统账号 `simpleops-agent` 运行，不用 root。
 
+### 用命令一次装完
+
+已经按上面在本机装好 PostgreSQL（Docker、Podman 装的不适用，脚本要用本机的 `postgres` 账号）、把安装包下载到了 `/root`，想不打开网页就接好数据库，可以用下面的脚本（RHEL 系；Debian、Ubuntu 把 `dnf` 换成 `apt`、`.rpm` 换成 `.deb`）。已经在网页上接过数据库的不要用：脚本会给数据库账号换新密码，网页上存的旧密码就连不上了。数据库密码随机生成，只写进 Agent 的配置，中途出错改好后可以重跑：
+
+```bash
+sudo tee /root/simpleops-agent-install.sh >/dev/null <<'EOF'
+set -e; cd /
+sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -qAt "$@"; }
+PW=$(tr -dc A-Za-z0-9 </dev/urandom | head -c 24)
+[ -n "$(sql -c "SELECT 1 FROM pg_roles WHERE rolname='simpleops'")" ] || sql -c "CREATE ROLE simpleops LOGIN"
+[ -n "$(sql -c "SELECT 1 FROM pg_database WHERE datname='simpleops'")" ] || sql -c "CREATE DATABASE simpleops OWNER simpleops ENCODING 'UTF8' TEMPLATE template0"
+sql -c "ALTER ROLE simpleops PASSWORD '$PW'"
+dnf install -y /root/simpleops-agent-linux-amd64.rpm
+SIMPLEOPS_DB_URL="postgres://simpleops:${PW}@127.0.0.1:5432/simpleops?sslmode=disable" PUBLIC_URL=http://127.0.0.1:18800 simpleops-agent-setup
+EOF
+sudo bash /root/simpleops-agent-install.sh
+```
+
+请像这样写成脚本文件再运行，不要把命令一行一行贴进终端：换了窗口，变量里的密码就没有了，数据库里的密码和配置里的会对不上。`PUBLIC_URL` 是浏览器打开它的地址，按实际情况改。
+
+### 装在有公网地址的云服务器上
+
+安装命令打印的是云服务器的内网地址，在你的电脑上打不开。**不要直接对公网开放端口**：默认密码是公开的，HTTP 又是明文，拿到管理员账号的人能改设定、读资料，还能通过登记 MCP 在这台服务器上运行程序。两种做法选一种：
+
+**SSH 隧道**（一个人用，最省事）：让 Agent 只听本机。在 `/etc/simpleops-agent/config.yaml` 的 `server` 下面只改这一行，别的行留着不动（删掉 `access_token_ref` 的话，网页就不用登录了）：
+
+```yaml
+server:
+  listen: "127.0.0.1:18800"
+```
+
+`sudo systemctl restart simpleops-agent` 之后，在你的电脑上开一条隧道，窗口不要关，再打开 `http://127.0.0.1:18800`：
+
+```bash
+ssh -L 18800:127.0.0.1:18800 <用户>@<服务器公网地址>
+```
+
+**直接用公网地址打开**（几个人用，或者要用手机看）：先通过隧道登录，改掉默认密码；再按下面的[配 HTTPS](#配-https)配好证书；最后在云厂商的防火墙或安全组里放行 HTTPS 的端口，来源只填你们自己的公网地址，不要留空或填 `0.0.0.0/0`。你的公网地址变了以后会打不开，回控制台更新来源就行。
+
 ### 装知识库平台（可选）
 
 不装它 Agent 也能完整使用；也可以接你们已有的知识库（在“资源管理”里登记成 MCP、勾“这是知识库”）。知识库平台是另一个程序，自己的网页、账号和数据库（库 `simpleops_knowledge`，要 pgvector），可以和 Agent 装在同一台机器，也可以分开。
 
-- **安装包**在它自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge/releases) 的 Releases 里（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），请装 Agent 那个版本配套的版本：从 v1.0.0-rc.5 起两边的版本号分开走，[更新说明](../../../CHANGELOG.md)里每个 Agent 版本都写明配哪个知识库版本（例如 Agent v1.0.0-rc.9 配知识库平台 v1.0.0-rc.5）。v1.0.0-rc.3 及以前在本仓库的 Releases 里，从 v1.0.0-rc.4 起搬了过去，包名、服务名都没变。
+- **安装包**在它自己的仓库 [zed123-hub/simpleops-knowledge](https://github.com/zed123-hub/simpleops-knowledge/releases) 的 Releases 里（`simpleops-knowledge-linux-amd64.rpm`、`.deb`、`.tar.gz`），请装 Agent 那个版本配套的版本：从 v1.0.0-rc.5 起两边的版本号分开走，[更新说明](../../../CHANGELOG.md)里每个 Agent 版本都写明配哪个知识库版本（例如 Agent v1.0.0-rc.20 配知识库平台 v1.0.0-rc.7）。v1.0.0-rc.3 及以前在本仓库的 Releases 里，从 v1.0.0-rc.4 起搬了过去，包名、服务名都没变。
 - **怎么装**：和 Agent 一样，装完运行 `sudo simpleops-knowledge-setup`，打开网页（默认端口 18900）先“连接数据库”，再用 `SimpleOps` / `SimpleOps` 登录。详细步骤见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。
 - **接到 Agent**：在知识库平台“设定 › 接口令牌”发一个“运维”角色的令牌，再到 Agent“设定 › 知识库”填平台的地址和这个令牌，测试通过后选对应平台上的哪个项目（见[知识库](knowledge.md)）。第一次安装时就接了数据库、Agent 也装在同一台机器上时，`simpleops-knowledge-setup` 会自动接好；升级时不动 Agent 的设置。
 - 知识库平台没有容器镜像；Agent 用容器方式跑时，知识库平台照样用安装包装在宿主机或别的机器上。
@@ -122,7 +171,21 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 国内网络、或者装在不能上外网的内网时，安装过程里要联网的只有下载安装包（GitHub）。程序本身启动、升级都不联网，数据库也是你们自己准备的。
 
-**安装包下载慢或下不了**：在能访问 GitHub 的电脑上从 Releases 页面下载，拷到服务器上再装，例如 `sudo dnf install ./simpleops-agent-linux-amd64.rpm`。每个版本都附了 `checksums.txt`，拷过去后可以用 `sha256sum -c checksums.txt --ignore-missing` 核对。
+**安装包下载慢**：内地服务器直连 GitHub 能通，但往往很慢，实测一个 27 MB 的安装包下载了 11 分钟。用能接着下的方式下载，断了重新运行同一条命令；已经下完时再运行会报 416，不是出错：
+
+```bash
+V=v1.0.0-rc.20     # 换成要装的版本
+curl -fL -C - -O https://github.com/zed123-hub/simpleops-agent/releases/download/$V/simpleops-agent-linux-amd64.rpm
+curl -fLO https://github.com/zed123-hub/simpleops-agent/releases/download/$V/checksums.txt
+sha256sum -c checksums.txt --ignore-missing      # 要看到 OK
+sudo dnf install -y ./simpleops-agent-linux-amd64.rpm
+```
+
+**或者在自己的电脑上下载再传过去**（服务器不能上外网时也用这个办法）：从 Releases 页面下载安装包和 `checksums.txt`，用 `scp` 传到服务器，核对、安装的命令同上：
+
+```bash
+scp simpleops-agent-linux-amd64.rpm checksums.txt <用户>@<服务器地址>:
+```
 
 **容器方式拉不到镜像**：Releases 里有 `simpleops-agent-image-linux-amd64.tar.gz`（Agent 的镜像）和 `simpleops-postgres-image-linux-amd64.tar.gz`（`docker-compose.yml` 用的 `pgvector/pgvector:0.8.7-pg18` 镜像的原样导出），拷到服务器上 `sudo docker load -i …`（Podman 是 `podman load -i`）导入后再 `docker compose up -d`。校验值在同一个 Release 的 `offline-images.sha256` 里。也可以在 `/etc/docker/daemon.json` 的 `registry-mirrors` 里配镜像加速。
 
@@ -130,7 +193,8 @@ sudo SIMPLEOPS_DB_URL='postgres://simpleops:密码@db01.example.com:5432/simpleo
 
 - 使用手册默认从 GitHub 读，连不上时读安装包里的副本。机器上不了外网时，在 `config.yaml` 里写 `product_docs: {offline: true}`，省得每次先等联网超时（见下面“官方文档的来源”）。
 - 大模型：DeepSeek、通义千问、Kimi、智谱等国内服务直接能用；完全不出内网就接本地模型（见[模型与用量](models.md)）。
-- “联网查官方资料”要访问各个软件的官方网站，默认是关着的；上不了外网时保持关闭（见[设定、账号与外观](settings.md)）。
+- 添加模型时，还没填 API Key 或厂商没有模型列表接口，会去读公开模型目录 models.dev；上不了外网时取不到，只列内置的几个常用版本，不影响别的。不想让它去连，在 `config.yaml` 的 `model` 段写 `catalog_url: off`。
+- “联网查官方资料”要访问各个软件的官方网站，默认是关着的；上不了外网时保持关闭（见[设定、账号与外观](settings.md#联网资料)）。
 
 ## 配 HTTPS
 
@@ -147,25 +211,32 @@ server:
     cert_file: "/etc/simpleops-agent/tls/server.crt"   # PEM，含中间证书
     key_file: "/etc/simpleops-agent/tls/server.key"    # PEM
 incidents:
-  public_url: "https://ops.example.com:18800"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址
+  public_url: "https://ops.example.com:18800"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址（通知默认不带链接，见“设定 › 通知”）
 ```
 
 私钥只让服务账号能读：`sudo chown root:simpleops-agent server.key && sudo chmod 640 server.key`。两项要一起填，只填一项服务会拒绝启动。改完 `sudo systemctl restart simpleops-agent`，用 `https://<服务器地址>:18800` 打开；告警推送地址也换成 `https://`。
 
-容器方式：把证书放进数据卷（例如 `docker compose cp server.crt agent:/var/lib/simpleops-agent/tls/`），在数据卷里的 `config.yaml` 填 `/var/lib/simpleops-agent/tls/…`，再 `docker compose restart agent`。
+容器方式：把证书和私钥写进数据卷（这样写进去的文件归容器里的服务账号，只有它能读），在数据卷里的 `config.yaml` 填 `/var/lib/simpleops-agent/tls/…`，再 `docker compose restart agent`：
+
+```bash
+docker compose exec agent mkdir -p /var/lib/simpleops-agent/tls
+for f in server.crt server.key; do
+  docker compose exec -T agent sh -c "umask 077; cat > /var/lib/simpleops-agent/tls/$f" < "$f"
+done
+```
 
 ### 放在反向代理后面
 
 已经有 Nginx、Caddy 或负载均衡，或者要用 443 端口和自动续期的证书，就放在它们后面，按下面四步做。
 
-**1. 让 SimpleOps 只听本机**，免得有人绕过代理直接用 HTTP 访问。改 `/etc/simpleops-agent/config.yaml`：
+**1. 让 SimpleOps 只听本机**，免得有人绕过代理直接用 HTTP 访问。在 `/etc/simpleops-agent/config.yaml` 里只改或加上这几行，别的行留着不动（删掉 `access_token_ref` 的话，网页就不用登录了）：
 
 ```yaml
 server:
   listen: "127.0.0.1:18800"
   trusted_proxies: ["127.0.0.1"]     # 认代理转发来的真实地址，登录次数限制和操作日志才对（见“安全与数据去向”）
 incidents:
-  public_url: "https://ops.example.com"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址
+  public_url: "https://ops.example.com"   # 通知里“打开故障页面”的链接，换成 HTTPS 的地址（通知默认不带链接，见“设定 › 通知”）
 ```
 
 改完 `sudo systemctl restart simpleops-agent`。防火墙上原来为 18800 开的口子可以关掉。
@@ -179,7 +250,7 @@ server {
     ssl_certificate     /etc/nginx/certs/ops.example.com.crt;
     ssl_certificate_key /etc/nginx/certs/ops.example.com.key;
 
-    client_max_body_size 210m;        # 知识库一次最多上传 200MB
+    client_max_body_size 60m;         # 聊天附件单个最大 50MB
 
     location / {
         proxy_pass http://127.0.0.1:18800;
@@ -221,7 +292,7 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 
 - rpm / deb：下载新版本的包，用和安装时一样的命令再装一次。装包时会自动更新服务并重启，不用再运行 `simpleops-agent-setup`。
 - tar 包：解压新版本，再运行一次 `sudo bash deploy/install.sh`。
-- 容器：`docker compose pull && docker compose up -d`。如果顺便换了新版本的 `docker-compose.yml`（rc.8 起不再带固定的数据库密码），先在同一个目录运行一次 `sh init-env.sh`：它看到已有的数据库会写回旧密码，服务照常连上，并告诉你怎么换成自己的密码。
+- 容器：`docker compose pull && docker compose up -d`；`.env` 里用 `SIMPLEOPS_VERSION` 固定了版本的，先改成新版本。如果顺便换了新版本的 `docker-compose.yml`（rc.8 起不再带固定的数据库密码），先在同一个目录运行一次 `sh init-env.sh`：它看到已有的数据库会写回旧密码，服务照常连上，并告诉你怎么换成自己的密码。
 
 升级会保留 `config.yaml`、资源登记、凭据、数据库地址和库里的数据，数据库表结构的变化在服务启动时自动执行。接了知识库平台的，按更新说明里写的配套版本决定要不要升级平台（下载地址见上面“装知识库平台”，装法和 Agent 一样）。
 
@@ -232,14 +303,14 @@ Caddy 默认不缓冲答复、不限上传大小、不设读超时，不用另�
 数据库是你们的，备份按你们数据库的方案做；SimpleOps 不在本机另做备份。没有现成方案时，最简单的是每天 `pg_dump` 一次：
 
 ```bash
-pg_dump -Fc -d 'postgres://simpleops:密码@db01:5432/simpleops' -f simpleops-$(date +%Y%m%d).dump
+pg_dump -Fc -d 'postgres://simpleops:密码@db01.example.com:5432/simpleops' -f simpleops-$(date +%Y%m%d).dump
 ```
 
 知识库平台的库 `simpleops_knowledge` 和它数据目录里要备份的文件，见知识库平台手册的[安装、升级与备份](https://github.com/zed123-hub/simpleops-knowledge/blob/main/docs/manual/zh/install-upgrade.md)。
 
 恢复：先停服务（`systemctl stop simpleops-agent`），用 `pg_restore --clean --if-exists --no-owner -d '<连接串>' <备份文件>` 恢复，再启动。
 
-除了数据库，还要备份数据目录里的 `secret.key`（`/var/lib/simpleops-agent/secret.key`）：库里的模型 API Key、通知渠道密钥、数据库地址都是用它加密的，丢了只能在网页上重新填。
+除了数据库，还要备份这台机器上的两个目录：数据目录 `/var/lib/simpleops-agent/`（资源登记 `inventory.json`、网页交来的凭据 `credentials/`、加密密钥 `secret.key`、数据库地址 `database.json`）和 `/etc/simpleops-agent/`（服务配置、脚本交来的凭据）。它们都不在数据库里；其中 `secret.key` 最要紧：模型 API Key、通知渠道密钥、数据库地址都是用它加密的，丢了只能在网页上重新填。容器方式这些都在 `agent-data` 数据卷里。
 
 ## 更换数据库地址
 
@@ -255,7 +326,7 @@ pg_dump -Fc -d 'postgres://simpleops:密码@db01:5432/simpleops' -f simpleops-$(
    - 成功：用新库里的账号重新登录。
    - 连不上、建表失败、启动超时：**自动换回原来的地址**，页面上显示没换成的原因，原来的登录还有效。
 
-换过之后，“存储位置”卡片上显示“换过的地址（谁、什么时候换的）”，并有“换回上一个”按钮。每次更换（成功、失败）都记在操作日志里（换到哪个库就记在哪个库），不记密码。
+换过之后，“地址”卡片上显示这个地址是谁、什么时候换的，并有“换回上一个”按钮。每次更换（成功、失败）都记在操作日志里（换到哪个库就记在哪个库），不记密码。
 
 几件要知道的事：
 
@@ -297,7 +368,9 @@ sudo runuser -u simpleops-agent -- bash -c 'set -a; source /etc/simpleops-agent/
   exec /usr/bin/simpleops-check -config /etc/simpleops-agent/config.yaml -probe'
 ```
 
-`simpleops-check` 检查配置、凭据和每个登记资源的连通性；`simpleops-check db` 体检数据库（还没接数据库时只提示，不算失败）。
+`simpleops-check` 检查配置、凭据和每个登记资源的连通性；`simpleops-check db -config …` 只体检数据库（还没接数据库时只提示，不算失败）。
+
+容器方式：`docker compose exec agent simpleops-check -config /var/lib/simpleops-agent/config.yaml -probe`。
 
 ## 官方文档的来源
 

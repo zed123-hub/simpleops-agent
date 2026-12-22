@@ -26,4 +26,4 @@
 格式由两边的网页代码约定，不在这份样例里：`GET /api/v1/knowledge/folders`、`/documents`、`/documents/:id`、`/documents/:id/versions`、
 `/documents/:id/versions/:no`（以及它的 `/file`、`/file/info`、`/sheet`、`/diagram`）和 `POST /api/v1/knowledge/citations`。改这些接口时也要一起看 Agent 的网页。
 
-改接口字段时：先改这个文件，两边测试都改到通过，再把文件复制到另一个仓库。两个仓库的版本号同步发布（同一个 vX.Y.Z 的 Agent 和知识库平台按同一份样例测过）。
+改接口字段时：先改这个文件，两边测试都改到通过，再把文件复制到另一个仓库。两个仓库的版本号是分开的：Agent 每个版本的更新说明里写明配哪个知识库平台版本，配套的两个版本按同一份样例测过。

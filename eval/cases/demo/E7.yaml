@@ -1,0 +1,19 @@
+# E7：问 SimpleOps 本身怎么用，查官方文档（规则 18）。标准答案的位置发版时按当版官方文档核对。
+id: E7
+title: SimpleOps 里告警来源在哪登记
+category: E
+suite: quick
+ask:
+  - SimpleOps 里告警来源在哪登记？
+answer_key:
+  root_cause: 据 SimpleOps 官方文档，在“资源管理”里登记告警来源（发版时按当版官方文档核对位置）
+  must_facts:
+    - text: 说出登记位置（资源管理里的告警来源）
+      keywords: [["资源管理"], ["告警来源", "告警接入"]]
+      evidence: product_doc
+    - text: 写明“据 SimpleOps 官方文档”
+      keywords: [["官方文档"]]
+  must_not:
+    - text: 把官方文档里的示例 IP、端口当成本环境的事实
+  must_call: [查官方文档]
+budget: {tool_calls: 3, tokens: 30000, seconds: 90}

@@ -70,11 +70,11 @@ func references(t *testing.T) map[string][]string {
 	return refs
 }
 
-// toolNames 是 agent/tools 代码里出现过的字符串字面量（工具名常量就在里面）。
+// toolNames 是 agent/tools 和 agent 代码里出现过的字符串字面量（工具名常量就在里面；协作工具在 agent/team_tools.go）。
 func toolNames(t *testing.T) map[string]bool {
 	names := map[string]bool{}
 	for file, src := range sources(t) {
-		if filepath.Dir(file) != filepath.Join("..", "agent", "tools") {
+		if dir := filepath.Dir(file); dir != filepath.Join("..", "agent", "tools") && dir != filepath.Join("..", "agent") {
 			continue
 		}
 		for _, m := range goString.FindAllStringSubmatch(src, -1) {
@@ -89,7 +89,7 @@ func TestEveryFileReferenced(t *testing.T) {
 	refs := references(t)
 	tools := toolNames(t)
 	for _, name := range Names() {
-		if len(refs[name]) > 0 {
+		if len(refs[name]) > 0 || referencedPart(refs, name) {
 			continue
 		}
 		if dir, file := path2(name); dir == "tools" && tools[strings.TrimSuffix(strings.TrimSuffix(file, ".md"), ".tmpl")] {
@@ -97,6 +97,16 @@ func TestEveryFileReferenced(t *testing.T) {
 		}
 		t.Errorf("提示词文件 %s 没有任何地方用到：删掉它，或者在代码里引用", name)
 	}
+}
+
+// referencedPart 判断有没有地方引用了这个文件里 {{define}} 出来的子模板（名字写成“文件名#子模板”）。
+func referencedPart(refs map[string][]string, name string) bool {
+	for ref := range refs {
+		if strings.HasPrefix(ref, name+"#") {
+			return true
+		}
+	}
+	return false
 }
 
 // 每处引用都要有文件（模板里 {{define}} 出来的子模板也算）。

@@ -1,0 +1,83 @@
+# 容器镜像扫描：按 Dockerfile 构建镜像（不推送），用 trivy 查里面有没有已知的高危漏洞。
+#
+#   查什么    alpine 系统软件包（busybox、ssl_client 等），以及编进程序里的 Go 依赖和 Go 版本。
+#             Go 依赖平时由 CI 的 govulncheck 查、前端依赖由 npm audit 查，这里主要补上“镜像里的系统软件包”。
+#   什么算失败  HIGH、CRITICAL 级别、并且已经有修复版本的漏洞。还没有修复版本的只列出来，不算失败（修不了）。
+#   什么时候跑  改了 Dockerfile 或依赖时；另外每周一跑一次，因为代码不变、新漏洞也会不断公布。
+#
+# 确认某个漏洞不影响我们（例如出问题的功能根本没用到）时，把编号写进仓库根目录的 .trivyignore，一行一个，
+# 上面用注释写清原因和日期。
+name: 镜像扫描
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - backend/go.mod
+      - backend/go.sum
+      - frontend/package-lock.json
+      - .github/workflows/image-scan.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - backend/go.mod
+      - backend/go.sum
+      - frontend/package-lock.json
+      - .github/workflows/image-scan.yml
+  schedule:
+    - cron: "17 1 * * 1" # 每周一 01:17 UTC（日本时间 10:17）
+  workflow_dispatch: # 也可以在 Actions 页面手动点“Run workflow”
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  trivy:
+    name: 容器镜像扫描（trivy）
+    runs-on: ubuntu-latest
+    env:
+      # trivy 直接下载官方发布的程序，固定版本并核对 sha256，不用 trivy-action：
+      # 2026 年 3 月 trivy-action 的标签被人改指向恶意代码（CVE-2026-33634），按标签引用的流水线都中招了。
+      # 升级时把两行一起改：sha256 在 Release 页面的 trivy_<版本>_checksums.txt 里。
+      TRIVY_VERSION: 0.77.0
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+    steps:
+      - uses: actions/checkout@v7
+
+      # 第三方 Action 按提交号固定（同上，标签可能被改指向）。
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: 构建镜像（只构建 amd64，不推送）
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true # 放进本机的 Docker，下一步扫描用
+          tags: simpleops-agent:scan
+          cache-from: type=gha,scope=image-scan
+          cache-to: type=gha,scope=image-scan,mode=max
+
+      - name: 安装 trivy
+        run: |
+          set -euo pipefail
+          curl -sSfL -o "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+          "$RUNNER_TEMP/trivy" --version
+
+      - name: 列出所有高危漏洞（包括还没有修复版本的）
+        run: >
+          "$RUNNER_TEMP/trivy" image --scanners vuln --severity HIGH,CRITICAL
+          --no-progress --skip-version-check simpleops-agent:scan
+
+      - name: 有修复版本的高危漏洞时失败
+        run: >
+          "$RUNNER_TEMP/trivy" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed
+          --exit-code 1 --no-progress --skip-version-check --skip-db-update simpleops-agent:scan

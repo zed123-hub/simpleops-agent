@@ -12,7 +12,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/prompts"
 )
 
-// buildInstruction 生成系统提示词：告诉模型它是谁、在哪个环境、现在几点、有哪些资源、必须遵守哪些规则。
+// buildInstruction 生成系统提示词：告诉模型它是谁、在哪个环境、今天几号、有哪些资源、必须遵守哪些规则。
 // 提示词的文字在 internal/prompts/agent/system.tmpl（和它引用的几个文件），这里只准备要填进去的数据。
 //
 // 提示词里只放资源的 ID、名称、角色、Prometheus 标签和日志标签，不放地址、账号和凭据。
@@ -22,16 +22,12 @@ import (
 // lang 决定答复用什么语言写（见 answerLanguage）；提示词本身始终是中文。
 func buildInstruction(project *inventory.Project, env *inventory.Environment, scope inventory.Scope, ts *tools.Toolset,
 	lang AnswerLanguage, now time.Time) string {
-	location, err := time.LoadLocation(env.Timezone)
-	if err != nil {
-		location = time.Local
-	}
-	localNow := now.In(location)
+	localNow := envTime(env, now)
 
 	data := instructionData{
 		ProjectName: project.Name, EnvName: env.Name, Scope: scope.String(),
 		ProjectDescription: oneLine(project.Description), EnvDescription: oneLine(env.Description),
-		Now: localNow.Format("2006-01-02 15:04:05"), Timezone: env.Timezone, UTCOffset: localNow.Format("UTC-07:00"),
+		Today: localNow.Format("2006-01-02"), Timezone: env.Timezone, UTCOffset: localNow.Format("UTC-07:00"),
 		Unavailable: ts.Unavailable, Disabled: ts.Disabled,
 		Knowledge: ts.Knowledge, ProductDocs: ts.ProductDocs, VendorDocs: ts.VendorDocs, Logs: ts.Logs,
 		languageData: newLanguageData(lang),
@@ -65,6 +61,10 @@ func buildInstruction(project *inventory.Project, env *inventory.Environment, sc
 	for _, s := range env.MCPServers {
 		data.MCPServers = append(data.MCPServers, mcpLine{ID: s.ID, Name: s.Name, Description: s.Description})
 	}
+	data.Catalog = ts.Catalog
+	for _, p := range ts.Preloaded {
+		data.Preloaded = append(data.Preloaded, p.Name)
+	}
 	for _, s := range ts.OtherEnvs {
 		data.OtherEnvs = append(data.OtherEnvs, envLine{ID: s.Environment, Name: s.EnvironmentName, Description: oneLine(s.Description)})
 	}
@@ -74,11 +74,47 @@ func buildInstruction(project *inventory.Project, env *inventory.Environment, sc
 	return prompts.Render("agent/system.tmpl", data)
 }
 
+// buildAnswerInstruction 生成整理阶段性答复时用的系统提示词（prompts/agent/answer-system.tmpl）。
+// 那一步不再调用工具，完整的系统提示词里大半是工具目录和“怎么查”的规则，带着只会挤占写结论的额度
+// （有一次调查在 3 万的上限下查完了，写结论时只剩一千左右的输出，思考型模型一个字没写出来）。
+// 这里只留环境、写答复的规则（和工作规则共用正文）和答复格式。
+func buildAnswerInstruction(project *inventory.Project, env *inventory.Environment, scope inventory.Scope,
+	lang AnswerLanguage, now time.Time) string {
+	localNow := envTime(env, now)
+	data := instructionData{
+		ProjectName: project.Name, EnvName: env.Name, Scope: scope.String(),
+		Today: localNow.Format("2006-01-02"), Timezone: env.Timezone, UTCOffset: localNow.Format("UTC-07:00"),
+		languageData: newLanguageData(lang),
+	}
+	for _, h := range env.Hosts {
+		data.Hosts = append(data.Hosts, hostLine{ID: h.ID, Name: h.Name})
+	}
+	return prompts.Render("agent/answer-system.tmpl", data)
+}
+
+// envTime 把 now 换成环境的时区（时区写错时用服务器的）。
+func envTime(env *inventory.Environment, now time.Time) time.Time {
+	location, err := time.LoadLocation(env.Timezone)
+	if err != nil {
+		location = time.Local
+	}
+	return now.In(location)
+}
+
+// clockNote 是接在问题、派活后面的“当前时间”（prompts/agent/clock.tmpl），和附件、知识库段落一样用“---”隔开。
+// 系统提示词里只写日期：精确到秒的时间放在系统提示词里，每次提问、每个子 Agent 的提示词开头都不一样，
+// 模型厂商的提示词缓存（按开头相同的部分）就吃不上。
+func clockNote(env *inventory.Environment, now time.Time) string {
+	local := envTime(env, now)
+	return "\n\n---\n" + strings.TrimSpace(prompts.Render("agent/clock.tmpl", map[string]string{
+		"Now": local.Format("2006-01-02 15:04:05"), "Timezone": env.Timezone, "UTCOffset": local.Format("UTC-07:00")}))
+}
+
 // instructionData 是填进系统提示词模板（prompts/agent/system.tmpl）的数据。
 type instructionData struct {
 	ProjectName, EnvName, Scope        string
 	ProjectDescription, EnvDescription string // 已压成一行，没有就是空
-	Now, Timezone, UTCOffset           string
+	Today, Timezone, UTCOffset         string // 日期（不到时分秒，见 clockNote）
 	Hosts                              []hostLine
 	Middlewares                        []middlewareLine
 	MCPServers                         []mcpLine
@@ -87,8 +123,10 @@ type instructionData struct {
 	Logs                               bool     // 本轮有没有 query_logs（有才写日志标签和“查日志”一节）
 	LogSources                         []logSourceLine
 	UsesLogQL                          bool
-	OtherEnvs, Isolated                []envLine // 能跨过去查的环境、不允许别的环境来查的环境
-	CrossEnvOff, Compare               bool      // 没人看着只查当前环境、有 compare_environments
+	OtherEnvs, Isolated                []envLine            // 能跨过去查的环境、不允许别的环境来查的环境
+	CrossEnvOff, Compare               bool                 // 没人看着只查当前环境、有 compare_environments
+	Catalog                            []tools.CatalogGroup // 只列在目录里、按需加载的 MCP 工具（接的工具多时）
+	Preloaded                          []string             // 启用目录时开头就带着完整说明的 MCP 工具
 	languageData
 }
 

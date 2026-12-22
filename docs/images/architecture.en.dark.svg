@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 626" width="1240" height="626" role="img" aria-label="SimpleOps Agent architecture: questions, alerts and tasks start an investigation; a supervisor agent delegates to sub-agents; every query passes a read-only gate and is recorded as numbered evidence; a reviewer checks the conclusion before it is written and sent out." font-family="-apple-system,'Segoe UI','Noto Sans','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',Helvetica,Arial,sans-serif"><title>SimpleOps Agent architecture: questions, alerts and tasks start an investigation; a supervisor agent delegates to sub-agents; every query passes a read-only gate and is recorded as numbered evidence; a reviewer checks the conclusion before it is written and sent out.</title><defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#9aa8b8"/></marker><marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#9aa8b8"/></marker><marker id="c" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#7db3ec"/></marker><marker id="d" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7db3ec"/></marker></defs><rect width="1240" height="626" rx="16" fill="#0f1620"/>
+<text x="24" y="44" font-size="13" fill="#9aa8b8" font-weight="600" text-anchor="start">What starts an investigation</text>
+<rect x="24" y="58" width="238" height="62" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="40" y="84.5" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Questions</text>
+<text x="40" y="103.5" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">Web UI in English or Chinese</text>
+<rect x="24" y="132" width="238" height="78" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="40" y="157.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Alerts</text>
+<text x="40" y="176.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">Alertmanager, Grafana,</text>
+<text x="40" y="195.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">any system that sends JSON</text>
+<rect x="24" y="222" width="238" height="78" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="40" y="247.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Tasks</text>
+<text x="40" y="266.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">Scheduled, one-off,</text>
+<text x="40" y="285.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">or triggered by an incident</text>
+<text x="24" y="338" font-size="13" fill="#9aa8b8" font-weight="600" text-anchor="start">Where the conclusion goes</text>
+<rect x="24" y="352" width="238" height="124" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="40" y="383" font-size="12.5" fill="#e6ebf2" font-weight="400" text-anchor="start">Web UI, with every source linked</text>
+<text x="40" y="406" font-size="12.5" fill="#9aa8b8" font-weight="400" text-anchor="start">Email · Slack · Microsoft Teams</text>
+<text x="40" y="429" font-size="12.5" fill="#9aa8b8" font-weight="400" text-anchor="start">Google Chat · Feishu · WeCom</text>
+<text x="40" y="452" font-size="12.5" fill="#9aa8b8" font-weight="400" text-anchor="start">DingTalk · any webhook</text>
+<rect x="318" y="24" width="588" height="452" rx="14" fill="#17202c" stroke="#7db3ec" stroke-width="1.6"/>
+<text x="340" y="54" font-size="18" fill="#e6ebf2" font-weight="700" text-anchor="start">SimpleOps Agent</text>
+<text x="884" y="54" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="end">one binary, your server</text>
+<rect x="340.0" y="76" width="152" height="92" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="416.0" y="108.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="middle">Sub-agents</text>
+<text x="416.0" y="127.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">up to 6 in parallel,</text>
+<text x="416.0" y="146.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">one direction each</text>
+<rect x="536.0" y="76" width="152" height="92" rx="10" fill="#1a2d42" stroke="#7db3ec" stroke-width="1.2"/>
+<text x="612.0" y="108.0" font-size="15" fill="#7db3ec" font-weight="600" text-anchor="middle">Supervisor</text>
+<text x="612.0" y="127.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">plans the checks,</text>
+<text x="612.0" y="146.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">writes the conclusion</text>
+<rect x="732.0" y="76" width="152" height="92" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="808.0" y="108.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="middle">Reviewer</text>
+<text x="808.0" y="127.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">checks the conclusion</text>
+<text x="808.0" y="146.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">against the evidence</text>
+<path d="M527.0 122 H501.0" stroke="#7db3ec" stroke-width="1.6" fill="none" marker-end="url(#c)" marker-start="url(#d)"/>
+<path d="M697.0 122 H723.0" stroke="#7db3ec" stroke-width="1.6" fill="none" marker-end="url(#c)" marker-start="url(#d)"/>
+<rect x="340" y="190" width="544" height="62" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="612.0" y="216.5" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="middle">Project experience</text>
+<text x="612.0" y="235.5" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">Skills · personal memory · past incidents</text>
+<rect x="340" y="272" width="544" height="84" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="612.0" y="299" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="middle">Evidence record</text>
+<text x="612.0" y="322" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">Every query is stored as E1, E2, … The source</text>
+<text x="612.0" y="341" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">list is built by the program, not by the model</text>
+<rect x="340" y="374" width="544" height="84" rx="10" fill="#33231c" stroke="#eba07c" stroke-width="1.2"/>
+<text x="612.0" y="401" font-size="15" fill="#eba07c" font-weight="600" text-anchor="middle">Read-only gate</text>
+<text x="612.0" y="424" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">Allow-listed commands and tools only · destructive</text>
+<text x="612.0" y="443" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="middle">commands always refused · secrets masked · audit log</text>
+<text x="962" y="44" font-size="13" fill="#9aa8b8" font-weight="600" text-anchor="start">Your systems, read-only</text>
+<rect x="962" y="58" width="254" height="62" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="978" y="84.5" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Servers</text>
+<text x="978" y="103.5" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">SSH with a read-only account</text>
+<rect x="962" y="134" width="254" height="62" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="978" y="160.5" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Prometheus · Loki</text>
+<text x="978" y="179.5" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">queried directly</text>
+<rect x="962" y="210" width="254" height="82" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="978" y="237.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">MCP servers</text>
+<text x="978" y="256.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">Grafana, Kubernetes, PostgreSQL,</text>
+<text x="978" y="275.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">GitHub, or your own</text>
+<rect x="962" y="306" width="254" height="82" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="978" y="333.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">SimpleOps Knowledge</text>
+<text x="978" y="352.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">runbooks, designs, post-mortems</text>
+<text x="978" y="371.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">(separate program, optional)</text>
+<rect x="318" y="520" width="392" height="82" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="334" y="547.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">Models</text>
+<text x="334" y="566.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">DeepSeek · Qwen · Kimi · GLM · OpenAI-compatible</text>
+<text x="334" y="585.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">Local: Ollama · vLLM · LM Studio · llama.cpp</text>
+<rect x="726" y="520" width="180" height="82" rx="10" fill="#1d2836" stroke="#2f3b4a" stroke-width="1.2"/>
+<text x="742" y="547.0" font-size="15" fill="#e6ebf2" font-weight="600" text-anchor="start">PostgreSQL</text>
+<text x="742" y="566.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">conversations, incidents,</text>
+<text x="742" y="585.0" font-size="13" fill="#9aa8b8" font-weight="400" text-anchor="start">settings, audit log</text>
+<path d="M262 150 H311" fill="none" stroke="#9aa8b8" stroke-width="1.6"  marker-end="url(#a)" />
+<path d="M318 404 H269" fill="none" stroke="#9aa8b8" stroke-width="1.6"  marker-end="url(#a)" />
+<path d="M906 416 H934 V200 H955" fill="none" stroke="#9aa8b8" stroke-width="1.6"  marker-end="url(#a)" />
+<path d="M514 476 V513" fill="none" stroke="#9aa8b8" stroke-width="1.6"  marker-end="url(#a)" marker-start='url(#b)'/>
+<path d="M816 476 V513" fill="none" stroke="#9aa8b8" stroke-width="1.6"  marker-end="url(#a)" marker-start='url(#b)'/>
+</svg>

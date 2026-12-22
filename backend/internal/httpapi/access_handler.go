@@ -101,7 +101,7 @@ func (h *Handlers) logout(c *gin.Context) {
 // meView 是 GET /me 返回的内容（登录、改密码的响应里也带一份）：页面按角色隐藏没有权限的功能，
 // 按 root 决定显不显示“用户管理”。
 // 根账号还在用初始密码时，给根账号和管理员带上 root_default_password，页面顶部一直显示红色提醒
-// （不强制改，用户定的）；改完密码后的响应里就没有了，红条随之消失。普通账号管不了这件事，不告诉；
+// （不强制改）；改完密码后的响应里就没有了，红条随之消失。普通账号管不了这件事，不告诉；
 // 服务器脚本用的安装令牌也不需要。
 func (h *Handlers) meView(c *gin.Context, p *access.Principal) gin.H {
 	view := gin.H{
@@ -109,7 +109,7 @@ func (h *Handlers) meView(c *gin.Context, p *access.Principal) gin.H {
 		"role": p.Role, "role_label": p.Role.Label(), "root": p.Root,
 		"must_change_password": p.MustChangePassword, "install": p.Install, "dev": p.Dev,
 		// 可以关掉的功能：页面据此决定显示不显示入口
-		"features": gin.H{"dev_assistant": h.DevWorks != nil},
+		"features": gin.H{"dev_assistant": h.DevWorks != nil, "user_memory": h.UserMemory != nil},
 	}
 	if h.Access != nil && !p.Install && p.Role.Allows(access.RoleAdmin) {
 		if def, err := h.Access.RootUsesDefaultPassword(c.Request.Context()); err == nil && def {

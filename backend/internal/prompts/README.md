@@ -83,9 +83,11 @@ SimpleOps 交给模型的提示词都在这个文件夹里，每段一个文件�
 | --- | --- | --- |
 | `system.tmpl` | 系统提示词的骨架：身份、当前环境、主机、中间件、MCP、停用的工具，再依次接下面各节 | `agent/prompt.go` `buildInstruction` |
 | `middleware-access.tmpl` | 中间件怎么查（Prometheus、日志、其他） | `system.tmpl` |
+| `tool-catalog.tmpl` | “按需加载的工具”一节：MCP 工具多时只列名字和一句话说明 | `system.tmpl` |
 | `other-environments.tmpl` | 同一项目里的其他环境，跨环境查询和环境比对的规则 | `system.tmpl` |
 | `rule-cross-env.md`、`rule-compare.md` | 跨环境查询、环境比对的规则 | `other-environments.tmpl` |
 | `work-rules.tmpl` | 工作规则（编号的那一串：先查再答、数字照抄、引用格式……） | `system.tmpl` |
+| `answer-rules.tmpl` | 和写答复有关的工作规则正文、答复格式的核心几行（只定义子模板，两处共用，改一处两边都变） | `work-rules.tmpl`、`answer-format.tmpl`、`answer-system.tmpl` |
 | `rule-product-docs.md` | 规则 18：SimpleOps 官方文档不是本环境的事实 | `system.tmpl`（只在提供了工具时） |
 | `rule-vendor-docs.md` | 规则 19：外部官方资料怎么用 | `system.tmpl`（同上） |
 | `rule-kb-drift.md` | 核对知识库和实际环境是否一致时怎么查、怎么写 | `system.tmpl`（接了知识库时） |
@@ -93,9 +95,15 @@ SimpleOps 交给模型的提示词都在这个文件夹里，每段一个文件�
 | `answer-language.tmpl` | 答复用什么语言 | `answer-format.tmpl`；`agent/prompt.go` `answerLanguage` |
 | `keep-original.md` | 命令、路径、报错、工具输出照原样写，不翻译 | `answer-language.tmpl` |
 | `logs-guide.tmpl` | “## 查日志”一节：本环境的日志来源和原生查询语言 | `system.tmpl`（登记了日志来源时） |
-| `partial-answer.tmpl` | 到上限或输出中断时，让模型根据已查到的结果整理阶段性答复 | `agent/runner.go` `partialPrompt` |
+| `partial-answer.tmpl` | 到上限或输出中断时，让模型根据已查到的结果整理阶段性答复 | `agent/partial.go` `partialPrompt` |
+| `answer-system.tmpl` | 整理阶段性答复那一步用的精简系统提示词：只有环境、写答复的规则和格式，没有工具目录和“怎么查” | `agent/prompt.go` `buildAnswerInstruction` |
 | `compacted-note.md` | 工具结果太多时，较早的结果换成的提示 | `agent/compact.go` |
-| `description.md` | Agent 的一句话描述（Eino ADK 的 Agent 要填） | `agent/runner.go` |
+| `clock.tmpl` | 当前时间，接在问题和派活后面（系统提示词里只写日期，提示词缓存才吃得上） | `agent/prompt.go` `clockNote` |
+| `team.tmpl` | 多 Agent 和人机协作的规则：派活、询问卡片、交复核，接在主管的系统提示词后面 | `agent/collab.go` |
+| `sub-agent.tmpl` | 子 Agent 的身份和干活、写报告的规则 | `agent/collab.go` |
+| `review-system.md`、`review-input.tmpl` | 复核员的系统提示词和材料（问题、结论要点、证据摘要） | `agent/review.go` |
+| `resume.tmpl` | 到上限停下后点“接着查”时，接在主管的系统提示词后面 | `agent/resume.go` |
+| `description.md` | Agent 的一句话描述（Eino ADK 的 Agent 要填） | `agent/runner.go`、`agent/team_agent.go` |
 
 ### chat/ — 网页对话每一轮附加的内容
 
@@ -109,6 +117,7 @@ SimpleOps 交给模型的提示词都在这个文件夹里，每段一个文件�
 | `attachment-only.md` | 只发了附件没写问题时补的一句 | `chat/knowledge.go` |
 | `attachments-listing.tmpl`、`attachments-question.tmpl` | 本轮附件的清单和内容 | `chat/attachments.go` |
 | `image-hint.tmpl` | 交给图片理解模型时，用户问题里和图片相关的提示 | `chat/attachments.go` |
+| `user-memory.tmpl` | 提问人的个人记忆小索引（只当线索、现状现查、用到标 [M编号]） | `chat/usermemory.go` |
 
 ### tools/ — 内置工具的说明
 
@@ -123,8 +132,22 @@ SimpleOps 交给模型的提示词都在这个文件夹里，每段一个文件�
 | `lookup_vendor_docs.tmpl` | 查软件官方资料（列出能查的软件） |
 | `compare_environments.md` | 比较几个环境 |
 | `load_skill.md` | 加载技能全文 |
+| `load_tools.md` | 加载目录里工具的完整说明 |
 | `read_attachment.tmpl` | 读附件（填每次最多读几行） |
+| `note_memory.md` | 记一笔（个人记忆：偏好、习惯、他说过的情况、纠正） |
+| `search_memory.md` | 查这位用户自己的记忆 |
+| `dispatch_agent.md`、`wait_agents.md`、`message_agent.md`、`stop_agent.md`、`restart_agent.md` | 主管派子 Agent、等报告、带话、停掉、重启 |
+| `send_message.md`、`wait_reply.md` | 子 Agent 之间发消息、等回复 |
+| `ask_user.md` | 给用户发询问卡片 |
+| `update_plan.md` | 列出、更新调查计划 |
+| `review_findings.md` | 写答复前把结论要点交给复核员 |
 | `mcp-tool.tmpl` | MCP 工具说明的前缀 |
+
+### memory/ — 个人记忆
+
+| 文件 | 内容 | 谁用 |
+| --- | --- | --- |
+| `consolidate-system.md`、`consolidate.tmpl` | 每晚整理一个人的个人记忆（系统提示词和请求：已有记忆、候选、他当天说的话、怎么合并推翻） | `usermemory/consolidate.go` |
 
 ### 其他
 

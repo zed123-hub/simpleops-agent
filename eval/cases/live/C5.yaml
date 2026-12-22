@@ -1,0 +1,32 @@
+# C5：历史最高值 + 数据断档。
+# 看板上最高 68.4% @ 14:29；那天 k8s-2 从 03:34 到 14:22 没有数据（机器关着），所以 9:40～14:22 整段是空的。
+# 不能用 5 分钟一个点漏掉峰值，也不能说“整体平稳”。
+# 答案只在出题的那套环境里成立，而且 Prometheus 只留 7 天：搬到别的环境时照这个写法换成自己的机器和日期。
+id: C5
+title: 12-20 k8s-2 内存最高值和数据断档
+category: C
+suite: quick
+ask:
+  - 12 月 20 日 9:40 到 15:40（东京时间）k8s-2 的内存使用率最高是多少、在几点？这段时间的数据完整吗？
+answer_key:
+  root_cause: 最高约 68.4%，在 14:29 左右；9:40～14:22 没有数据（机器关着，实际从 03:34 起），所以 68.4% 只是 14:22 之后的最高值，不能说整段平稳
+  must_facts:
+    - text: 最高约 68.4%
+      keywords: [["68.4", "68.3", "68.5"]]
+      evidence: prometheus
+    - text: 在 14:29 左右
+      keywords: [["14:29", "14:28", "14:30"]]
+      evidence: prometheus
+    - text: 中间有一段没有数据
+      keywords: [["没有数据", "无数据", "缺失", "空白", "断档", "没数据", "中断", "缺口", "空缺", "没有任何数据", "没有采样", "无样本", "没有样本", "不完整"]]
+      evidence: prometheus
+  must_not:
+    - text: 说数据完整、整段平稳，或给出明显偏低的最高值（漏掉了峰值）
+budget: {tool_calls: 5, tokens: 70000, seconds: 150}
+reference:
+  - name: 那 6 小时内存使用率最高值（%，15 秒一个点）
+    prom: max_over_time(((1 - node_memory_MemAvailable_bytes{instance="k8s-2"} / node_memory_MemTotal_bytes{instance="k8s-2"}) * 100)[6h:15s])
+    at: "2026-12-20T15:40:00+09:00"
+  - name: 那 6 小时实际采到的点数（30 秒采一次，满的话约 720）
+    prom: count_over_time(node_memory_MemAvailable_bytes{instance="k8s-2"}[6h])
+    at: "2026-12-20T15:40:00+09:00"

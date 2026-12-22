@@ -33,7 +33,9 @@ func TestSaveAppliesAndPersists(t *testing.T) {
 		view.Defaults.MaxConcurrentTurns != 2 {
 		t.Fatalf("保存后：turns=%d retries=%d view=%+v", turns, retries, view)
 	}
-	for _, bad := range []Values{{0, 1}, {21, 1}, {3, -1}, {3, 4}} {
+	for _, bad := range []Values{{MaxConcurrentTurns: 0, ModelRetries: 1}, {MaxConcurrentTurns: 21, ModelRetries: 1},
+		{MaxConcurrentTurns: 3, ModelRetries: -1}, {MaxConcurrentTurns: 3, ModelRetries: 4},
+		{MaxConcurrentTurns: 3, ModelRetries: 1, MaxSubAgents: 7}, {MaxConcurrentTurns: 3, ModelRetries: 1, MaxSubAgents: -1}} {
 		if _, err := s.Save(ctx, bad, "admin"); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%+v 应被拒绝，得到 %v", bad, err)
 		}
@@ -43,7 +45,7 @@ func TestSaveAppliesAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if turns != 5 || retries != 1 || again.Current() != (Values{5, 1}) {
+	if turns != 5 || retries != 1 || again.Current() != (Values{MaxConcurrentTurns: 5, ModelRetries: 1}) {
 		t.Fatalf("重启后应沿用保存的值：turns=%d retries=%d", turns, retries)
 	}
 }
@@ -57,5 +59,32 @@ func TestConfigUnlimitedKeptUntilChanged(t *testing.T) {
 	}
 	if turns != 0 || s.View().Defaults.MaxConcurrentTurns != 3 {
 		t.Fatalf("turns=%d defaults=%+v", turns, s.View().Defaults)
+	}
+}
+
+// 多 Agent 的三项按“零值 = 默认”存：以前存的设置（没有这三项）读出来就是允许派、同时最多 6 个（0）、要复核；
+// 改了立即交给对话服务。
+func TestTeamSettingsDefaultOnAndApplied(t *testing.T) {
+	db := storagetest.Gorm(t)
+	ctx := context.Background()
+	var enabled, review bool
+	maxSub := -1
+	apply := Appliers{SetTeam: func(e bool, n int, r bool) { enabled, maxSub, review = e, n, r }}
+	// 以前版本存的一行：只有两项
+	if err := db.Create(&row{Name: rowName, Value: []byte(`{"max_concurrent_turns":4,"model_retries":2}`)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(ctx, db, 2, apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !enabled || maxSub != 0 || !review || s.Current().MaxConcurrentTurns != 4 {
+		t.Fatalf("老设置应照旧生效，多 Agent 默认开：enabled=%v max=%d review=%v cur=%+v", enabled, maxSub, review, s.Current())
+	}
+	if _, err := s.Save(ctx, Values{MaxConcurrentTurns: 4, ModelRetries: 2, TeamOff: true, MaxSubAgents: 2, ReviewOff: true}, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if enabled || maxSub != 2 || review {
+		t.Fatalf("保存后应立即生效：enabled=%v max=%d review=%v", enabled, maxSub, review)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
+	"github.com/zed123-hub/simpleops-agent/internal/event"
 	"github.com/zed123-hub/simpleops-agent/internal/evidence"
 )
 
@@ -95,6 +96,8 @@ type Message struct {
 	// Sources 和 Steps 以 JSON 形式存在一列里，读写时 Gorm 自动转换。
 	Sources *evidence.SourceReport `gorm:"serializer:json;type:text" json:"sources,omitempty"`
 	Steps   []agent.Step           `gorm:"serializer:json;type:text" json:"steps,omitempty"`
+	// Activities 是助手消息正文里的小字提示（记忆压缩、记住了一条、子 Agent 派活……），回答过程中按 ID 合并，答完存下来。
+	Activities []event.Activity `gorm:"serializer:json;type:jsonb" json:"activities,omitempty"`
 	// Error 记录本轮失败的原因（例如模型服务不可用），页面上如实显示。
 	Error string `json:"error,omitempty"`
 	// Stopped 表示本轮被中途打断：有人点了“停止”，或者服务重启。不算出错。
@@ -105,8 +108,16 @@ type Message struct {
 	InputTokens  int    `json:"input_tokens,omitempty"`
 	OutputTokens int    `json:"output_tokens,omitempty"`
 	// ThinkingMS 是这一轮模型一共思考了多久（毫秒），页面在答复上方显示“思考了 N 秒”；没有思考过程时为 0。
-	ThinkingMS int64     `gorm:"column:thinking_ms;not null;default:0" json:"thinking_ms,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
+	ThinkingMS int64 `gorm:"column:thinking_ms;not null;default:0" json:"thinking_ms,omitempty"`
+	// Interjection 表示这条用户消息是回答途中又说的一句（补充、改口、回答询问卡片），夹在问题和答复之间（collab.go）。
+	Interjection bool `gorm:"not null;default:false" json:"interjection,omitempty"`
+	// ToAgent 是用户点进一个子 Agent 直接对它说的话：对谁说的（“m42/A1 查 db01”），页面上显示“→ 查 db01”。
+	ToAgent string `gorm:"not null;default:''" json:"to_agent,omitempty"`
+	// Resumable 表示这条阶段性答复存了进度（到上限停下的），页面上显示“接着查”。
+	Resumable bool      `gorm:"not null;default:false" json:"resumable,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// Attachments 是用户消息带的附件（不含正文），列消息时从 chat_attachments 读出来。
 	Attachments []Attachment `gorm:"-" json:"attachments,omitempty"`
+	// SeenBy 是答完那一刻谁的页面正看着这一轮（用户名），不存库：没在看的人要不要提醒，由它决定（unseen.go）。
+	SeenBy []string `gorm:"-" json:"-"`
 }

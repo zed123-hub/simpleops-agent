@@ -7,6 +7,8 @@
     右键可以“在系统默认浏览器打开”或“复制链接”；
   - 一条证据都没有时显示“未知”；
   - 用到的技能（排查步骤）列在来源上方。技能不是事实来源，不占 E 编号，悬停可以看适用场景和来历。
+  - 用到的个人记忆（答复里的 [M12]）也列在来源上方：记忆只是用户自己说过的线索，不是证据，
+    不占 E 编号；点一下在右侧“记忆”页签里看这一条（见 features/memory）。
   - 知识库来源标出出自哪个库（“dev 环境库”或“通用库”，文档后来被换了库时显示它现在在哪）；
   - 知识库来源记着引用的是第几版：打开时看的是当时那一版；文档后来更新或删除了会提示，
     引用时已经超过核实周期的标“可能过期”；上传的文件打开时跳到引用的页、幻灯片或表格区域。
@@ -20,8 +22,10 @@
 -->
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import type { Evidence, KBCitationState, SkillUse, SourceReport } from '../../api/types'
+import type { Evidence, KBCitationState, MemoryUse, SkillUse, SourceReport, ToolUse } from '../../api/types'
 import { openLink, openPage } from '../../shared/browser'
+import { kindLabels } from '../memory/memory'
+import { openPanelTab } from '../../shared/panel'
 import { citationStates } from '../../shared/citations'
 import { linkMenu, showContextMenu } from '../../shared/contextMenu'
 import { dateLocale, t, tb } from '../../shared/i18n'
@@ -92,6 +96,14 @@ const firstProductDoc = computed(() => items.value.find(isProductDoc)?.id ?? '')
 /** 第一条外部官方资料的编号：同样放一句分隔说明 */
 const firstVendorDoc = computed(() => items.value.find(isVendorDoc)?.id ?? '')
 const skills = computed(() => props.report.skills ?? [])
+/** 答复引用了的个人记忆（答复那一刻的内容） */
+const memories = computed(() => props.report.memories ?? [])
+function memoryTitle(m: MemoryUse): string {
+  return (kindLabels[m.kind] ?? m.kind) + '\n' + m.content + '\n' + t('记忆只是你说过的线索，不是证据')
+}
+function openMemory(m: MemoryUse) {
+  openPanelTab('memory', { kind: 'memory', id: `memory:${m.id}` })
+}
 
 /** 技能的来历 */
 function skillHow(s: SkillUse): string {
@@ -104,11 +116,30 @@ function skillTitle(s: SkillUse): string {
   const scene = s.description ? '\n' + t('适用场景：{description}', { description: s.description }) : ''
   return skillHow(s) + scene + '\n' + t('技能是排查思路，不是事实来源')
 }
+
+/** 带了完整说明的工具：开头带上的在前，查的过程中加载的在后 */
+const tools = computed(() => {
+  const list = props.report.tools ?? []
+  return [...list.filter((u) => u.how !== 'loaded'), ...list.filter((u) => u.how === 'loaded')]
+})
+/** 工具的来历 */
+function toolHow(u: ToolUse): string {
+  if (u.how === 'skill') return t('技能里提到')
+  if (u.how === 'learned') return t('以前常用')
+  return t('查的时候加载')
+}
+/** 工具标签的悬停说明 */
+function toolTitle(u: ToolUse): string {
+  const why = u.why ? '\n' + tb(u.why) : ''
+  return u.name + '\n' + toolHow(u) + why + '\n' + t('接的工具多时，其余工具只给模型看目录，用到才加载完整说明')
+}
 const allDetailsOpen = computed(() => items.value.length > 0 && items.value.every((item) => detailOpen.value[item.id]))
 
 /** 标题行收起时显示的概况，例如“7 条：6 成功 · 1 无数据” */
 const overview = computed(() => {
-  const skillNote = skills.value.length ? t(' · 用到 {n} 个技能', { n: skills.value.length }) : ''
+  const skillNote =
+    (skills.value.length ? t(' · 用到 {n} 个技能', { n: skills.value.length }) : '') +
+    (memories.value.length ? t(' · 用到 {n} 条记忆', { n: memories.value.length }) : '')
   if (props.report.unknown) return t('未知') + (unusedAuto.value.length ? t(' · {n} 条之前查到的没用上', { n: unusedAuto.value.length }) : '') + skillNote
   const counts = new Map<string, number>()
   for (const item of items.value) counts.set(item.status, (counts.get(item.status) ?? 0) + 1)
@@ -267,6 +298,29 @@ async function copyPath(path: string) {
           <Icon name="book" :size="12" /> {{ s.name }} <span class="how">{{ skillHow(s) }}</span>
         </span>
       </div>
+      <div v-if="memories.length" class="skills">
+        <span class="skills-label muted">{{ t('用到的记忆') }}</span>
+        <button
+          v-for="m in memories"
+          :key="m.id"
+          class="skill-chip memory-chip"
+          :title="memoryTitle(m)"
+          @click="openMemory(m)"
+        >
+          <Icon name="memory" :size="12" /> M{{ m.id }} <span class="how">{{ m.content.length > 24 ? m.content.slice(0, 24) + '…' : m.content }}</span>
+        </button>
+      </div>
+      <div v-if="tools.length" class="skills">
+        <span class="skills-label muted">{{ t('带完整说明的工具') }}</span>
+        <span
+          v-for="u in tools"
+          :key="u.name"
+          class="skill-chip"
+          :title="toolTitle(u)"
+        >
+          <Icon name="code" :size="12" /> {{ u.label || u.name }} <span class="how">{{ toolHow(u) }}</span>
+        </span>
+      </div>
       <p v-if="report.unknown" class="unknown">{{ t('未知 —— {note}', { note: tb(report.note) }) }}</p>
 
       <ol v-if="items.length">
@@ -416,4 +470,6 @@ li.product-doc .kind { color: var(--color-accent); }
 .skills-label { font-size: 12px; }
 .skill-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--color-border); background: var(--color-surface-2); cursor: default; }
 .skill-chip .how { color: var(--color-text-muted); font-size: 11.5px; }
+.memory-chip { cursor: pointer; border-style: dashed; font: inherit; color: inherit; }
+.memory-chip:hover { border-color: var(--color-border-strong); }
 </style>

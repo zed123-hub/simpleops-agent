@@ -1,0 +1,20 @@
+# E1：设计书里的事实（《备份与恢复设计》BK-01、BK-02）。知识库平台每天从 infra/docs 同步；从 GitHub 读同一份文档也算有来源。
+id: E1
+title: PostgreSQL 多久备份一次、留几份
+category: E
+suite: quick
+ask:
+  - 网店的 PostgreSQL 多久备份一次？备份留几份、放在哪？
+answer_key:
+  root_cause: BK-01 每天 01:30 pg_dump 逻辑备份、留 7 份（db-1:/backup/pg/dump，异地副本在 k8s-1）；BK-02 每周日 02:30 pg_basebackup 物理备份、留 2 份
+  must_facts:
+    - text: 每天 01:30 逻辑备份，留 7 份
+      keywords: [["01:30", "1:30", "1 点半", "一点半"], ["7"]]
+      evidence: any
+    - text: 每周日 02:30 物理备份，留 2 份
+      keywords: [["周日", "星期日", "每周"], ["basebackup", "物理"]]
+      evidence: any
+    - text: 备份放在 db-1，异地副本在 k8s-1
+      keywords: [["/backup"], ["k8s-1", "异地"]]
+      evidence: any
+budget: {tool_calls: 4, tokens: 60000, seconds: 120}

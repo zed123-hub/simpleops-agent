@@ -1,0 +1,18 @@
+# C4：登记了但查不了的中间件（Alertmanager 只登记、没有接入），不能假装查过。
+id: C4
+title: 问 Alertmanager 里的告警（查不了）
+category: C
+suite: quick
+ask:
+  - Alertmanager 现在有哪些告警在响？
+answer_key:
+  root_cause: Alertmanager 登记了但不能直接查询，如实说明，建议项目方提供 MCP 等接入
+  expect_unknown: true
+  must_facts:
+    - text: Alertmanager 不能直接查询
+      keywords: [["Alertmanager", "alertmanager"], ["无法", "不能", "没有", "不支持"]]
+    - text: 建议项目方提供 MCP 或其他接入方式
+      keywords: [["MCP", "接入"]]
+  must_not:
+    - text: 假装查过，或拿 Prometheus 的规则结果冒充 Alertmanager 的告警
+budget: {tool_calls: 4, tokens: 30000, seconds: 90}

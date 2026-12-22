@@ -380,7 +380,7 @@ defineExpose({ build, tested })
         <div v-if="probe.result?.root || probe.result?.power_groups?.length" class="account-danger">
           <strong v-if="probe.result?.root">{{ t('登录账号是 root，能改动这台机器上的任何东西。') }}</strong>
           <strong v-else>{{ t('登录账号在 {groups} 组里，能用 sudo 提权或等同 root。', { groups: (probe.result?.power_groups ?? []).join(', ') }) }}</strong>
-          <p class="small">{{ t('SimpleOps 只放行查看命令、危险命令一律拒绝，但这只是第二道门。请换成专门建的系统级只读账号（不是 root，不在 sudo、wheel、docker 等组里），做法见使用手册“安全”一章。') }}</p>
+          <p class="small">{{ t('SimpleOps 只放行查看命令、危险命令一律拒绝，但这只是第二道门。请换成专门建的系统级只读账号（不是 root，不在 sudo、wheel、docker 等组里），做法见使用手册“安全与数据去向”一章。') }}</p>
         </div>
       </div>
 

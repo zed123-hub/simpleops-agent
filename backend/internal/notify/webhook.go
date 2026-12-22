@@ -23,12 +23,23 @@ import (
 //
 // 地址里带着令牌，所以出错时绝不把地址写进错误信息（Go 的 url.Error 默认会带上地址，这里专门去掉）。
 
-// 正文长度上限（字）：群里看个大概，完整结论在故障页面。企业微信另外按字节限 4096。
+// 群里只发结论那一段（m.chatBody，见 digest.go），完整结果在邮件和 SimpleOps 页面。
+// 下面是各家的硬上限：企业微信按字节限 4096，Slack 一个 section 最多 3000 字。
 const (
-	chatBodyRunes  = 1500
 	wecomMaxBytes  = 4000
-	slackTextRunes = 2900 // Slack 一个 section 最多 3000 字
+	slackTextRunes = 2900
 )
+
+// metaLines 是概要（Message.Meta）的各行。
+func (m Message) metaLines() []string {
+	var lines []string
+	for _, l := range strings.Split(m.Meta, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	return lines
+}
 
 // webhookPayload 按渠道种类生成要 POST 的 JSON。now 用于签名的时间戳。
 func webhookPayload(kind string, m Message, secret ChannelSecret, now time.Time) (any, error) {
@@ -54,25 +65,31 @@ func webhookPayload(kind string, m Message, secret ChannelSecret, now time.Time)
 // feishuColors 是飞书卡片标题栏的颜色。
 var feishuColors = map[string]string{LevelCritical: "red", LevelWarning: "orange", LevelInfo: "blue", LevelResolved: "green"}
 
-// feishuPayload 飞书群机器人：消息卡片（标题栏按级别上色，字段两列，正文 Markdown，底部按钮打开故障页面）。
+// feishuPayload 飞书群机器人：消息卡片（标题栏按级别上色，概要灰色小字或字段两列，正文 Markdown，底部按钮打开故障页面）。
 // 开了“签名校验”时，timestamp + "\n" + 密钥 作为 HMAC-SHA256 的密钥、对空内容签名，Base64 后放在 sign 字段。
 func feishuPayload(m Message, signSecret string, now time.Time) map[string]any {
 	elements := []map[string]any{}
-	if m.Intro != "" {
-		elements = append(elements, map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": m.Intro}})
-	}
-	var fields []map[string]any
-	for _, f := range m.Fields {
-		if f.Value != "" {
-			fields = append(fields, map[string]any{"is_short": true,
-				"text": map[string]any{"tag": "lark_md", "content": "**" + f.Name + "**\n" + f.Value}})
+	if m.Meta != "" {
+		// 概要用灰色小字（note）。note 里的多个元素会排在同一行，所以多行概要放进一个元素、用换行分开
+		elements = append(elements, map[string]any{"tag": "note", "elements": []map[string]any{
+			{"tag": "plain_text", "content": strings.Join(m.metaLines(), "\n")}}})
+	} else {
+		if m.Intro != "" {
+			elements = append(elements, map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": m.Intro}})
+		}
+		var fields []map[string]any
+		for _, f := range m.Fields {
+			if f.Value != "" {
+				fields = append(fields, map[string]any{"is_short": true,
+					"text": map[string]any{"tag": "lark_md", "content": "**" + f.Name + "**\n" + f.Value}})
+			}
+		}
+		if len(fields) > 0 {
+			elements = append(elements, map[string]any{"tag": "div", "fields": fields})
 		}
 	}
-	if len(fields) > 0 {
-		elements = append(elements, map[string]any{"tag": "div", "fields": fields})
-	}
 	if m.Body != "" {
-		content := simpleMarkdown(cutRunes(m.Body, chatBodyRunes))
+		content := simpleMarkdown(m.chatBody())
 		if m.BodyTitle != "" {
 			content = "**" + m.BodyTitle + "**\n" + content
 		}
@@ -111,12 +128,18 @@ var wecomColors = map[string]string{LevelCritical: "warning", LevelWarning: "war
 func wecomPayload(m Message) map[string]any {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### <font color=\"%s\">%s</font>\n", wecomColors[m.Level], m.Title)
-	if m.Intro != "" {
-		b.WriteString("> " + m.Intro + "\n")
-	}
-	for _, f := range m.Fields {
-		if f.Value != "" {
-			fmt.Fprintf(&b, "> %s：<font color=\"comment\">%s</font>\n", f.Name, f.Value)
+	if m.Meta != "" {
+		for _, l := range m.metaLines() {
+			fmt.Fprintf(&b, "> <font color=\"comment\">%s</font>\n", l)
+		}
+	} else {
+		if m.Intro != "" {
+			b.WriteString("> " + m.Intro + "\n")
+		}
+		for _, f := range m.Fields {
+			if f.Value != "" {
+				fmt.Fprintf(&b, "> %s：<font color=\"comment\">%s</font>\n", f.Name, f.Value)
+			}
 		}
 	}
 	if m.Link != "" {
@@ -127,7 +150,7 @@ func wecomPayload(m Message) map[string]any {
 		if m.BodyTitle != "" {
 			b.WriteString("**" + m.BodyTitle + "**\n")
 		}
-		b.WriteString(cutRunes(m.Body, chatBodyRunes) + "\n")
+		b.WriteString(m.chatBody() + "\n")
 	}
 	if m.Footer != "" {
 		fmt.Fprintf(&b, "\n<font color=\"comment\">%s</font>", m.Footer)
@@ -139,12 +162,16 @@ func wecomPayload(m Message) map[string]any {
 func dingtalkPayload(m Message) map[string]any {
 	var b strings.Builder
 	b.WriteString("#### " + m.Title + "\n\n")
-	if m.Intro != "" {
-		b.WriteString(m.Intro + "\n\n")
-	}
-	for _, f := range m.Fields {
-		if f.Value != "" {
-			fmt.Fprintf(&b, "- **%s**：%s\n", f.Name, f.Value)
+	if m.Meta != "" {
+		b.WriteString("> " + strings.Join(m.metaLines(), "\n>\n> ") + "\n\n")
+	} else {
+		if m.Intro != "" {
+			b.WriteString(m.Intro + "\n\n")
+		}
+		for _, f := range m.Fields {
+			if f.Value != "" {
+				fmt.Fprintf(&b, "- **%s**：%s\n", f.Name, f.Value)
+			}
 		}
 	}
 	if m.Body != "" {
@@ -152,7 +179,7 @@ func dingtalkPayload(m Message) map[string]any {
 		if m.BodyTitle != "" {
 			b.WriteString("**" + m.BodyTitle + "**\n\n")
 		}
-		b.WriteString(simpleMarkdown(cutRunes(m.Body, chatBodyRunes)) + "\n")
+		b.WriteString(simpleMarkdown(m.chatBody()) + "\n")
 	}
 	if m.Link != "" {
 		fmt.Fprintf(&b, "\n[%s](%s)\n", m.linkText(), m.Link)
@@ -166,20 +193,25 @@ func dingtalkPayload(m Message) map[string]any {
 // slackPayload Slack Incoming Webhook：Block Kit（标题、字段、正文、按钮），text 是通知预览里的文字。
 func slackPayload(m Message) map[string]any {
 	blocks := []map[string]any{{"type": "header", "text": map[string]any{"type": "plain_text", "text": cutPlain(m.Title, 150)}}}
-	if m.Intro != "" {
-		blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": m.Intro}})
-	}
-	var fields []map[string]any
-	for _, f := range m.Fields {
-		if f.Value != "" && len(fields) < 10 { // 一个 section 最多 10 个字段
-			fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*" + f.Name + "*\n" + cutPlain(f.Value, 1900)})
+	if m.Meta != "" {
+		blocks = append(blocks, map[string]any{"type": "context", "elements": []map[string]any{
+			{"type": "mrkdwn", "text": cutPlain(strings.Join(m.metaLines(), "\n"), slackTextRunes)}}})
+	} else {
+		if m.Intro != "" {
+			blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": m.Intro}})
+		}
+		var fields []map[string]any
+		for _, f := range m.Fields {
+			if f.Value != "" && len(fields) < 10 { // 一个 section 最多 10 个字段
+				fields = append(fields, map[string]any{"type": "mrkdwn", "text": "*" + f.Name + "*\n" + cutPlain(f.Value, 1900)})
+			}
+		}
+		if len(fields) > 0 {
+			blocks = append(blocks, map[string]any{"type": "section", "fields": fields})
 		}
 	}
-	if len(fields) > 0 {
-		blocks = append(blocks, map[string]any{"type": "section", "fields": fields})
-	}
 	if m.Body != "" {
-		text := slackMarkdown(cutRunes(m.Body, chatBodyRunes))
+		text := slackMarkdown(m.chatBody())
 		if m.BodyTitle != "" {
 			text = "*" + m.BodyTitle + "*\n" + text
 		}
@@ -202,23 +234,27 @@ var teamsColors = map[string]string{LevelCritical: "Attention", LevelWarning: "W
 // teamsPayload Teams 工作流（Workflows 的“收到 Teams Webhook 请求时”）：自适应卡片（Adaptive Card 1.4），整体不超过 28KB。
 func teamsPayload(m Message) map[string]any {
 	body := []map[string]any{{"type": "TextBlock", "text": m.Title, "weight": "Bolder", "size": "Medium", "wrap": true, "color": teamsColors[m.Level]}}
-	if m.Intro != "" {
-		body = append(body, map[string]any{"type": "TextBlock", "text": m.Intro, "wrap": true, "isSubtle": true})
-	}
-	var facts []map[string]any
-	for _, f := range m.Fields {
-		if f.Value != "" {
-			facts = append(facts, map[string]any{"title": f.Name, "value": f.Value})
+	if m.Meta != "" {
+		body = append(body, map[string]any{"type": "TextBlock", "text": strings.Join(m.metaLines(), "\n\n"), "wrap": true, "isSubtle": true, "size": "Small", "spacing": "None"})
+	} else {
+		if m.Intro != "" {
+			body = append(body, map[string]any{"type": "TextBlock", "text": m.Intro, "wrap": true, "isSubtle": true})
 		}
-	}
-	if len(facts) > 0 {
-		body = append(body, map[string]any{"type": "FactSet", "facts": facts})
+		var facts []map[string]any
+		for _, f := range m.Fields {
+			if f.Value != "" {
+				facts = append(facts, map[string]any{"title": f.Name, "value": f.Value})
+			}
+		}
+		if len(facts) > 0 {
+			body = append(body, map[string]any{"type": "FactSet", "facts": facts})
+		}
 	}
 	if m.Body != "" {
 		if m.BodyTitle != "" {
 			body = append(body, map[string]any{"type": "TextBlock", "text": m.BodyTitle, "weight": "Bolder", "wrap": true, "spacing": "Medium"})
 		}
-		body = append(body, map[string]any{"type": "TextBlock", "text": simpleMarkdown(cutRunes(m.Body, chatBodyRunes)), "wrap": true})
+		body = append(body, map[string]any{"type": "TextBlock", "text": simpleMarkdown(m.chatBody()), "wrap": true})
 	}
 	if m.Footer != "" {
 		body = append(body, map[string]any{"type": "TextBlock", "text": m.Footer, "wrap": true, "isSubtle": true, "size": "Small"})
@@ -239,12 +275,18 @@ func teamsPayload(m Message) map[string]any {
 func googleChatPayload(m Message) map[string]any {
 	var b strings.Builder
 	b.WriteString("*" + m.Title + "*\n")
-	if m.Intro != "" {
-		b.WriteString(m.Intro + "\n")
-	}
-	for _, f := range m.Fields {
-		if f.Value != "" {
-			fmt.Fprintf(&b, "%s：%s\n", f.Name, f.Value)
+	if m.Meta != "" {
+		for _, l := range m.metaLines() {
+			b.WriteString("_" + l + "_\n")
+		}
+	} else {
+		if m.Intro != "" {
+			b.WriteString(m.Intro + "\n")
+		}
+		for _, f := range m.Fields {
+			if f.Value != "" {
+				fmt.Fprintf(&b, "%s：%s\n", f.Name, f.Value)
+			}
 		}
 	}
 	if m.Body != "" {
@@ -252,7 +294,7 @@ func googleChatPayload(m Message) map[string]any {
 		if m.BodyTitle != "" {
 			b.WriteString("*" + m.BodyTitle + "*\n")
 		}
-		b.WriteString(slackMarkdown(cutRunes(m.Body, chatBodyRunes)) + "\n")
+		b.WriteString(slackMarkdown(m.chatBody()) + "\n")
 	}
 	if m.Link != "" {
 		fmt.Fprintf(&b, "\n<%s|%s>\n", m.Link, m.linkText())

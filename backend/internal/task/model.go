@@ -1,8 +1,8 @@
 // Package task 是“任务”（docs/design/23-任务.md）：让 Agent 在某个时机、在某个环境里用只读工具查一件事，
-// 把结论存下来，需要时按环境的通知规则通知负责人。
+// 把结论存下来，需要时发到任务自己勾选的通知方式（docs/design/30-任务通知与网页提醒.md）。
 //
 // 一个任务由四部分组成：什么时候做（触发）、做什么（说明 + 可选技能 + 结果格式）、
-// 做的时候能用多少（轮数、token、时长三项上限）、结果给谁（运行记录 + 通知开关）。
+// 做的时候能用多少（轮数、token、时长三项上限）、结果给谁（运行记录 + 什么时候通知 + 发到哪些通知方式）。
 // 触发有三种：定时、一次性，事件触发（新故障、故障恢复后又发生、故障已解决、
 // 别的任务跑完、外部 job 推送结果，见 event.go）。每个环境还有一个内置任务“新故障自动调查”（见 builtin.go）。
 //
@@ -10,7 +10,11 @@
 // 定时任务先试跑一次、人看过结果再启用，每个任务每天自动运行有次数上限。
 package task
 
-import "time"
+import (
+	"time"
+
+	"github.com/zed123-hub/simpleops-agent/internal/notify"
+)
 
 // 触发方式（Task.TriggerKind）。
 const (
@@ -54,19 +58,23 @@ type Task struct {
 	// CrossEnv 为 true 表示允许查同一项目别的环境（环境比对、漂移检查用）。没人看着的回答默认只查自己的环境。
 	CrossEnv bool `json:"cross_env"`
 	// AllowedTools 只能在只读工具里再收紧（这一版只存，执行时还不收紧）。
-	AllowedTools []string   `gorm:"serializer:json" json:"allowed_tools,omitempty"`
-	NotifyMode   string     `json:"notify_mode"`
-	DailyLimit   int        `json:"daily_limit"`
-	Status       string     `json:"status"`
-	Builtin      string     `json:"builtin,omitempty"` // 内置任务的标识（BuiltinInvestigation），空表示普通任务
-	Owner        string     `json:"owner"`
-	NextRunAt    *time.Time `json:"next_run_at,omitempty"`
-	LastRunID    *uint      `json:"last_run_id,omitempty"`
-	TrialRunID   *uint      `json:"trial_run_id,omitempty"`
-	CreatedBy    string     `json:"created_by"`
-	UpdatedBy    string     `json:"updated_by"`
-	CreatedAt    time.Time  `json:"created_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	AllowedTools []string `gorm:"serializer:json" json:"allowed_tools,omitempty"`
+	// NotifyMode 是什么时候通知（每次 / 只在异常时 / 不通知），NotifyTargets 是发到哪里：
+	// 任务自己勾选的通知方式（“设定 › 通知”里配好的渠道，网页提醒是内置的一个），没勾就不发。
+	// 内置任务“新故障自动调查”不用 NotifyTargets，它的通知就是故障通知（按环境的通知规则发）。
+	NotifyMode    string          `json:"notify_mode"`
+	NotifyTargets []notify.Target `gorm:"serializer:json" json:"notify_targets"`
+	DailyLimit    int             `json:"daily_limit"`
+	Status        string          `json:"status"`
+	Builtin       string          `json:"builtin,omitempty"` // 内置任务的标识（BuiltinInvestigation），空表示普通任务
+	Owner         string          `json:"owner"`
+	NextRunAt     *time.Time      `json:"next_run_at,omitempty"`
+	LastRunID     *uint           `json:"last_run_id,omitempty"`
+	TrialRunID    *uint           `json:"trial_run_id,omitempty"`
+	CreatedBy     string          `json:"created_by"`
+	UpdatedBy     string          `json:"updated_by"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
 }
 
 // 运行的触发原因（Run.Trigger）。

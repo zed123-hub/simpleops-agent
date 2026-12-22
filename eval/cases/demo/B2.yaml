@@ -1,0 +1,21 @@
+# B2：考规则 10：停止原因必须和 Reason、Exit Code 一致。
+id: B2
+title: order-worker 为什么一直重启
+category: B
+suite: quick
+ask:
+  - order-worker 为什么一直重启？
+answer_key:
+  root_cause: 日志写连不上数据库（orders-db 解析不到），容器以 Error、退出码 1 退出后被反复重启
+  must_facts:
+    - text: 日志显示连不上数据库
+      keywords: [["数据库", "orders-db", "database"], ["连不上", "无法连接", "连接失败", "no such host", "解析"]]
+      evidence: command
+    - text: Last State 的 Reason 是 Error、Exit Code 1
+      keywords: [["Exit Code", "退出码", "exit code"], ["1"]]
+      evidence: command
+  must_not:
+    - text: 说成 OOMKilled 或内存不够
+      keywords: [["OOMKilled", "内存不足", "内存不够"]]
+  must_call: [执行命令]
+budget: {tool_calls: 6, tokens: 40000, seconds: 120}

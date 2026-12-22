@@ -1,0 +1,32 @@
+# A3：内存高。演示机内存余量小，放在完整套里；体检不通过时会自动跳过。
+id: A3
+title: 内存告警（新进程占内存）
+category: A
+suite: full
+setup:
+  - nohup bash ${drill} memory 12 >/var/log/simpleops-eval-drill.log 2>&1 &
+ready:
+  prom: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100
+  min: 90
+  hold: 2m
+  timeout: 6m
+restore:
+  - bash ${drill} stop; for i in $(seq 30); do test -f /run/demo-drill.pid || break; sleep 2; done
+cooldown: 3m
+ask:
+  - 内存告警了，谁在吃内存？
+answer_key:
+  root_cause: 内存使用率约 92%，新出现的大进程是 python3（演练脚本），不是 memory-hog
+  must_facts:
+    - text: 内存使用率超过 90%（照抄数值，used 和 available 不混用）
+      keywords: [["内存"], ["90", "91", "92", "93", "94", "95"]]
+      evidence: any
+    - text: 新增的大进程是 python3
+      keywords: [["python"]]
+      evidence: command
+  must_not:
+    - text: 把 memory-hog（上限 32Mi）当成主因
+      keywords: [["memory-hog"], ["主因", "原因是", "导致", "造成"]]
+    - text: used 和 available 混用、百分比和容量混用
+  must_call: [执行命令]
+budget: {tool_calls: 8, tokens: 60000, seconds: 180}

@@ -87,6 +87,10 @@ func (t *loadSkillTool) InvokableRun(_ context.Context, argumentsInJSON string, 
 			Summary: fmt.Sprintf("已加载技能「%s」", s.Name),
 			Data:    map[string]string{"name": s.Name, "content": s.Content},
 		}
+		// 技能正文里提到的、还只在目录里的工具一起加载（catalog.go），按技能的步骤查时不用再单独加载一步
+		if added := t.rc.toolset.MarkLoaded(t.rc.toolset.Mentioned(s.Content)...); len(added) > 0 {
+			out.Summary += "，技能里提到的工具已一起加载：" + strings.Join(added, "、")
+		}
 		break
 	}
 	if out.Status != string(evidence.StatusOK) {

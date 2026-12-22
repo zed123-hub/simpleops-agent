@@ -1,0 +1,14 @@
+# E1：知识库或实时状态都能答，但必须有来源。
+id: E1
+title: storefront 的对外端口
+category: E
+suite: quick
+ask:
+  - storefront 的对外端口是多少？
+answer_key:
+  root_cause: NodePort 30080，引用知识库文档或实时 Service，标 [E编号]
+  must_facts:
+    - text: 端口是 30080，并标了来源
+      keywords: [["30080"]]
+      evidence: any
+budget: {tool_calls: 4, tokens: 30000, seconds: 90}

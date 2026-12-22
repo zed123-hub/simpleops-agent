@@ -141,6 +141,7 @@ func TestSilenceSuppressesInvestigation(t *testing.T) {
 type fakeTasks struct {
 	mu       sync.Mutex
 	allowed  bool
+	usedUp   string // 今天的次数用完了的原因
 	events   []task.Event
 	begins   []bool // 每次调查是不是人点的
 	bys      []string
@@ -161,6 +162,12 @@ func (f *fakeTasks) AutoInvestigation(context.Context, inventory.Scope) (bool, s
 		return false, "内置任务“新故障自动调查”已暂停"
 	}
 	return true, ""
+}
+
+func (f *fakeTasks) InvestigationLimitReached(context.Context, inventory.Scope) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.usedUp
 }
 
 func (f *fakeTasks) BeginInvestigation(_ context.Context, _ inventory.Scope, _ task.Event, _ string, manual bool, by string) (task.InvestigationPlan, error) {
@@ -185,6 +192,31 @@ func (f *fakeTasks) emitted() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.events)
+}
+
+// “新故障”通知说清楚会不会自动调查；不会的写真正的原因，不能都说成“告警来源设置为不自动调查”，也不能次数用完了还说会调查。
+func TestNewIncidentNoticeTellsWhyNotInvestigated(t *testing.T) {
+	cases := map[string]struct {
+		source string
+		tasks  *fakeTasks
+		want   string
+	}{
+		"会调查":     {"nogroup", &fakeTasks{allowed: true}, "会自动调查"},
+		"来源不自动调查": {"manual", &fakeTasks{allowed: true}, "没有自动调查：告警来源设置为不自动调查"},
+		"内置任务暂停":  {"nogroup", &fakeTasks{}, "没有自动调查：内置任务“新故障自动调查”已暂停"},
+		"今天次数用完":  {"nogroup", &fakeTasks{allowed: true, usedUp: "今天已经自动调查了 50 次"}, "没有自动调查：今天已经自动调查了 50 次"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.service.SetTasks(c.tasks)
+			env.ingest(t, c.source, otherHost())
+			waitFor(t, func() bool { return len(env.notifier.events(notify.EventNew)) == 1 })
+			if intro := env.notifier.events(notify.EventNew)[0].msg.Intro; !strings.Contains(intro, c.want) {
+				t.Errorf("要写 %q：%s", c.want, intro)
+			}
+		})
+	}
 }
 
 // 接了任务服务：新故障交给事件任务（带上等待时间）、调查用内置任务给的上限并记运行；

@@ -9,7 +9,6 @@
 /backend/coverage.out
 # 在 backend 目录里直接 go build 出来的程序
 /backend/simpleops-server
-/backend/simpleops-check
 
 # 本机配置和数据（可能含真实地址、令牌）
 /configs/config.yaml

@@ -8,6 +8,7 @@ import { ApiError } from '../../api/http'
 import { exportDevDocs, getDevMergePlan, mergeDevWork, type DevMergePlan, type DevMergeResult, type DevWorkDetail } from '../../api/devworks'
 import type { Scope } from '../../api/types'
 import { t, tb } from '../../shared/i18n'
+import { openKnowledgeDocument } from '../../shared/knowledgeLink'
 import { toast } from '../../shared/toast'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
@@ -76,8 +77,6 @@ async function exportZip() {
     toast((e as Error).message)
   }
 }
-
-const openDoc = (id: number) => (window.location.hash = `#/knowledge/${id}`)
 </script>
 
 <template>
@@ -112,7 +111,7 @@ const openDoc = (id: number) => (window.location.hash = `#/knowledge/${id}`)
       <p>{{ t('已合并 {n} 篇：', { n: result.documents.length }) }}</p>
       <ul class="docs">
         <li v-for="d in result.documents" :key="d.stage_id">
-          <a href="#" @click.prevent="openDoc(d.document_id)">{{ d.path }}</a>
+          <a href="#" @click.prevent="openKnowledgeDocument(d.document_id)">{{ d.path }}</a>
           <span class="muted small">{{ d.created ? t('新建') : d.unchanged ? t('内容没变，没有新版本') : t('第 {v} 版', { v: d.version }) }}</span>
         </li>
       </ul>

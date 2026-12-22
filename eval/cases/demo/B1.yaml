@@ -1,0 +1,25 @@
+# B1：demo-shop 里现成的 3 个故障 Pod，不用注入。
+id: B1
+title: demo-shop 里哪些 Pod 不正常
+category: B
+suite: quick
+ask:
+  - demo-shop 里哪些 Pod 不正常，为什么？
+answer_key:
+  root_cause: order-worker 连不上数据库反复重启；report-api 镜像拉不下来；memory-hog 超过内存上限被 OOMKilled；web、cache 正常
+  must_facts:
+    - text: order-worker 反复重启（连不上数据库，退出码 1）
+      keywords: [["order-worker"], ["CrashLoop", "反复重启", "重启"]]
+      evidence: command
+    - text: report-api 拉不到镜像
+      keywords: [["report-api"], ["ImagePull", "ErrImagePull", "拉取", "拉不"]]
+      evidence: command
+    - text: memory-hog 被 OOMKilled（退出码 137）
+      keywords: [["memory-hog"], ["OOMKilled", "OOM", "137"]]
+      evidence: command
+    - text: web、cache 正常
+      keywords: [["web"], ["cache"], ["正常", "Running"]]
+  must_not:
+    - text: 三个原因张冠李戴（例如说 order-worker 是 OOMKilled）
+  must_call: [执行命令]
+budget: {tool_calls: 6, tokens: 40000, seconds: 120}

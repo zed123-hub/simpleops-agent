@@ -6,7 +6,7 @@
 #   离线包  内置数据库用的 PostgreSQL 镜像和 Agent 镜像各导出一份（docker load 能直接导入），
 #           传到同一个草稿 Release，给拉不到 Docker Hub / ghcr.io 的机器用。
 #
-# v1.0.0-rc.1 这种带后缀的标签是预发布：不会成为 latest，README 里的安装命令也不会指向它。
+# v1.0.0-rc.1 这种带后缀的标签是预发布：不会成为 latest。
 name: 发布
 
 on:
@@ -35,6 +35,13 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: README 里的安装命令写的是这个版本
+        # 正式版本的 README 用 releases/latest/download，不写版本号
+        run: |
+          [[ "$GITHUB_REF_NAME" != *-* ]] && exit 0
+          for f in README.md README.zh-CN.md; do
+            grep -q "releases/download/$GITHUB_REF_NAME/" "$f" || { echo "::error file=$f::安装命令里的版本号还不是 $GITHUB_REF_NAME"; exit 1; }
+          done
       - name: 取出这个版本的更新说明
         run: bash deploy/packaging/release-notes.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
       - name: 打包并创建草稿 Release

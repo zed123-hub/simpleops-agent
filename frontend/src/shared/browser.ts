@@ -8,6 +8,9 @@
 //   - SimpleOps 官方文档：来源里的官方文档、头像菜单的“使用手册”（没配 GitHub 地址时）。
 //     GitHub 禁止被 iframe 内嵌，所以由后端取正文在这里只读显示，原文在系统浏览器打开。
 //
+// 面板上方可以有几个页签（见 shared/panel.ts）：“来源”就是这个浏览器，“记忆”“协作”等由各功能注册。
+// 只有“来源”一个页签时不显示页签栏，和以前一样。
+//
 // 前进 / 后退记录的是“在 Agent 页面里打开过的地址”。iframe 里网页自己的跳转属于别的网站，
 // 浏览器出于安全原因不允许我们读取，所以不在记录里。
 
@@ -52,15 +55,26 @@ export interface ManualPage {
 
 export type BrowserPage = { kind: 'web'; url: string } | DocPage | AttachmentPage | ManualPage
 
+/** “来源”页签（就是这个浏览器）的编号 */
+export const SOURCES_TAB = 'sources'
+
 const state = reactive({
   visible: false,
   history: [] as BrowserPage[],
   index: -1,
   reloadKey: 0, // 改变它会让 iframe 重新加载
+  /** 面板当前显示哪个页签 */
+  tab: SOURCES_TAB,
+  /** 各页签最近一次打开时要看的对象（例如某条记忆、某个子 Agent），见 shared/panel.ts 的 openPanelTab */
+  targets: {} as Record<string, unknown>,
+  /** 每次 openPanelTab 加一：同一个对象再点一次，页签也能重新定位过去 */
+  targetKey: 0,
 })
 
 export const browserState = state
 export const currentPage = computed<BrowserPage | null>(() => state.history[state.index] ?? null)
+/** 面板有东西可看：浏览器打开过页面，或者打开过别的页签 */
+export const panelAvailable = computed(() => state.history.length > 0 || state.tab !== SOURCES_TAB)
 export const canGoBack = computed(() => state.index > 0)
 export const canGoForward = computed(() => state.index < state.history.length - 1)
 
@@ -69,6 +83,7 @@ export function openPage(page: BrowserPage) {
   state.history = state.history.slice(0, state.index + 1)
   state.history.push(page)
   state.index = state.history.length - 1
+  state.tab = SOURCES_TAB
   state.visible = true
 }
 
@@ -100,7 +115,7 @@ export function reload() {
   state.reloadKey++
 }
 export function setVisible(visible: boolean) {
-  state.visible = visible && state.history.length > 0
+  state.visible = visible && panelAvailable.value
 }
 
 /** 当前页面的地址（知识库原文返回它在 Agent 里的地址；官方文档返回一个标识，网上的地址由 ManualView 给出） */

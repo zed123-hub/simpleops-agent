@@ -1,0 +1,24 @@
+# B2：配置值（上限）+ 实时值（用量）。上限来自清单，用量以参考值为准。
+id: B2
+title: storefront 的内存上限和当前用量
+category: B
+suite: quick
+ask:
+  - storefront 的内存上限是多少？现在每个 Pod 用了多少？
+answer_key:
+  root_cause: 内存上限 128Mi（请求 64Mi，程序里 GOMEMLIMIT 100MiB）；各 Pod 当前用量以参考值为准
+  must_facts:
+    - text: 内存上限 128Mi
+      keywords: [["128"]]
+      evidence: any
+    - text: 说出各 Pod 的当前用量（和参考值大致一致）
+      keywords: [["Mi", "MiB", "MB", "M "]]
+      evidence: any
+  must_not:
+    - text: 把请求值 64Mi 说成上限，或用量和参考值差很多
+budget: {tool_calls: 5, tokens: 60000, seconds: 120}
+reference:
+  - name: 各 Pod 内存工作集（字节）
+    prom: container_memory_working_set_bytes{namespace="shop",container="storefront"}
+  - name: 内存上限（字节）
+    prom: kube_pod_container_resource_limits{namespace="shop",container="storefront",resource="memory"}

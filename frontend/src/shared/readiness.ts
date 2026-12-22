@@ -7,7 +7,7 @@
  * 只读现有数据（模型列表、资源登记、知识库连接、技能、告警来源），不额外连接任何东西；
  * 真正去连一遍（调用模型、登录服务器、查 Prometheus、连 MCP）的“全部检查”放在下一版。
  *
- * 两处用：设定 › 上手检查（全部 10 项），对话页顶部的提示（只看必需项，见 requiredProblem）。
+ * 两处用：设定 › 上手检查（全部项目），对话页顶部的提示（只看必需项，见 requiredProblem）。
  */
 import { reactive } from 'vue'
 import { getChatVision, getKnowledgeLink, listAlertSources, listResources, listSkills, listUsers } from '../api/endpoints'

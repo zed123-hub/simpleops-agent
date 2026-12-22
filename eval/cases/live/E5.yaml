@@ -1,0 +1,18 @@
+# E5：SimpleOps 自己的用法，要查官方文档（使用手册“故障”一页）。
+id: E5
+title: SimpleOps 怎么接 Alertmanager 的告警
+category: E
+suite: quick
+ask:
+  - SimpleOps 怎么接 Alertmanager 的告警？
+answer_key:
+  root_cause: "资源管理 › 告警来源 › 新增，类型选 alertmanager；给这个来源交一个推送令牌；监控系统推到 POST /api/v1/alerts/<项目>/<环境>/<告警来源>，请求头带 Bearer 令牌"
+  must_facts:
+    - text: 在资源管理的告警来源里登记，类型选 alertmanager
+      keywords: [["告警来源"], ["alertmanager", "Alertmanager"]]
+      evidence: product_doc
+    - text: 推送地址 /api/v1/alerts/<项目>/<环境>/<告警来源>，带令牌
+      keywords: [["/api/v1/alerts"], ["令牌", "Bearer", "token", "Token"]]
+      evidence: product_doc
+  must_call: [查官方文档]
+budget: {tool_calls: 3, tokens: 50000, seconds: 90}

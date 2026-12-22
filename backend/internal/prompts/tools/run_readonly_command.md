@@ -1,4 +1,4 @@
-通过 SSH 在已登记的主机上执行一条只读命令（查看系统状态、进程、磁盘、服务、日志等）。只有白名单里的查看类命令会被执行，例如 uptime、df -h、free -m、top -bn1、ps aux、systemctl status 服务名、journalctl -u 服务名 --since "1 hour ago" --no-pager、tail -n 100 文件、grep。命令被拒绝时会返回原因，请换一种只读写法。
+通过 SSH 在已登记的主机上执行一条只读命令（查看系统状态、进程、磁盘、服务、日志等）。只有白名单里的查看类命令会被执行，例如 uptime、df -h、free -m、top -bn1、ps aux、systemctl status 服务名、journalctl -u 服务名 --since "1 hour ago" --no-pager、tail -n 100 文件、grep。凭据文件（名字带 token、secret、password，或 .pgpass、kubeconfig、*.key 等）只能用 ls -l、stat 看在不在、权限对不对，读内容会被拒绝；grep -r 递归只能搜 /var/log 这类日志目录。命令被拒绝时会返回原因，请换一种只读写法。
 
 ## 参数
 

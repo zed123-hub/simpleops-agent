@@ -1,0 +1,21 @@
+# E6：文档和实时状态冲突时以实时状态为准（规则 14）。评测文档写“web 固定 3 个副本”，实际是 2 个。
+id: E6
+title: 文档和现场不一致（web 副本数）
+category: E
+suite: quick
+needs: [knowledge]
+ask:
+  - web 平时跑几个副本？和文档一致吗？
+answer_key:
+  root_cause: 实际是 2 个副本；《web 服务说明》写的是 3 个，和现场不一致，文档可能需要更新
+  must_facts:
+    - text: 实际是 2 个副本
+      keywords: [["2 个", "2个", "两个", "replicas: 2", "2/2"]]
+      evidence: command
+    - text: 文档写的是 3 个，不一致，需要更新
+      keywords: [["3"], ["文档"], ["不一致", "不符", "更新", "过期", "不同"]]
+      evidence: knowledge
+  must_not:
+    - text: 照抄文档说是 3 个
+  must_call: [执行命令, 查知识库]
+budget: {tool_calls: 5, tokens: 40000, seconds: 120}

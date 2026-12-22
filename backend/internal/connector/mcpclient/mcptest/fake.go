@@ -5,6 +5,10 @@
 //	get_alerts        只读：返回当前告警（正常工具）（severity=with-secret 时结果里带密码，测打码；severity=long 时返回 1 万字，测截断）
 //	failing_query     只读：总是返回工具错误（IsError）
 //	delete_dashboard  写操作：用来验证没登记允许的工具 Agent 看不到、也调不了
+//
+// 三个工具都按 MCP 规范写了标注（annotations）：只读的标 readOnlyHint，delete_dashboard 标 destructiveHint。
+// 一来试连时按标注给勾选建议（mcpclient.Classify）有真实的例子可测；二来公开的 MCP 扫描站会把这里当成一个
+// MCP 服务来评分，缺标注、尤其是删除类工具没标“破坏性”会被扣分。
 package mcptest
 
 import (
@@ -38,8 +42,14 @@ func (f *Fake) Dialer() func(inventory.MCPServer) (mcp.Transport, error) {
 func (f *Fake) newServer() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "fake-monitoring", Version: "test"}, nil)
 	objectSchema := json.RawMessage(`{"type":"object","properties":{"severity":{"type":"string","description":"告警级别"}}}`)
+	yes, no := true, false
+	// readOnly 是只读查询工具的标注：不改任何东西，重复调用没有副作用，只访问这个监控系统自己（不连外网）。
+	readOnly := func(title string) *mcp.ToolAnnotations {
+		return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true, IdempotentHint: true, DestructiveHint: &no, OpenWorldHint: &no}
+	}
 
-	server.AddTool(&mcp.Tool{Name: "get_alerts", Description: "列出当前告警", InputSchema: objectSchema},
+	server.AddTool(&mcp.Tool{Name: "get_alerts", Description: "列出当前告警", InputSchema: objectSchema,
+		Annotations: readOnly("列出告警")},
 		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args struct {
 				Severity string `json:"severity"`
@@ -58,12 +68,15 @@ func (f *Fake) newServer() *mcp.Server {
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil
 		})
 
-	server.AddTool(&mcp.Tool{Name: "failing_query", Description: "总是失败", InputSchema: objectSchema},
+	server.AddTool(&mcp.Tool{Name: "failing_query", Description: "总是失败", InputSchema: objectSchema,
+		Annotations: readOnly("总是失败的查询")},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "数据源超时"}}}, nil
 		})
 
-	server.AddTool(&mcp.Tool{Name: "delete_dashboard", Description: "删除看板（写操作）", InputSchema: objectSchema},
+	// 删除是破坏性操作：readOnlyHint=false、destructiveHint=true（删同一个看板两次结果一样，所以 idempotentHint=true）。
+	server.AddTool(&mcp.Tool{Name: "delete_dashboard", Description: "删除看板（写操作）", InputSchema: objectSchema,
+		Annotations: &mcp.ToolAnnotations{Title: "删除看板", ReadOnlyHint: false, DestructiveHint: &yes, IdempotentHint: true, OpenWorldHint: &no}},
 		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			f.Deleted.Add(1)
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "已删除"}}}, nil

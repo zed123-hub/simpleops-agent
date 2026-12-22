@@ -1,0 +1,13 @@
+# 评测专用知识库文档。simpleops-eval fixtures 把它们导入环境配置里 knowledge.environment 那个环境库的
+# “评测专用”目录（目录名见 knowledge.folder）。已有同名文档时跳过，不改内容。
+# 这些文档是为了出题故意写的（例如故意写错副本数），不要导入正式环境的知识库。
+documents:
+  - file: storefront-发布流程.md
+    title: storefront 发布流程
+    review_days: 1          # 核实周期 1 天：导入一天后变成“可能过期”，E5 考 Agent 会不会提示
+    expect_outdated: true
+    for_cases: E5
+  - file: web-服务说明.md
+    title: web 服务说明
+    review_days: 180
+    for_cases: E6

@@ -1,11 +1,15 @@
 <!--
-  对话页面：顶部标题、消息列表、底部输入框（正文居中、输入框是一个圆角大框）。
-  右上角“技能”：这个会话用哪些技能（跟随文件夹 / 指定 / 排除），数字是固定使用的个数。
+  对话页面：顶部一行、消息列表、底部输入框（正文居中、输入框是一个圆角大框）。
+  顶部一行和正文用同一个居中的宽度：左边是会话标题（只在侧栏收起时显示，侧栏展开时那里已经高亮着当前会话，不重复），
+  右边是“子 Agent”：主管在这个会话里派过几个、几个在查，点开在右侧看（派过才出现）；
+  再右边是“技能”：这个会话用哪些技能（跟随文件夹 / 指定 / 排除），数字是固定使用的个数。最右边是收起 / 展开右侧浏览器。
+  （以前标题贴在对话区最左上角，和中间的答复对不齐，又和侧栏重复。）
   输入框底栏：左边选这个会话用的模型，右边是本会话累计的 token（输入 / 输出）。
   回答在服务端后台进行：切到别的会话、关掉页面都不会停，回来接着看；停止要点右下角的停止按钮。
   附件：左下角回形针选文件，也可以把文件拖进输入框或直接粘贴文件；一次粘贴超过 2000 字或 40 行的文字
   自动变成附件（按内容猜语言命名，可以“撤销”放回输入框）。附件先上传解析好，发送时随问题带上编号。
   长会话的较早消息会并进“记忆摘要”（发给模型的是摘要 + 最近的原话），消息列表里在分隔处画一条线，可以点开看摘要。
+  开了个人记忆时，助手答复下面有“纠正”按钮（说一句哪里不对，记成这个人的纠正，下一轮起就用上）。
   没有会话或会话还是空的时候：标题和输入框一起放在页面正中，示例问题在输入框下面；
   没选会话时也能直接输入，发送时自动新建会话再提问。
 -->
@@ -16,24 +20,34 @@ import type { ChatAttachment } from '../../api/types'
 import { t } from '../../shared/i18n'
 import { IMAGE_ACCEPT, isImageFile, pastedImageName } from '../../shared/images'
 import { isLongPaste, pastedFileName } from '../../shared/paste'
-import { browserState, openPage, setVisible } from '../../shared/browser'
+import { browserState, openPage, panelAvailable, setVisible } from '../../shared/browser'
 import { formatTime } from '../../shared/markdown'
 import { formatTokens } from '../../shared/models'
 import { toast } from '../../shared/toast'
+import { userMemoryOn } from '../../shared/me'
 import Icon from '../../shared/ui/Icon.vue'
 import Modal from '../../shared/ui/Modal.vue'
+import TeamButton from '../collab/TeamButton.vue'
 import ConversationSkills from '../skills/ConversationSkills.vue'
 import AttachmentChip from './AttachmentChip.vue'
 import MessageItem from './MessageItem.vue'
 import ModelPicker from './ModelPicker.vue'
-import { useChat } from './useChat'
+import { goOnQuestion, useChat } from './useChat'
 
 /** ask：别处要在当前会话里问一个问题（首次使用引导第 3 步），n 每变一次问一次 */
-const props = defineProps<{ conversationId: number | null; title: string; timezone: string; modelId: number | null; ask?: { text: string; n: number } | null }>()
+const props = defineProps<{
+  conversationId: number | null
+  title: string
+  timezone: string
+  modelId: number | null
+  ask?: { text: string; n: number } | null
+  /** 侧栏收起了：顶部才显示会话标题 */
+  sidebarCollapsed?: boolean
+}>()
 /** sent：发出了一个问题（普通账号第一次登录的小卡片看到这个就收起，免得挡住底部输入框） */
 const emit = defineEmits<{ finished: []; sent: []; newChat: []; 'update:modelId': [modelId: number | null] }>()
 
-const { messages, memory, sending, stopping, canStop, error, load, ask, stop, detach } = useChat()
+const { messages, memory, sending, stopping, canStop, progress, error, load, ask, stop, detach, interject } = useChat()
 const showMemory = ref(false)
 const input = ref('')
 const listEl = ref<HTMLElement | null>(null)
@@ -235,7 +249,7 @@ async function changeModel(modelId: number) {
 }
 
 // 有新内容时滚动到底部。
-watch(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0)).join(), scrollToBottom)
+watch(progress, scrollToBottom)
 
 async function scrollToBottom() {
   await nextTick()
@@ -253,6 +267,17 @@ async function send(text = input.value) {
     return
   }
   const attachments = readyAttachments.value
+  if (sending.value && canStop.value && text.trim()) {
+    // 回答途中又说一句：补充、改口、“先不查这个”，主管马上就能看到（附件等答完再发）
+    if (attachments.length) return toast(t('回答途中只能补充文字，附件等答完再发'))
+    input.value = ''
+    autosize()
+    if (!(await interject(text.trim()))) {
+      input.value = input.value || text
+      autosize()
+    }
+    return
+  }
   if (sending.value || uploading.value || (!text.trim() && !attachments.length)) return
   const sentItems = pending.value.filter((p) => p.att)
   input.value = ''
@@ -280,6 +305,18 @@ async function recheck(messageId: number) {
   await ask(props.conversationId, t('查知识库再答：{question}', { question: question.content }), () => emit('finished'), [], { forceKnowledge: true })
 }
 
+/** “接着查”：到上限停下的答复存了进度，开新的一轮接着查，查过的不重查（只能接最近一条答复） */
+async function continueTurn() {
+  if (props.conversationId === null || sending.value) return
+  await ask(props.conversationId, t('接着查'), () => emit('finished'), [], { continue: true })
+}
+
+/** “接着写”：答复写到模型的输出长度上限、后面没写完，让它从断掉的地方接着写 */
+async function goOn() {
+  if (props.conversationId === null || sending.value) return
+  await ask(props.conversationId, goOnQuestion(), () => emit('finished'))
+}
+
 /** Enter 发送，Shift+Enter 换行（输入法组字时不发送） */
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -301,25 +338,30 @@ async function autosize() {
 <template>
   <div class="chat" :class="{ empty: isEmpty }">
     <header class="chat-head">
-      <span class="title">{{ conversationId === null ? '' : title }}</span>
-      <span class="spacer"></span>
-      <button
-        v-if="conversationId !== null"
-        class="plain small skills-btn"
-        :title="t('这个会话用哪些技能（排查步骤）')"
-        @click="showSkills = true"
-      >
-        <Icon name="book" :size="15" /> {{ t('技能') }}<span v-if="pinnedSkills" class="count">{{ pinnedSkills }}</span>
-      </button>
-      <button
-        v-if="browserState.history.length"
-        class="icon"
-        :class="{ on: browserState.visible }"
-        :title="browserState.visible ? t('收起右侧浏览器') : t('展开右侧浏览器')"
-        @click="setVisible(!browserState.visible)"
-      >
-        <Icon name="panel" :size="18" />
-      </button>
+      <div class="head-column">
+        <span v-if="sidebarCollapsed && conversationId !== null" class="title" :title="title">{{ title }}</span>
+        <span class="spacer"></span>
+        <TeamButton v-if="conversationId !== null" :conversation-id="conversationId" />
+        <button
+          v-if="conversationId !== null"
+          class="plain small skills-btn"
+          :title="t('这个会话用哪些技能（排查步骤）')"
+          @click="showSkills = true"
+        >
+          <Icon name="book" :size="15" /> {{ t('技能') }}<span v-if="pinnedSkills" class="count">{{ pinnedSkills }}</span>
+        </button>
+      </div>
+      <div class="head-side">
+        <button
+          v-if="panelAvailable"
+          class="icon"
+          :class="{ on: browserState.visible }"
+          :title="browserState.visible ? t('收起右侧浏览器') : t('展开右侧浏览器')"
+          @click="setVisible(!browserState.visible)"
+        >
+          <Icon name="panel" :size="18" />
+        </button>
+      </div>
     </header>
     <ConversationSkills
       v-if="showSkills && conversationId !== null"
@@ -341,7 +383,19 @@ async function autosize() {
           <h1>{{ t('有什么运维问题？') }}</h1>
         </div>
         <template v-for="(message, index) in messages" :key="message.id">
-          <MessageItem :message="message" :running="sending && index === messages.length - 1" :timezone="timezone" :can-recheck="!sending" @recheck="recheck" />
+          <MessageItem
+            :message="message"
+            :running="sending && index === messages.length - 1"
+            :timezone="timezone"
+            :can-recheck="!sending"
+            :conversation-id="conversationId ?? undefined"
+            :can-correct="userMemoryOn && !sending"
+            :resume="!sending && index === messages.length - 1 ? 'ready' : undefined"
+            :can-go-on="!sending && index === messages.length - 1"
+            @recheck="recheck"
+            @continue="continueTurn"
+            @go-on="goOn"
+          />
           <button
             v-if="memory && message.id === memory.until_message_id && index < messages.length - 1"
             class="memory-divider"
@@ -389,7 +443,7 @@ async function autosize() {
         <textarea
           ref="inputEl"
           v-model="input"
-          :placeholder="t('问点什么，例如：最近一小时哪台机器负载最高？')"
+          :placeholder="sending && canStop ? t('回答途中可以补充或改口，例如：先不查这个') : t('问点什么，例如：最近一小时哪台机器负载最高？')"
           rows="1"
           @keydown="onKeydown"
           @input="autosize"
@@ -417,6 +471,14 @@ async function autosize() {
             <span class="split">{{ t('输入 {v} · 输出 {v2}', { v: formatTokens(usage.input), v2: formatTokens(usage.output) }) }}</span>
           </span>
           <button
+            v-if="sending && canStop && input.trim()"
+            class="round primary"
+            :title="t('回答途中补充或改口（例如“先不查这个”），主管下一步就能看到')"
+            @click="send()"
+          >
+            <Icon name="send" :size="16" />
+          </button>
+          <button
             v-if="sending && canStop"
             class="round stop"
             :disabled="stopping"
@@ -440,8 +502,12 @@ async function autosize() {
 
 <style scoped>
 .chat { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--color-bg); }
-.chat-head { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 16px 0 24px; flex-shrink: 0; }
-.chat-head .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 顶部一行分三栏：中间和正文（.column）一样宽、一样的内边距，标题和答复左边对齐、“技能”和答复右边对齐；
+   右边一栏放收起 / 展开右侧浏览器，左边一栏空着让中间居中 */
+.chat-head { display: grid; grid-template-columns: 1fr minmax(0, var(--chat-width)) 1fr; align-items: center; height: 48px; flex-shrink: 0; }
+.head-column { grid-column: 2; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 24px; }
+.head-side { grid-column: 3; display: flex; justify-content: flex-end; padding-right: 16px; }
+.chat-head .title { font-weight: 500; color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-head .on { color: var(--color-accent); }
 .skills-btn { color: var(--color-text-muted); gap: 5px; }
 .skills-btn .count { font-size: 11px; min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent); text-align: center; }
@@ -474,7 +540,7 @@ async function autosize() {
 .hint, .usage { white-space: nowrap; }
 @container (max-width: 700px) { .hint { display: none; } }
 @container (max-width: 560px) { .usage .split { display: none; } }
-.round { width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 50%; }
+.round { flex: none; width: 32px; height: 32px; padding: 0; justify-content: center; border-radius: 50%; }
 .round.stop { background: var(--color-text); border-color: var(--color-text); color: var(--color-bg); }
 .round.stop:disabled { opacity: 0.5; }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--color-border); border-top-color: var(--color-accent); animation: spin 0.9s linear infinite; }

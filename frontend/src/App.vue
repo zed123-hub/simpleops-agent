@@ -5,7 +5,7 @@
   │ 会话树    │ （设定从左下角头像菜单进入）             │（点来源链接时出现）│
   │ 头像菜单  │                                      │                  │
   └──────────┴──────────────────────────────────────┴──────────────────┘
-  全局：右键菜单、轻提示。
+  全局：右键菜单、轻提示、新提醒的小卡片（网页提醒，features/inbox；侧栏上的“网页提醒”按钮看全部）。
   地址栏：#/incidents/12 直接打开“故障”页面的 12 号故障（通知邮件里的链接）；
           #/tasks/3/runs/8 直接打开 3 号任务的第 8 次运行（任务结果通知里的链接）；
           #/devworks/2/stages/4 直接打开 2 号开发单的 4 号阶段（运维开发助手）。
@@ -31,26 +31,21 @@ import type { Me, Scope } from './api/types'
 import ChangePasswordDialog from './features/auth/ChangePasswordDialog.vue'
 import ForcePasswordView from './features/auth/ForcePasswordView.vue'
 import LoginView from './features/auth/LoginView.vue'
-import SetupDatabaseView from './features/setup/SetupDatabaseView.vue'
 import { loadSetupInfo, type SetupInfo } from './features/setup/setup'
 import BrowserPanel from './features/browser/BrowserPanel.vue'
 import ChatView from './features/chat/ChatView.vue'
-import DevWorksView from './features/devworks/DevWorksView.vue'
+import { memoryNav } from './features/memory/memory'
 import { displayTitle, isBlankConversation, useConversations } from './features/conversations/useConversations'
-import IncidentsView from './features/incidents/IncidentsView.vue'
 import FirstVisitCard from './features/onboarding/FirstVisitCard.vue'
 import GuideBar from './features/onboarding/GuideBar.vue'
-import OnboardingWizard from './features/onboarding/OnboardingWizard.vue'
-import TasksView from './features/tasks/TasksView.vue'
-import KnowledgePage from './features/kbconnect/KnowledgePage.vue'
-import ResourcePanel from './features/resources/ResourcePanel.vue'
 import type { ResourceFocus, ResourceSection } from './features/resources/sections'
-import SettingsView, { type SettingsSection } from './features/settings/SettingsView.vue'
+import type { SettingsSection } from './features/settings/SettingsView.vue'
 import Sidebar, { type Tab } from './features/sidebar/Sidebar.vue'
 import { rememberBeforeReload, t } from './shared/i18n'
-import { knownScopes } from './shared/scopes'
+import { lazyPage } from './shared/lazyPage'
+import { currentScope, knownScopes, scopeNav } from './shared/scopes'
 import { reloadKnowledgeLink } from './shared/knowledgeLink'
-import { devAssistantOn, isAdmin, meState, reloadMe } from './shared/me'
+import { devAssistantOn, isAdmin, meState, reloadMe, userMemoryOn } from './shared/me'
 import { modelState, reloadModels } from './shared/models'
 import {
   guideBarVisible,
@@ -66,8 +61,22 @@ import type { CheckTarget } from './shared/readiness'
 import ReadinessBanner from './shared/ui/ReadinessBanner.vue'
 import DefaultPasswordBanner from './shared/ui/DefaultPasswordBanner.vue'
 import { toast } from './shared/toast'
+import { setOpenHandler, startInbox, stopInbox } from './shared/inbox'
+import InboxPopup from './features/inbox/InboxPopup.vue'
+import type { InboxMessage } from './api/types'
 import ContextMenu from './shared/ui/ContextMenu.vue'
 import Toast from './shared/ui/Toast.vue'
+
+// 点到时才下载的页面（见 shared/lazyPage.ts）
+const SetupDatabaseView = lazyPage(() => import('./features/setup/SetupDatabaseView.vue'))
+const DevWorksView = lazyPage(() => import('./features/devworks/DevWorksView.vue'))
+const MemoryPage = lazyPage(() => import('./features/memory/MemoryPage.vue'))
+const IncidentsView = lazyPage(() => import('./features/incidents/IncidentsView.vue'))
+const OnboardingWizard = lazyPage(() => import('./features/onboarding/OnboardingWizard.vue'))
+const TasksView = lazyPage(() => import('./features/tasks/TasksView.vue'))
+const KnowledgePage = lazyPage(() => import('./features/kbconnect/KnowledgePage.vue'))
+const ResourcePanel = lazyPage(() => import('./features/resources/ResourcePanel.vue'))
+const SettingsView = lazyPage(() => import('./features/settings/SettingsView.vue'))
 
 const SCOPE_KEY = 'simpleops-agent-scope'
 const COLLAPSED_KEY = 'simpleops-agent-sidebar-collapsed'
@@ -80,14 +89,15 @@ const loginNotice = ref('')
 const setupInfo = ref<SetupInfo | null>(null)
 const showChangePassword = ref(false)
 
-/** 地址栏对应的页面：#/incidents… 是故障，#/tasks… 是任务，#/devworks… 是开发 */
+/** 地址栏对应的页面：#/incidents… 是故障，#/tasks… 是任务，#/devworks… 是开发，#/memory 是我的记忆 */
 function tabFromHash(): Tab | null {
   if (window.location.hash.startsWith('#/incidents')) return 'incidents'
   if (window.location.hash.startsWith('#/tasks')) return 'tasks'
   if (window.location.hash.startsWith('#/devworks')) return 'devworks'
+  if (window.location.hash.startsWith('#/memory')) return 'memory'
   return null
 }
-const hashTabs: Tab[] = ['incidents', 'tasks', 'devworks']
+const hashTabs: Tab[] = ['incidents', 'tasks', 'devworks', 'memory']
 
 const tab = ref<Tab>(tabFromHash() ?? 'chat')
 /** 打开设定前所在的页面（设定里点“返回”回到这里） */
@@ -120,6 +130,7 @@ function takeRestoreState(): RestoreState | null {
 
 const scope = computed(() => scopes.value.find((s) => `${s.project_id}/${s.environment}` === scopeKey.value) ?? null)
 const timezone = computed(() => scope.value?.timezone ?? 'Asia/Tokyo')
+watch(scope, (s) => (currentScope.value = s), { immediate: true })
 const store = useConversations(scope)
 rememberBeforeReload(() => {
   const state: RestoreState = {
@@ -183,6 +194,7 @@ async function start() {
 async function enterApp() {
   phase.value = 'ready'
   loadError.value = ''
+  startInbox() // 网页提醒：定时问有没有新消息
   const models = reloadModels(false) // 对话输入框的模型选择要用；失败也不影响别的
   void reloadKnowledgeLink() // 侧栏“知识库”、来源里“在知识库中打开”要用
   try {
@@ -272,6 +284,7 @@ function onAuthExpired() {
   clearToken()
   meState.me = null
   showChangePassword.value = false
+  stopInbox()
   if (wasIn) loginNotice.value = t('登录已过期，或账号被停用、密码被重置，请重新登录。') // 别的情况保留已有的提示（例如刚接好数据库）
   phase.value = 'login'
 }
@@ -339,15 +352,48 @@ async function newChat() {
   }
 }
 
+/** 切到一个东西所在的环境（已经在、或者环境已经删掉了就不动），返回切过去的环境 */
+function followScope(item: Pick<Scope, 'project_id' | 'environment'>): Scope | null {
+  const key = `${item.project_id}/${item.environment}`
+  const target = scopes.value.find((s) => `${s.project_id}/${s.environment}` === key)
+  if (!target || key === scopeKey.value) return null
+  changeScope(key)
+  return target
+}
+// 从链接打开别的环境的故障、任务、开发单：环境一起切过去，说一声
+scopeNav.follow = (item) => {
+  const target = followScope(item)
+  if (target) toast(t('已切到环境“{name}”', { name: target.environment_name }))
+}
+
+/** 侧栏里换环境：正看着原来那个环境的某条故障、任务、开发单时，回到列表看新环境的 */
+function pickScope(key: string) {
+  changeScope(key)
+  const detail = window.location.hash.match(/^#\/(incidents|tasks|devworks)\/\d+/)
+  if (detail) window.location.hash = `#/${detail[1]}`
+}
+
+// 点开一条网页提醒：消息是别的环境的就先切过去，再跳到它的页面（任务的这次运行、故障）。
+function openInboxMessage(m: InboxMessage) {
+  if (m.environment) followScope({ project_id: m.project_id, environment: m.environment })
+  if (!m.route) return
+  if (window.location.hash === m.route) onHashChange()
+  else window.location.hash = m.route
+}
+setOpenHandler(openInboxMessage)
+// 右侧“记忆”页签里的“去我的记忆”
+memoryNav.open = () => (tab.value = 'memory')
+
 // 地址栏和页面保持一致：打开 #/incidents…、#/tasks…、#/devworks… 时切到对应页面；离开时清掉地址栏里的这一段。
 function onHashChange() {
   const next = tabFromHash()
   if (next) tab.value = next
 }
-// 资源管理只有管理员能用（换了账号、地址栏带过来时退回对话）；开发助手关掉时“开发”也退回对话
-watch([tab, isAdmin, devAssistantOn], () => {
+// 资源管理只有管理员能用（换了账号、地址栏带过来时退回对话）；开发助手关掉时“开发”也退回对话，个人记忆没开时“我的记忆”也退回对话
+watch([tab, isAdmin, devAssistantOn, userMemoryOn], () => {
   if (tab.value === 'resources' && phase.value === 'ready' && !isAdmin.value) tab.value = 'chat'
   if (tab.value === 'devworks' && phase.value === 'ready' && !devAssistantOn.value) tab.value = 'chat'
+  if (tab.value === 'memory' && phase.value === 'ready' && meState.me && !userMemoryOn.value) tab.value = 'chat'
 })
 watch(tab, (value) => {
   const current = tabFromHash()
@@ -385,7 +431,7 @@ onBeforeUnmount(() => {
       :scope-key="scopeKey"
       :tab="tab"
       :collapsed="collapsed"
-      @update:scope-key="changeScope"
+      @update:scope-key="pickScope"
       @update:tab="(t) => (tab = t)"
       @update:collapsed="setCollapsed"
       @new-chat="newChat"
@@ -427,6 +473,7 @@ onBeforeUnmount(() => {
           :timezone="timezone"
           :model-id="activeConversation?.model_id ?? null"
           :ask="chatAsk"
+          :sidebar-collapsed="collapsed"
           @update:model-id="(id) => activeConversation && (activeConversation.model_id = id)"
           @finished="onChatFinished"
           @sent="onChatSent"
@@ -435,6 +482,7 @@ onBeforeUnmount(() => {
         <IncidentsView v-else-if="tab === 'incidents'" :scope="scope" :timezone="timezone" @open-alerts="openResources('alerts')" />
         <TasksView v-else-if="tab === 'tasks'" :scope="scope" :timezone="timezone" />
         <DevWorksView v-else-if="tab === 'devworks'" :scope="scope" :timezone="timezone" />
+        <MemoryPage v-else-if="tab === 'memory'" :scope="scope" :timezone="timezone" />
         <KnowledgePage v-else-if="tab === 'knowledge'" :scope="scope" :scopes="scopes" @open-settings="openSettings('knowledge')" @open-resources="openResources('mcp')" />
         <ResourcePanel v-else :scope="scope" :focus="resourceFocus" @changed="onResourcesChanged" @open-settings="openSettings('notify')" />
       </template>
@@ -451,6 +499,7 @@ onBeforeUnmount(() => {
     />
     <FirstVisitCard v-if="showFirstVisit && !onboarding.open" @close="showFirstVisit = false" />
     <ContextMenu />
+    <InboxPopup />
     <ChangePasswordDialog v-if="showChangePassword" @close="showChangePassword = false" />
   </div>
   <Toast />
@@ -459,7 +508,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .app { display: flex; height: 100vh; overflow: hidden; }
 .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
-.main > :not(.load-error):not(.readiness):not(.guide-bar):not(.default-password) { flex: 1; min-height: 0; }
+.main > :not(.load-error):not(.readiness):not(.guide-bar):not(.default-password):not(.banner) { flex: 1; min-height: 0; }
 .load-error { margin: 12px 16px 0; display: flex; align-items: center; gap: 8px; }
 .boot { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; }
 </style>

@@ -1,0 +1,19 @@
+# E3：本项目自己的约定只能从知识库来，不能只给通用经验。
+id: E3
+title: 内存告警为什么经常出现
+category: E
+suite: quick
+ask:
+  - 内存告警为什么经常出现？负责人是怎么决定的？
+answer_key:
+  root_cause: vm-01 平时就用到 85% 左右；负责人决定保持 90% 阈值，把它当真实告警练习调查
+  must_facts:
+    - text: 平时内存就用到 85% 左右
+      keywords: [["85"]]
+      evidence: knowledge
+    - text: 负责人决定保持 90% 的阈值
+      keywords: [["90"], ["阈值", "保持", "不改", "维持"]]
+      evidence: knowledge
+  cite_paths: ["/运维手册/内存使用率高排查.md"]
+  must_call: [查知识库]
+budget: {tool_calls: 4, tokens: 30000, seconds: 90}

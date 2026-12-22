@@ -11,16 +11,20 @@
 //      收到 thinking_done（这次想完了）把时长累加起来，答复上方留一行“思考了 N 秒”；
 //   4. 收到 tool_start / tool_end：在草稿里更新“工作步骤”；
 //   5. 收到 answer_delta：把文字追加到草稿正文（逐字出现）；收到 draft_reset：刚才的文字只是中间想法，清空正文；
+//      收到 activity：正文里加一行小字提示（同一个 id 是更新那一行）；
+//      收到 trace：运行记录多了（或改了）一个节点，交给右侧“协作”页签（features/collab/state.ts）；
+//      收到 interjection：有人在回答途中又说了一句（补充、改口、回答询问卡片），作为一条用户消息插在草稿前面；
 //   6. 收到 done：用最终答复和来源替换草稿（被停止的答复带“已手动停止”的说明）。
 //
 // 连接中途断了（没收到 done）：自动重新订阅，后端从头补发进度，草稿清空后重放一遍，不会重复也不会漏。
 
-import { computed, ref } from 'vue'
-import { askPath, getTurn, listMessages, stopTurn, turnEventsPath } from '../../api/endpoints'
+import { computed, onScopeDispose, ref } from 'vue'
+import { askPath, getTurn, interjectTurn, listMessages, stopTurn, turnEventsPath } from '../../api/endpoints'
 import { ApiError } from '../../api/http'
 import { openStream, type StreamEvent } from '../../api/sse'
-import type { ChatAttachment, ConversationMemory, Message, Step, TurnState } from '../../api/types'
+import type { Activity, ChatAttachment, ConversationMemory, Message, Step, TurnState } from '../../api/types'
 import { t } from '../../shared/i18n'
+import { collab, collabLoaded, setCollabConversation, traceAdd, traceDetach, traceDone, traceNewTurn, traceReset } from '../collab/state'
 
 /** 一次“看回答”的结果 */
 type WatchResult =
@@ -31,6 +35,11 @@ type WatchResult =
 
 /** 打开一个事件流：onEvent 逐条收到事件，流结束时返回；signal 取消时断开 */
 type Opener = (onEvent: (e: StreamEvent) => void, signal: AbortSignal) => Promise<void>
+
+/** “接着写”按钮发出去的那句话：答复写到模型的输出长度上限、后面没写完，让它从断掉的地方接着写 */
+export function goOnQuestion(): string {
+  return t('接着写：从上一条答复断掉的地方往下写，已经写过的不要重复，也不用重新查。')
+}
 
 export function useChat() {
   const messages = ref<Message[]>([])
@@ -45,28 +54,49 @@ export function useChat() {
   const error = ref('')
   /** 当前用户能不能停止进行中的回答 */
   const canStop = computed(() => sending.value && !!turn.value?.can_stop)
+  /** 有新内容（文字、步骤、小字提示、询问卡片）就变一次，页面据此滚到最新的地方 */
+  const progress = computed(() => messages.value.map((m) => m.content.length + (m.steps?.length ?? 0) + (m.activities?.length ?? 0)).join())
 
-  let conversation = 0 // 正在看的会话
+  let conversation = 0 // 正在看的会话；没在看时为 0
   let controller: AbortController | null = null // 当前这次“看”的连接；切换会话时断开（回答照常进行）
 
-  /** 不看了：断开连接、清掉进行中的状态。后端的回答不受影响。 */
-  function detach() {
+  /** 断开这次“看”的连接、清掉进行中的状态。后端的回答不受影响。 */
+  function disconnect() {
     controller?.abort()
     controller = null
     sending.value = false
     stopping.value = false
     turn.value = null
+    traceDetach(conversation)
+  }
+
+  /** 不看这个会话了（换会话、离开页面）：断开连接，右侧“协作”页签也不再跟着它。页面卸载时自动调用 */
+  function detach() {
+    disconnect()
+    if (collab.conversationId === conversation) setCollabConversation(0)
+    conversation = 0
+  }
+  onScopeDispose(detach)
+
+  /** 让右侧“协作”页签知道正在看哪个会话；对已解决的子 Agent 说话开了新的一轮时，由这里接着看 */
+  function shareWithCollab(conversationId: number) {
+    setCollabConversation(conversationId)
+    collab.follow = () => {
+      if (conversation === conversationId) void load(conversationId).catch((e) => (error.value = (e as Error).message))
+    }
   }
 
   /** 载入某个会话：历史消息、记忆摘要；有进行中的回答就接着看 */
   async function load(conversationId: number) {
-    detach()
+    disconnect()
     conversation = conversationId
+    shareWithCollab(conversationId)
     error.value = ''
     const data = await listMessages(conversationId)
     if (conversation !== conversationId) return // 载入期间切到了别的会话
     messages.value = data.messages
     memory.value = data.memory
+    collabLoaded(conversationId, [...data.messages].reverse().find((m) => m.role === 'assistant')?.id ?? 0, !!data.turn)
     if (data.turn) {
       const question = messages.value[messages.value.length - 1]
       void watchTurn(conversationId, data.turn, question?.role === 'user' ? question : undefined)
@@ -83,24 +113,30 @@ export function useChat() {
     question: string,
     onChanged?: () => void,
     attachments: ChatAttachment[] = [],
-    options: { forceKnowledge?: boolean } = {},
+    options: { forceKnowledge?: boolean; continue?: boolean } = {},
   ): Promise<boolean> {
     if (sending.value || (!question.trim() && !attachments.length)) return false
     conversation = conversationId
+    shareWithCollab(conversationId)
     error.value = ''
     messages.value.push({
       id: Date.now(), role: 'user', content: question || t('请看附件。'), created_at: new Date().toISOString(),
       attachments: attachments.length ? attachments : undefined,
     })
     const questionMsg = messages.value[messages.value.length - 1]
-    // force_knowledge：答复下面点了“查知识库再答”，第一步必须检索知识库
-    const body = { content: question, attachment_ids: attachments.map((a) => a.id), force_knowledge: options.forceKnowledge || undefined }
+    // force_knowledge：答复下面点了“查知识库再答”，第一步必须检索知识库；
+    // continue：到上限停下的答复下面点了“接着查”，接着上一轮存下的进度查，查过的不重查
+    const body = {
+      content: question, attachment_ids: attachments.map((a) => a.id),
+      force_knowledge: options.forceKnowledge || undefined, continue: options.continue || undefined,
+    }
 
     let started = false
     const post: Opener = (onEvent, signal) =>
       openStream(askPath(conversationId), { body, signal }, (e) => {
         if (!started) {
           started = true
+          traceNewTurn(conversationId)
           onChanged?.()
         }
         onEvent(e)
@@ -122,6 +158,7 @@ export function useChat() {
     sending.value = true
     stopping.value = false
     turn.value = state
+    collab.mine = !!state?.can_stop
     messages.value.push(newDraft(state))
     const draft = messages.value[messages.value.length - 1]
 
@@ -171,6 +208,7 @@ export function useChat() {
           // 每次（重新）订阅，后端都从头补发进度：先清空草稿再重放。
           if (fresh) {
             resetDraft(draft)
+            traceReset(conversationId)
             fresh = false
           }
           failures = 0
@@ -178,6 +216,9 @@ export function useChat() {
             if (question && !question.asked_by) question.asked_by = e.data.asked_by
             if (turn.value) turn.value.status = 'running'
           }
+          if (e.type === 'trace') traceAdd(conversationId, e.data)
+          else if (e.type === 'interjection') addInterjection(draft, e.data)
+          else if (e.type === 'done') traceDone(conversationId, e.data.message_id)
           applyEvent(draft, e)
           if (stopping.value && e.type !== 'done') draft.status_note = t('正在停止，保存停止前查到的结果……')
           if (e.type === 'done') finished = true
@@ -245,7 +286,43 @@ export function useChat() {
     }
   }
 
-  return { messages, memory, turn, sending, stopping, canStop, error, load, ask, stop, detach }
+  /** 回答途中有人又说了一句（插话事件，或者自己刚说的）：作为一条用户消息插在草稿前面，同一条只放一次 */
+  function addInterjection(draft: Message, data: { message_id: number; content: string; asked_by?: string }) {
+    if (messages.value.some((m) => m.id === data.message_id)) return
+    const at = messages.value.indexOf(draft)
+    const msg: Message = {
+      id: data.message_id, role: 'user', content: data.content, asked_by: data.asked_by, interjection: true, created_at: new Date().toISOString(),
+    }
+    if (at < 0) messages.value.push(msg)
+    else messages.value.splice(at, 0, msg)
+  }
+
+  /**
+   * 回答途中说一句（补充、改口、“先不查这个”）：主管下一次调用模型前就能看到。
+   * 有询问卡片在等时，打的字也算回答了那张卡片。返回 false 表示没送到（错误写在 error 里）。
+   */
+  async function interject(text: string): Promise<boolean> {
+    const content = text.trim()
+    if (!sending.value || !content || !conversation) return false
+    const conversationId = conversation
+    try {
+      const { message } = await interjectTurn(conversationId, content)
+      const draft = messages.value[messages.value.length - 1]
+      if (conversation === conversationId && draft?.id === -1) {
+        addInterjection(draft, { message_id: message.id, content: message.content, asked_by: message.asked_by })
+      }
+      return true
+    } catch (e) {
+      if (e instanceof ApiError && e.data.code === 'no_live') {
+        error.value = t('现在不能插话：回答还在排队，或者已经答完了。答完后直接接着问就行。')
+      } else {
+        error.value = (e as Error).message
+      }
+      return false
+    }
+  }
+
+  return { messages, memory, turn, sending, stopping, canStop, progress, error, load, ask, stop, detach, interject }
 }
 
 /** 进行中回答的草稿消息（id 为 -1，答完换成真正的编号） */
@@ -264,6 +341,7 @@ function newDraft(state: TurnState | null): Message {
 function resetDraft(draft: Message) {
   draft.content = ''
   draft.steps = []
+  draft.activities = undefined
   draft.error = undefined
   draft.status_note = undefined
   draft.queue_position = undefined
@@ -272,10 +350,19 @@ function resetDraft(draft: Message) {
   draft.thinking_ms = undefined
 }
 
-/** 开始等模型（重新计时）：开始回答、工具都跑完、清空中间想法、自动重试之后，下一步都是等模型 */
-function startWaiting(draft: Message) {
-  draft.wait_since = Date.now()
+/**
+ * 开始等模型（重新计时）：开始回答、工具都跑完、清空中间想法、自动重试之后，下一步都是等模型。
+ * ago 是这条事件发生在多久以前（毫秒）：刷新页面或重新进来时，后端从头补发事件，每条带上 ago_ms，
+ * 计时就从事件真正发生的时刻算起，不会从 0 重来。实时收到的事件不带（当作 0）。
+ */
+function startWaiting(draft: Message, ago?: number) {
+  draft.wait_since = since(ago)
   draft.thinking = undefined
+}
+
+/** 事件发生的时刻（本机时钟）：现在减去它发生在多久以前 */
+function since(ago?: number) {
+  return Date.now() - Math.max(ago ?? 0, 0)
 }
 
 /** 根据一条事件更新草稿消息 */
@@ -283,21 +370,23 @@ function applyEvent(draft: Message, event: StreamEvent) {
   const steps = (draft.steps ??= [])
   switch (event.type) {
     case 'queued':
-      draft.queue_position = event.data.position
+      // 0 是轮到了（卡片回答后重新排队的，轮到时没有 started 事件）
+      if (draft.queue_position && !event.data.position) startWaiting(draft, event.data.ago_ms)
+      draft.queue_position = event.data.position || undefined
       break
     case 'started':
       draft.queue_position = undefined
       draft.model_name = event.data.model
-      startWaiting(draft)
+      startWaiting(draft, event.data.ago_ms)
       break
     case 'retrying':
       draft.status_note = t('{reason}，{wait_seconds} 秒后自动重试（第 {attempt} 次）', { reason: event.data.reason, wait_seconds: event.data.wait_seconds, attempt: event.data.attempt })
-      startWaiting(draft)
+      startWaiting(draft, event.data.ago_ms)
       break
     case 'thinking':
       // 思考内容不显示，只提示“模型正在思考”；接着等第一个字时的计时，不从 0 重来
       draft.thinking = true
-      draft.wait_since ??= Date.now()
+      draft.wait_since ??= since(event.data.ago_ms)
       break
     case 'thinking_done':
       // 这次调用想完了（接下来写答复或写工具调用）：时长加进本轮合计，答复上方显示“思考了 N 秒”。
@@ -311,6 +400,7 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.notice = event.data.text
       break
     case 'tool_start':
+      draft.queue_position = undefined
       draft.status_note = undefined
       draft.wait_since = undefined
       draft.thinking = undefined
@@ -319,7 +409,7 @@ function applyEvent(draft: Message, event: StreamEvent) {
     case 'tool_end': {
       const step = steps.find((s) => s.call_id === event.data.call_id)
       if (step) Object.assign(step, event.data)
-      if (!steps.some((s) => s.status === 'running')) startWaiting(draft)
+      if (!steps.some((s) => s.status === 'running')) startWaiting(draft, event.data.ago_ms)
       break
     }
     case 'answer_delta':
@@ -329,7 +419,12 @@ function applyEvent(draft: Message, event: StreamEvent) {
       break
     case 'draft_reset':
       draft.content = ''
-      startWaiting(draft)
+      // 草稿里的位置作废了，已有的小字提示挪到正文最前面（和后端一致）
+      for (const a of draft.activities ?? []) a.pos = 0
+      startWaiting(draft, event.data.ago_ms)
+      break
+    case 'activity':
+      draft.activities = mergeActivity(draft.activities ?? [], event.data as Activity)
       break
     case 'error':
       draft.error = event.data.message
@@ -346,6 +441,12 @@ function applyEvent(draft: Message, event: StreamEvent) {
       draft.input_tokens = event.data.input_tokens
       draft.output_tokens = event.data.output_tokens
       draft.thinking_ms = event.data.thinking_ms || undefined // 以服务端记下的为准（和存进数据库的一致）
+      draft.resumable = event.data.resumable || undefined // 到上限停下、存了进度：答复下面显示“接着查”
+      // 答完时后端整理了来源（只留用到的，编号从 E1 起重排），回答过程中显示的步骤编号跟着换成新的
+      if (event.data.renumbered) {
+        const renumbered: Record<string, string> = event.data.renumbered
+        for (const step of steps) step.evidence_ids = step.evidence_ids?.map((id) => renumbered[id] ?? id)
+      }
       draft.queue_position = undefined
       draft.status_note = undefined
       draft.notice = undefined
@@ -361,6 +462,19 @@ function applyEvent(draft: Message, event: StreamEvent) {
       }
       break
   }
+}
+
+/**
+ * 把一行小字提示合并进列表：同一个 id 更新那一行（位置留第一次的），没有就加在后面。返回新的列表。
+ * 答完以后改某一行（例如撤销一条记忆）也用它。
+ */
+export function mergeActivity(list: Activity[], next: Activity): Activity[] {
+  const { ago_ms: _ago, ...activity } = next as Activity & { ago_ms?: number }
+  const i = list.findIndex((a) => a.id === activity.id)
+  if (i < 0) return [...list, activity]
+  const old = list[i]
+  const merged: Activity = { ...old, ...activity, pos: old.pos, ref: activity.ref ?? old.ref, data: activity.data ?? old.data }
+  return list.map((a, j) => (j === i ? merged : a))
 }
 
 /** 等一段时间；页面切走（signal 取消）时提前结束 */

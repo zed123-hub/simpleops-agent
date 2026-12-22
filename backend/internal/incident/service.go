@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/zed123-hub/simpleops-agent/internal/access"
 	"github.com/zed123-hub/simpleops-agent/internal/agent"
 	"github.com/zed123-hub/simpleops-agent/internal/alerting"
 	"github.com/zed123-hub/simpleops-agent/internal/background"
@@ -24,6 +26,7 @@ import (
 	"github.com/zed123-hub/simpleops-agent/internal/notify"
 	"github.com/zed123-hub/simpleops-agent/internal/storage"
 	"github.com/zed123-hub/simpleops-agent/internal/task"
+	"github.com/zed123-hub/simpleops-agent/internal/toolhabit"
 )
 
 // ErrNotFound 表示故障不存在。
@@ -40,11 +43,13 @@ type Asker interface {
 // Notifier 按环境的通知规则把通知发出去（notify.Service）。为 nil 时不发通知，只在时间线上记一笔。
 type Notifier interface {
 	Dispatch(ctx context.Context, projectID, environment string, m notify.Message) []notify.Delivery
+	// Remind 只在网页提醒里留一条，不看通知规则。user 是给谁看（空 = 所有登录的人），返回留没留。
+	Remind(ctx context.Context, projectID, environment, user string, m notify.Message) (bool, error)
 }
 
 // Config 是自动调查的设置。
 type Config struct {
-	// Limits 是自动调查的轮数和 token 上限。没人看着，必须有上限，到了上限给阶段性结论。
+	// Limits 是自动调查默认的轮数和 token 上限（内置任务能改，token 上限可以留空）。没人看着，到了上限给阶段性结论。
 	Limits agent.Limits
 	// Timeout 是一次自动调查最长多久。
 	Timeout time.Duration
@@ -86,7 +91,16 @@ const (
 // investigationRun 是一次调查的背景：这条故障第几次调查、为什么。
 type investigationRun struct {
 	Round  int    // 第几次调查，从 1 开始
-	Reason string // 见 ReasonRefire / ReasonManual，新故障为空
+	Reason string // 见 ReasonRefire / ReasonManual / ReasonEscalated，新故障为空
+	By     string // 在页面上点调查的人（ReasonManual），自动调查为空
+	// seenBy 是调查完那一刻谁的页面正看着（chat.Message.SeenBy）：点的人一直看着就不用再提醒他。
+	seenBy []string
+	// seen 是这次调查读告警时时间线到哪一条为止：在它之后才升高级别的，这次调查没赶上（escalatedSince）。
+	seen uint
+	// From、Next 只在通知“级别升高”时有：原来的级别、接下来怎么办。
+	From, Next string
+	// Skipped 只在通知“新故障”时有：为什么没有自动调查；为空就是会调查。
+	Skipped string
 }
 
 // Service 管理故障：接收告警、排队调查、通知、人工解决。
@@ -122,6 +136,9 @@ func (s *Service) Start(ctx context.Context) {
 		log.Printf("提示：没有任务队列，告警不会自动调查")
 		return
 	}
+	// 以前的版本里，排队时就被解决、合并的故障会一直停在“排队中”，这里改过来。
+	s.db.WithContext(ctx).Model(&Incident{}).Where("status = ? AND investigation = ?", StatusResolved, InvestigationPending).
+		UpdateColumn("investigation", leaveQueue)
 	var pending []uint
 	s.db.WithContext(ctx).Model(&Incident{}).Where("status = ? AND investigation IN ?", StatusOpen,
 		[]string{InvestigationPending, InvestigationRunning}).Order("id").Pluck("id", &pending)
@@ -180,6 +197,9 @@ func (s *Service) Ingest(ctx context.Context, scope inventory.Scope, source inve
 	defer s.ingestMu.Unlock()
 
 	result := &IngestResult{Received: len(alerts), Created: []uint{}, Merged: []uint{}, Updated: []uint{}, Silenced: []uint{}}
+	// 同一批里严重的先处理：故障一建好就是最高的级别，不会先通知“警告”、紧接着又通知“级别升高”。
+	alerts = slices.Clone(alerts)
+	slices.SortStableFunc(alerts, func(a, b alerting.Alert) int { return severityRank(b.Severity) - severityRank(a.Severity) })
 	silences := s.activeSilences(ctx, scope) // 维护静默：这批告警里命中的只记录
 	for _, a := range alerts {
 		var sil *Silence
@@ -222,7 +242,7 @@ func (s *Service) Ingest(ctx context.Context, scope inventory.Scope, source inve
 			}
 			result.Updated = append(result.Updated, existing.IncidentID)
 		default:
-			if err := s.markFiredAgain(ctx, existing, source, sil); err != nil {
+			if err := s.markFiredAgain(ctx, existing, source, a, sil); err != nil {
 				return nil, err
 			}
 			result.Updated = append(result.Updated, existing.IncidentID)
@@ -255,7 +275,7 @@ func (s *Service) findActiveAlert(ctx context.Context, scope inventory.Scope, so
 func (s *Service) attachOrCreate(ctx context.Context, scope inventory.Scope, source inventory.AlertSource, a alerting.Alert, sil *Silence) (uint, bool, error) {
 	rule := source.GroupingRule()
 	if rule.Enabled {
-		inc, why, err := s.findGroup(ctx, scope, rule, a)
+		inc, why, err := s.findGroup(ctx, scope, rule, a, sil != nil)
 		if err != nil {
 			return 0, false, err
 		}
@@ -319,7 +339,11 @@ func (s *Service) create(ctx context.Context, scope inventory.Scope, source inve
 		s.addEvent(ctx, inc.ID, EventSilenced, s.silenceNote(sil, scope)+"。需要时可以在页面上点“开始调查”")
 		return inc, nil
 	}
-	s.notifyLater(ctx, *inc, notify.EventNew)
+	skipped := skipNote
+	if inc.Investigation == InvestigationPending && s.tasks != nil {
+		skipped = s.tasks.InvestigationLimitReached(ctx, scope) // 照样排队：轮到时内置任务不让调查，并记一条没执行的运行
+	}
+	s.notifyLater(ctx, *inc, notify.EventNew, skipped)
 	if inc.Investigation == InvestigationPending {
 		s.enqueue(ctx, inc.ID, "", "", wait)
 	} else {
@@ -342,7 +366,8 @@ func humanWait(d time.Duration) string {
 // 故障下所有告警都恢复过、现在又有告警发生时，按 shouldReinvestigate 决定要不要重新调查（调查完照常发通知），
 // 隔够了时间（refireDue）还交给“故障恢复后又发生”的事件任务；
 // 故障里还有别的告警一直在报时，只记一笔，不重新调查（故障本来就没好）。sil 是命中的维护静默（只记次数）。
-func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source inventory.AlertSource, sil *Silence) error {
+// 同一条告警自己变严重了（通用 JSON 里 id 不变、级别从 warning 变成 critical）：告警和故障跟着升级，按级别升高处理（escalate）。
+func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source inventory.AlertSource, a alerting.Alert, sil *Silence) error {
 	inc, err := s.get(ctx, ra.IncidentID)
 	if err != nil {
 		return err
@@ -350,9 +375,28 @@ func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source i
 	now := time.Now()
 	alertUpdates := map[string]any{"last_seen_at": now, "fired_count": gorm.Expr("fired_count + 1")}
 	updates := map[string]any{"last_seen_at": now, "fired_count": gorm.Expr("fired_count + 1")}
+	before := *inc // 下面的 Updates 会改 inc
 	reinvestigate, refired := false, false
 	if ra.AlertStatus == alerting.StatusResolved {
 		alertUpdates["alert_status"], alertUpdates["alert_resolved_at"] = alerting.StatusFiring, nil
+	}
+	scope := inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}
+	worse := newRelatedAlert(inc.ID, scope, source, a, ra.MatchedBy)
+	if severityRank(a.Severity) > severityRank(ra.Severity) {
+		alertUpdates["severity"], alertUpdates["title"], alertUpdates["description"] = worse.Severity, worse.Title, worse.Description
+		alertUpdates["labels"], alertUpdates["annotations"] = jsonText(worse.Labels), jsonText(worse.Annotations)
+		if sil != nil {
+			s.addEvent(ctx, inc.ID, EventSilenced, fmt.Sprintf("告警 %s 变严重了（%s → %s）。%s。故障的级别先不变，静默结束后还在报就通知、重新调查",
+				ra.AlertName, sevName(ra.Severity), sevName(a.Severity), s.silenceNote(sil, scope)))
+		}
+	}
+	// 故障的级别单独和故障比，不看这条告警上次是什么级别：静默期间变严重的，那时故障的级别没跟着改，
+	// 静默结束后它还在报，到这里才算升高。
+	escalated := sil == nil && severityRank(a.Severity) > severityRank(inc.Severity)
+	if escalated {
+		for k, v := range primaryFields(*worse) {
+			updates[k] = v
+		}
 	}
 	switch {
 	case inc.AlertStatus == alerting.StatusResolved:
@@ -367,7 +411,7 @@ func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source i
 			updates["last_refire_at"] = now
 		}
 		if sil != nil {
-			note += "（" + s.silenceNote(sil, inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}) + "）"
+			note += "（" + s.silenceNote(sil, scope) + "）"
 		} else if ok, why := s.shouldReinvestigate(ctx, inc, source); ok {
 			reinvestigate = true
 			updates["investigation"] = InvestigationPending
@@ -391,6 +435,10 @@ func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source i
 	}
 	if reinvestigate {
 		s.enqueue(ctx, inc.ID, ReasonRefire, "", source.GroupingRule().Wait)
+		before.Investigation = InvestigationPending
+	}
+	if escalated {
+		s.escalate(ctx, &before, source, a.Severity, fmt.Sprintf("告警 %s 变严重了", ra.AlertName))
 	}
 	if refired {
 		inc.AlertStatus, inc.AlertResolvedAt = alerting.StatusFiring, nil
@@ -399,25 +447,35 @@ func (s *Service) markFiredAgain(ctx context.Context, ra *RelatedAlert, source i
 	return nil
 }
 
-// shouldReinvestigate 判断告警恢复后又发生时要不要重新调查：开了这个功能、告警来源允许自动调查、
-// 内置任务“新故障自动调查”没暂停、现在没在调查或排队、隔够了时间（refireDue）。不调查时返回写在时间线上的原因。
+// shouldReinvestigate 判断告警恢复后又发生时要不要重新调查：能自动调查（canReinvestigate）、
+// 现在没在调查或排队、隔够了时间（refireDue）。不调查时返回写在时间线上的原因。
 // 同一故障反复“恢复—又发生”（例如内存在阈值上下来回）时，最多每 RefireCooldown 调查一次，省 token 也不刷屏。
 func (s *Service) shouldReinvestigate(ctx context.Context, inc *Incident, source inventory.AlertSource) (bool, string) {
+	if ok, why := s.canReinvestigate(ctx, inc, source); !ok {
+		return false, why
+	}
+	if inc.Investigation == InvestigationPending || inc.Investigation == InvestigationRunning {
+		return false, "正在调查或排队中"
+	}
+	return s.refireDue(ctx, inc)
+}
+
+// canReinvestigate 判断设置上允不允许自动重新调查：开了这个功能、告警来源允许自动调查、
+// 内置任务“新故障自动调查”没暂停。不允许时返回写在时间线上的原因。
+func (s *Service) canReinvestigate(ctx context.Context, inc *Incident, source inventory.AlertSource) (bool, string) {
 	const manual = "需要时在故障页面点“重新调查”"
 	switch {
 	case s.cfg.RefireCooldown <= 0:
 		return false, "设置为不自动重新调查，" + manual
 	case !source.ShouldInvestigate():
 		return false, "告警来源设置为不自动调查，" + manual
-	case inc.Investigation == InvestigationPending || inc.Investigation == InvestigationRunning:
-		return false, "正在调查或排队中"
 	}
 	if s.tasks != nil {
 		if ok, why := s.tasks.AutoInvestigation(ctx, inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}); !ok {
 			return false, why
 		}
 	}
-	return s.refireDue(ctx, inc)
+	return true, ""
 }
 
 // refireDue 判断这条故障距上次开始调查（或上次算作“恢复后又发生”）是不是超过了 RefireCooldown。
@@ -504,6 +562,9 @@ func (s *Service) Investigate(ctx context.Context, id uint, by string) (*Inciden
 	if err != nil {
 		return nil, err
 	}
+	if inc.Status != StatusOpen {
+		return inc, errors.New("这条故障已经解决了，不再调查；同样的告警再次发生会新建一条故障")
+	}
 	if inc.Investigation == InvestigationRunning || inc.Investigation == InvestigationPending {
 		return inc, errors.New("这条故障已经在调查或排队中")
 	}
@@ -530,7 +591,7 @@ func (s *Service) investigate(ctx context.Context, id uint, reason, by string) {
 	scope := inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}
 	var before int64
 	s.db.WithContext(ctx).Model(&Event{}).Where("incident_id = ? AND kind = ?", inc.ID, EventInvestigationStarted).Count(&before)
-	run := investigationRun{Round: int(before) + 1, Reason: reason}
+	run := investigationRun{Round: int(before) + 1, Reason: reason, By: by, seen: s.lastEvent(ctx, inc.ID)}
 	alerts, _ := s.alertsOf(ctx, inc.ID)
 
 	limits, timeout := s.cfg.Limits, s.cfg.Timeout
@@ -569,14 +630,21 @@ func (s *Service) investigate(ctx context.Context, id uint, reason, by string) {
 	s.db.WithContext(ctx).Model(inc).Update("investigation", InvestigationRunning)
 	// 本地模型不限 token、不按时长掐断（跑得久只提醒），轮数照常；外部模型三项上限都生效。
 	local := s.asker.UsesLocalModel(ctx, inc.ConversationID)
-	plan := fmt.Sprintf("开始%s：最多 %d 轮、%d tokens、%s", run.label(), limits.MaxIterations, limits.MaxTokens, timeout)
-	if local {
-		plan = fmt.Sprintf("开始%s：最多 %d 轮（本地模型：不限 token、不按时长掐断，跑得久会提醒）", run.label(), limits.MaxIterations)
+	s.addEvent(ctx, inc.ID, EventInvestigationStarted, "开始"+run.label()+"："+limitsText(limits, timeout, local))
+	// 准备期间（问内置任务、建会话）可能又归并进来告警，再读一次，这次就带上它们。先记时间线到哪了、再读告警：
+	// 正好在这中间进来的最多多查一次，不会漏。
+	run.seen = s.lastEvent(ctx, inc.ID)
+	if fresh, err := s.get(ctx, inc.ID); err == nil {
+		inc = fresh
 	}
-	s.addEvent(ctx, inc.ID, EventInvestigationStarted, plan)
+	if latest, err := s.alertsOf(ctx, inc.ID); err == nil {
+		alerts = latest
+	}
 
 	runCtx, cancel := agent.WithTimeLimit(ctx, timeout, local)
 	defer cancel()
+	// 按告警名学工具习惯：这些告警以前的调查答复引用过的工具，这次开头就带上（toolhabit 包）
+	runCtx = toolhabit.WithKeys(runCtx, alertKeys(inc, alerts)...)
 	question := buildQuestion(inc, alerts, run, s.location(scope))
 	calls := 0
 	sink := func(e event.Event) {
@@ -587,9 +655,7 @@ func (s *Service) investigate(ctx context.Context, id uint, reason, by string) {
 		}
 	}
 	reply, runErr := s.asker.AskWithLimits(runCtx, inc.ConversationID, question, sink, limits)
-	if runErr != nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-		runErr = fmt.Errorf("到达时长上限（%s）还没查完：%w", timeout, runErr)
-	}
+	runErr = agent.TimeLimitError(runCtx, runErr)
 	if s.tasks != nil {
 		taskErr := runErr
 		if taskErr == nil && reply != nil && reply.Error != "" {
@@ -600,12 +666,41 @@ func (s *Service) investigate(ctx context.Context, id uint, reason, by string) {
 	answer := ""
 	var sources *evidence.SourceReport
 	if reply != nil {
-		answer, sources = reply.Content, reply.Sources
+		answer, sources, run.seenBy = reply.Content, reply.Sources, reply.SeenBy
 	}
 	if runErr == nil && reply != nil && reply.Error != "" {
 		runErr = errors.New(reply.Error)
 	}
 	s.finishInvestigation(ctx, inc, run, answer, sources, runErr)
+}
+
+// limitsText 是时间线上写的这次调查的上限：“最多 12 轮、300000 token、10 分钟”；token 上限留空时写“不限 token”。
+func limitsText(l agent.Limits, timeout time.Duration, local bool) string {
+	if local {
+		return fmt.Sprintf("最多 %d 轮（本地模型：不限 token、不按时长掐断，跑得久会提醒）", l.MaxIterations)
+	}
+	usage := "不限 token"
+	if l.MaxTokens > 0 {
+		usage = fmt.Sprintf("%d token", l.MaxTokens)
+	}
+	return fmt.Sprintf("最多 %d 轮、%s、%.4g 分钟", l.MaxIterations, usage, timeout.Minutes())
+}
+
+// alertKeys 是这条故障下全部告警名对应的“同类问题”（toolhabit.AlertKey），去重。
+func alertKeys(inc *Incident, alerts []RelatedAlert) []string {
+	seen := map[string]bool{}
+	var keys []string
+	add := func(name string) {
+		if name = strings.TrimSpace(name); name != "" && !seen[name] {
+			seen[name] = true
+			keys = append(keys, toolhabit.AlertKey(name))
+		}
+	}
+	add(inc.AlertName)
+	for _, a := range alerts {
+		add(a.AlertName)
+	}
+	return keys
 }
 
 // finishInvestigation 保存调查结果并通知负责人（调查失败也通知，负责人至少要知道出了告警）。
@@ -615,7 +710,7 @@ func (s *Service) finishInvestigation(ctx context.Context, inc *Incident, run in
 	if runErr != nil {
 		updates["investigation"] = InvestigationFailed
 		updates["investigation_error"] = runErr.Error()
-		s.addEvent(ctx, inc.ID, EventInvestigationFailed, "自动调查出错："+runErr.Error())
+		s.addEvent(ctx, inc.ID, EventInvestigationFailed, "自动调查出错："+agent.ErrorSummary(runErr.Error()))
 	} else {
 		s.addEvent(ctx, inc.ID, EventInvestigationDone, "自动调查完成")
 	}
@@ -627,13 +722,28 @@ func (s *Service) finishInvestigation(ctx context.Context, inc *Incident, run in
 	} else if err == nil {
 		inc = fresh
 	}
+	// 调查期间来了更严重的告警，没赶上这次：再查一次。先排队再发通知，发通知慢的时候页面上也看得到“排队中”。
+	// 从读告警那时算起：没走到“开始调查”就失败的（例如环境刚被删掉），之前升高的那次不会让它一直重来。
+	if s.escalatedSince(ctx, inc.ID, run.seen) {
+		s.requeue(ctx, inc.ID, ReasonEscalated, 0)
+	}
 	s.notify(ctx, inc, notify.EventInvestigated, run, sources)
 }
 
-// notifyLater 在后台发通知（新故障、已解决）：不让收告警、点“解决”的请求等着发消息。
-func (s *Service) notifyLater(ctx context.Context, inc Incident, event string) {
+// notifyEscalated 在后台通知“这条故障的级别升高了”。走“新故障”的通知规则：要的是同一批马上得知道的人。
+// from 是原来的级别，next 是接下来怎么办（重新调查、一起调查、为什么不调查）。
+func (s *Service) notifyEscalated(ctx context.Context, inc Incident, from, next string) {
 	bg := context.WithoutCancel(ctx)
-	background.Go(bg, "发故障通知", func() { s.notify(bg, &inc, event, investigationRun{Round: 1}, nil) })
+	background.Go(bg, "发故障级别升高的通知", func() {
+		s.notify(bg, &inc, notify.EventNew, investigationRun{Round: 1, Reason: ReasonEscalated, From: from, Next: next}, nil)
+	})
+}
+
+// notifyLater 在后台发通知（新故障、已解决）：不让收告警、点“解决”的请求等着发消息。
+// skipped 是新故障没有自动调查的原因（会调查时为空）。
+func (s *Service) notifyLater(ctx context.Context, inc Incident, event, skipped string) {
+	bg := context.WithoutCancel(ctx)
+	background.Go(bg, "发故障通知", func() { s.notify(bg, &inc, event, investigationRun{Round: 1, Skipped: skipped}, nil) })
 }
 
 // notify 按环境的通知规则发通知，每个渠道的结果记在时间线上。
@@ -642,6 +752,10 @@ func (s *Service) notifyLater(ctx context.Context, inc Incident, event string) {
 func (s *Service) notify(ctx context.Context, inc *Incident, event string, run investigationRun, sources *evidence.SourceReport) {
 	scope := inventory.Scope{ProjectID: inc.ProjectID, Environment: inc.Environment}
 	what := eventName[event]
+	escalated := event == notify.EventNew && run.Reason == ReasonEscalated
+	if escalated {
+		what = "级别升高"
+	}
 	if s.notifier == nil {
 		if event == notify.EventInvestigated {
 			problem := "没有配置通知，没有发送"
@@ -652,7 +766,7 @@ func (s *Service) notify(ctx context.Context, inc *Incident, event string, run i
 	}
 
 	alerts, _ := s.alertsOf(ctx, inc.ID)
-	notice := Notice{Scope: scope, Incident: *inc, Alerts: alerts, Sources: sources, Link: s.link(inc.ID), Round: run.Round, Reason: run.Reason}
+	notice := Notice{Scope: scope, Incident: *inc, Alerts: alerts, Sources: sources, Link: s.noticeLink(ctx, inc.ID), Round: run.Round, Reason: run.Reason, From: run.From, Next: run.Next, Skipped: run.Skipped}
 	if project, err := s.inventory.Project(scope.ProjectID); err == nil {
 		notice.ProjectName = project.Name
 	}
@@ -670,16 +784,24 @@ func (s *Service) notify(ctx context.Context, inc *Incident, event string, run i
 		what = "手动调查完成"
 	}
 	deliveries := s.notifier.Dispatch(sendCtx, scope.ProjectID, scope.Environment, message)
+	if event == notify.EventInvestigated {
+		s.remindInvestigated(ctx, inc, run, what, message, deliveries)
+	}
 
 	if len(deliveries) == 0 {
+		if escalated {
+			s.addEvent(ctx, inc.ID, EventNotifySkipped,
+				"级别升高：通知规则里没有勾“新故障”，没有发通知（要发的话在 资源管理 › 环境 › 通知规则 里勾上）")
+			return
+		}
 		if manual {
 			// 这是按规则不发，不是出错：只在时间线上记一笔，不改故障上的通知状态（之前自动调查发过的照旧显示）。
 			s.addEvent(ctx, inc.ID, EventNotifySkipped,
-				"手动调查完成：通知规则里没有勾“手动调查完成”，没有发通知（要发的话在 资源管理 › 环境 › 通知规则 里勾上）")
+				"手动调查完成：通知规则里没有勾“手动调查完成”，没有往外发通知（要发的话在 资源管理 › 环境 › 通知规则 里勾上）")
 			return
 		}
 		if event == notify.EventInvestigated {
-			problem := "这个环境没有设置“调查完成”的通知规则（资源管理 › 环境 › 通知规则），没有发送通知"
+			problem := "这个环境没有设置“调查完成”的通知规则（资源管理 › 环境 › 通知规则），没有往外发通知"
 			s.addEvent(ctx, inc.ID, EventNotifyFailed, problem)
 			s.db.WithContext(ctx).Model(inc).Update("notify_error", problem)
 		}
@@ -712,6 +834,46 @@ func (s *Service) notify(ctx context.Context, inc *Incident, event string, run i
 	s.db.WithContext(ctx).Model(inc).Updates(updates)
 }
 
+// remindInvestigated 把“调查完成”也放进网页提醒，不看通知规则：飞书、邮件叫的是负责人，网页提醒给可能漏看的人（docs/design/30）。
+// 人点的调查只提醒他，他一直看着就不用；自动调查没有提问的人，提醒所有登录的人。规则已经发到网页提醒的（sent）不再重复。
+func (s *Service) remindInvestigated(ctx context.Context, inc *Incident, run investigationRun, what string, m notify.Message, sent []notify.Delivery) {
+	if slices.ContainsFunc(sent, func(d notify.Delivery) bool { return d.Kind == notify.KindInbox && d.OK() }) {
+		return
+	}
+	user, who := "", "所有登录的人"
+	if run.Reason == ReasonManual && run.By != "" && !access.IsScript(run.By) {
+		if slices.Contains(run.seenBy, run.By) {
+			return
+		}
+		user, who = run.By, run.By
+	}
+	left, err := s.notifier.Remind(ctx, inc.ProjectID, inc.Environment, user, m)
+	if err != nil {
+		log.Printf("故障 #%d：留网页提醒失败：%v", inc.ID, err)
+	}
+	if left {
+		s.addEvent(ctx, inc.ID, EventNotified, fmt.Sprintf("已通知（%s）：网页提醒 → %s", what, who))
+	}
+}
+
+// RemindAsker 在网页提醒里告诉提问的人：故障页里他追问的答完了，或者有询问卡片在等他回答（chat.SetUnseenHook，他不在页面上时才来）。
+func (s *Service) RemindAsker(ctx context.Context, u chat.Unseen) {
+	if s.notifier == nil {
+		return
+	}
+	var inc Incident
+	err := s.db.WithContext(ctx).Where("conversation_id = ?", u.ConversationID).Take(&inc).Error
+	if err == nil {
+		_, err = s.notifier.Remind(ctx, inc.ProjectID, inc.Environment, u.User, notify.Followup{
+			Subject: fmt.Sprintf("故障 #%d", inc.ID), Name: displayTitle(inc), Route: fmt.Sprintf("#/incidents/%d", inc.ID),
+			Question: u.Question, Answer: u.Answer, Error: agent.ErrorSummary(u.Error),
+		}.Message())
+	}
+	if err != nil {
+		log.Printf("会话 #%d 的追问答完了，网页提醒没留成：%v", u.ConversationID, err)
+	}
+}
+
 // ResolveRequest 是人工解决故障时填写的内容。
 type ResolveRequest struct {
 	RootCause  string // 故障原因，必须填写
@@ -719,6 +881,10 @@ type ResolveRequest struct {
 	// MakeDraft 为 true 时，同时在知识库“故障复盘”目录里生成一篇草稿（审核后才会被检索到）。
 	MakeDraft bool
 }
+
+// leaveQueue 是故障解决、合并时“调查状态”怎么变：还在排队的不会再查了，查过一次的算已调查，没查过的算没有调查；
+// 其他状态不变（正在调查的让它查完）。
+var leaveQueue = gorm.Expr(`CASE WHEN investigation <> 'pending' THEN investigation WHEN summary <> '' THEN 'done' ELSE 'skipped' END`)
 
 // Resolve 人工确认原因，把故障标记为已解决（进入历史记录）。原因必须填写。
 func (s *Service) Resolve(ctx context.Context, id uint, req ResolveRequest) (*Incident, error) {
@@ -744,6 +910,7 @@ func (s *Service) Resolve(ctx context.Context, id uint, req ResolveRequest) (*In
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(inc).Updates(map[string]any{
 			"status": StatusResolved, "root_cause": rootCause, "resolved_by": resolvedBy, "resolved_at": now,
+			"investigation": leaveQueue,
 		}).Error; err != nil {
 			return err
 		}
@@ -756,7 +923,7 @@ func (s *Service) Resolve(ctx context.Context, id uint, req ResolveRequest) (*In
 	s.addEvent(ctx, inc.ID, EventResolved, fmt.Sprintf("%s 确认原因并解决：%s", resolvedBy, truncate(rootCause, 200)))
 	resolved := *inc
 	resolved.Status, resolved.RootCause, resolved.ResolvedBy, resolved.ResolvedAt = StatusResolved, rootCause, resolvedBy, &now
-	s.notifyLater(ctx, resolved, notify.EventResolved)
+	s.notifyLater(ctx, resolved, notify.EventResolved, "")
 	if resolved.MergedInto == nil {
 		s.emit(ctx, &resolved, task.EventIncidentResolved, 0)
 	}
@@ -814,12 +981,13 @@ type ListFilter struct {
 	Scope  inventory.Scope
 	Status string // open / resolved，空表示全部
 	Query  string // 按标题、告警名、对象模糊搜索；“#12”“12”也按故障编号找
-	Limit  int
+	Limit  int    // 一次最多几条，默认 200、最多 500
+	Offset int    // 跳过前面几条（分页）
 }
 
-// List 列出故障，最近有动静的在前。
-func (s *Service) List(ctx context.Context, f ListFilter) ([]Incident, error) {
-	q := s.db.WithContext(ctx).Where("project_id = ? AND environment = ?", f.Scope.ProjectID, f.Scope.Environment)
+// List 列出故障，最近有动静的在前；同时返回符合条件的一共有几条（列表只是其中一页）。
+func (s *Service) List(ctx context.Context, f ListFilter) ([]Incident, int64, error) {
+	q := s.db.WithContext(ctx).Model(&Incident{}).Where("project_id = ? AND environment = ?", f.Scope.ProjectID, f.Scope.Environment)
 	if f.Status != "" {
 		q = q.Where("status = ?", f.Status)
 	}
@@ -835,13 +1003,18 @@ func (s *Service) List(ctx context.Context, f ListFilter) ([]Incident, error) {
 	if f.Limit <= 0 || f.Limit > 500 {
 		f.Limit = 200
 	}
-	order := "last_seen_at DESC"
+	var total int64
+	if err := q.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	// 时间一样的按编号排，翻页时不会重复或漏掉。
+	order := "last_seen_at DESC, id DESC"
 	if f.Status == StatusResolved {
-		order = "resolved_at DESC"
+		order = "resolved_at DESC, id DESC"
 	}
 	list := []Incident{}
-	err := q.Order(order).Limit(f.Limit).Find(&list).Error
-	return list, err
+	err := q.Session(&gorm.Session{}).Order(order).Limit(f.Limit).Offset(max(f.Offset, 0)).Find(&list).Error
+	return list, total, err
 }
 
 // Detail 是故障详情：故障本身、关联告警和时间线。
@@ -889,6 +1062,21 @@ func (s *Service) location(scope inventory.Scope) *time.Location {
 		return loc
 	}
 	return time.Local
+}
+
+// LinkSwitch 是 notify.Service 的“通知里带不带 SimpleOps 链接”（设定 › 通知）。
+// 通知服务没实现它时（例如测试里的假通知）照旧按有没有 PublicURL 决定。
+type LinkSwitch interface {
+	IncludeLink(ctx context.Context) bool
+}
+
+// noticeLink 是通知里放的故障页面地址：“设定 › 通知”里没打开“通知里带 SimpleOps 链接”时为空
+// （默认不带：外网、手机上打不开内网地址，也不把访问地址发出去）。复盘草稿等站内用途仍用 link。
+func (s *Service) noticeLink(ctx context.Context, id uint) string {
+	if sw, ok := s.notifier.(LinkSwitch); ok && !sw.IncludeLink(ctx) {
+		return ""
+	}
+	return s.link(id)
 }
 
 // link 返回故障页面的完整地址，没有配置 PublicURL 时为空。

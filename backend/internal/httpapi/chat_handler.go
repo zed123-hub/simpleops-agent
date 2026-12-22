@@ -202,7 +202,7 @@ func (h *Handlers) deleteFolder(c *gin.Context) {
 }
 
 // chatError 把对话服务的错误转成合适的 HTTP 状态码。
-// 会话正在回答（409）、回答在别的实例上（409）、没有进行中的回答（404）时带上 code，页面据此给出提示或改为定时刷新。
+// 会话正在回答（409）、回答在别的实例上（409）、没有进行中的回答（404）、不是提问人（403 not_asker）时带上 code，页面据此给出提示或改为定时刷新。
 func chatError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, chat.ErrNotFound), errors.Is(err, chat.ErrFolderNotFound):
@@ -213,8 +213,14 @@ func chatError(c *gin.Context, err error) {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "turn_running"})
 	case errors.Is(err, chat.ErrTurnElsewhere):
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "turn_elsewhere"})
-	case errors.Is(err, chat.ErrStopForbidden):
+	case errors.Is(err, chat.ErrLiveForbidden):
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": err.Error(), "code": "not_asker"})
+	case errors.Is(err, chat.ErrStopForbidden), errors.Is(err, chat.ErrTeamOff):
 		errorJSON(c, http.StatusForbidden, err.Error())
+	case errors.Is(err, chat.ErrTooManyPins), errors.Is(err, chat.ErrPinClosed):
+		errorJSON(c, http.StatusConflict, err.Error())
+	case errors.Is(err, chat.ErrNoLive):
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": err.Error(), "code": "no_live"})
 	default:
 		errorJSON(c, http.StatusBadRequest, err.Error())
 	}
@@ -244,6 +250,8 @@ type askRequest struct {
 	AttachmentIDs []uint `json:"attachment_ids"`
 	// ForceKnowledge：第一步必须检索知识库（答复下面的“查知识库再答”按钮）。
 	ForceKnowledge bool `json:"force_knowledge"`
+	// Continue：从上次到上限停下的进度接着查（阶段性答复下面的“接着查”按钮）。
+	Continue bool `json:"continue"`
 }
 
 // askQuestion 提问，并以 SSE 流式返回进度和答复。POST /api/v1/conversations/:id/messages
@@ -269,7 +277,7 @@ func (h *Handlers) askQuestion(c *gin.Context) {
 		return
 	}
 	snapshot, events, unsubscribe, err := h.Chat.StartAndSubscribe(c.Request.Context(), chatActor(c), id, req.Content,
-		chat.AskOptions{AttachmentIDs: req.AttachmentIDs, ForceKnowledge: req.ForceKnowledge})
+		chat.AskOptions{AttachmentIDs: req.AttachmentIDs, ForceKnowledge: req.ForceKnowledge, Continue: req.Continue})
 	if err != nil {
 		chatError(c, err)
 		return

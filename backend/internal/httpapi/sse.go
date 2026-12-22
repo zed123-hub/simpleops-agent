@@ -42,10 +42,24 @@ func (w *sseWriter) send(e event.Event) {
 	if err != nil {
 		payload = []byte(`{}`)
 	}
+	payload = withAgo(payload, e.AgoMS)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	fmt.Fprintf(w.c.Writer, "event: %s\ndata: %s\n\n", e.Type, payload)
 	w.c.Writer.Flush()
+}
+
+// withAgo 给补发的事件在 data 里加上 ago_ms（这条事件已经过去了多久），页面据此接着计时。
+// data 都是 JSON 对象；不是对象（或者是实时推送的事件）时原样返回。
+func withAgo(payload []byte, ago int64) []byte {
+	if ago <= 0 || len(payload) < 2 || payload[0] != '{' {
+		return payload
+	}
+	field := fmt.Sprintf(`{"ago_ms":%d`, ago)
+	if string(payload) == "{}" {
+		return []byte(field + "}")
+	}
+	return append([]byte(field+","), payload[1:]...)
 }
 
 // comment 写一行 SSE 注释（以冒号开头，浏览器会忽略），用来保持连接。

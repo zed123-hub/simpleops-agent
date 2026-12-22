@@ -51,9 +51,6 @@ func (a *Auditor) record(ctx context.Context, q CrossEnvQuery) {
 	}
 }
 
-// environmentParam 是几个内置工具共用的参数说明。
-const environmentParam = "可选。要查同一项目里别的环境时填那个环境的 ID（见系统提示里的“其他环境”），不填就是当前环境"
-
 // at 返回在 env 环境里查询用的 runContext。env 为空或就是当前环境时返回自己。
 // 不允许查那个环境时返回拒绝的原因（工具据此留一条“被拒绝”的证据）。
 func (rc *runContext) at(ctx context.Context, env string) (*runContext, error) {

@@ -34,7 +34,9 @@ import type { Scope } from '../../api/types'
 import { t, tb } from '../../shared/i18n'
 import { formatTime, renderMarkdown } from '../../shared/markdown'
 import { canOperate } from '../../shared/me'
+import { scopeNav } from '../../shared/scopes'
 import { toast } from '../../shared/toast'
+import ErrorText from '../../shared/ui/ErrorText.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import Modal from '../../shared/ui/Modal.vue'
@@ -106,6 +108,7 @@ async function refresh() {
   try {
     const wasDrafting = drafting.value
     const [w, d] = await Promise.all([getDevWork(props.workId), getDevStage(props.workId, props.stageId)])
+    if (!work.value) scopeNav.follow(w)
     work.value = w
     detail.value = d
     error.value = ''
@@ -329,16 +332,13 @@ watch(
   },
   { immediate: true },
 )
-onBeforeUnmount(() => {
-  window.clearTimeout(timer)
-  detach()
-})
+onBeforeUnmount(() => window.clearTimeout(timer))
 </script>
 
 <template>
   <div class="page">
     <div class="page-inner wide">
-      <nav class="crumb">
+      <nav class="crumb sticky">
         <button class="plain small" @click="emit('list')"><Icon name="arrow-left" :size="14" /> {{ t('开发单列表') }}</button>
         <span class="muted small">/</span>
         <button class="plain small" @click="emit('back')">{{ work?.name ?? t('开发单 #{id}', { id: workId }) }}</button>
@@ -384,7 +384,7 @@ onBeforeUnmount(() => {
           </span>
         </p>
         <p v-if="!view.can_draft && view.block_reason && stage.status === 'pending'" class="banner">{{ tb(view.block_reason) }}</p>
-        <p v-if="stage.last_error && !drafting" class="banner error">{{ t('上次起草没有成功：{error}', { error: tb(stage.last_error) }) }}</p>
+        <ErrorText v-if="stage.last_error && !drafting" v-slot="{ reason }" :text="stage.last_error" class="banner error">{{ t('上次起草没有成功：{error}', { error: reason }) }}</ErrorText>
 
         <div class="layout">
           <!-- 左边：内容 -->

@@ -88,10 +88,11 @@ func TestThinkingDurationPerCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := log.thinkingDone()
-	if len(got) != 2 || got[0] < 40*time.Millisecond || got[1] < 60*time.Millisecond {
-		t.Fatalf("应推送两条 thinking_done，分别不少于 40ms、60ms：%v", got)
+	// 计时从 Runner 开始读这次输出算起，比测试模型开始“想”晚一点点：留 5ms 余量（满载跑全部测试时实测有 39ms）
+	if len(got) != 2 || got[0] < 35*time.Millisecond || got[1] < 55*time.Millisecond {
+		t.Fatalf("应推送两条 thinking_done，分别约 40ms、60ms：%v", got)
 	}
-	if res.Usage.Thinking < 100*time.Millisecond || res.Usage.Thinking > got[0]+got[1]+5*time.Millisecond {
+	if res.Usage.Thinking < 90*time.Millisecond || res.Usage.Thinking > got[0]+got[1]+5*time.Millisecond {
 		t.Fatalf("本轮思考时长应是两次之和：%v（各次 %v）", res.Usage.Thinking, got)
 	}
 	// 顺序：thinking → thinking_done → tool_start …… thinking → thinking_done → answer_delta
@@ -139,7 +140,8 @@ func TestThinkingCountedWhenBroken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := log.thinkingDone(); len(got) != 2 || res.Usage.Thinking < 50*time.Millisecond {
+	// 两段各留 5ms 计时余量（原因见 TestThinkingDurationPerCall）；漏记断掉那次的话只剩 20ms 左右
+	if got := log.thinkingDone(); len(got) != 2 || res.Usage.Thinking < 40*time.Millisecond {
 		t.Fatalf("断掉那次的思考也要记：%v，合计 %v", got, res.Usage.Thinking)
 	}
 }

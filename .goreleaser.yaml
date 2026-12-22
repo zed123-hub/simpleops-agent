@@ -1,5 +1,5 @@
-# 发布配置（GoReleaser v2）：SimpleOps Agent（simpleops-server、simpleops-check）打 tar.gz、rpm、deb 三种安装包，发到 GitHub Releases。
-# 知识库平台 SimpleOps Knowledge 在自己的仓库 zed123-hub/simpleops-knowledge 里打包、发布，版本号和这里一起走。
+# 发布配置（GoReleaser v2）：SimpleOps Agent（simpleops-server）打 tar.gz、rpm、deb 三种安装包，发到 GitHub Releases。
+# 知识库平台 SimpleOps Knowledge 在自己的仓库 zed123-hub/simpleops-knowledge 里打包、发布，有自己的版本号。
 #
 #   本地试打，不发布：goreleaser release --snapshot --clean --skip=publish
 #   正式发布：推一个 v1.2.3 这样的标签，由 .github/workflows/release.yml 运行
@@ -18,41 +18,34 @@ before:
     - make web
 
 builds:
-  # 两个程序都是纯 Go（不依赖 CGO），老系统也能直接运行。
+  # 纯 Go（不依赖 CGO），老系统也能直接运行。预检命令 simpleops-check 是同一个程序的另一个名字，不单独编译。
   - id: simpleops-server
     dir: backend
     main: ./cmd/simpleops-server
     binary: simpleops-server
-    env: &build_env
+    env:
       - CGO_ENABLED=0
-    goos: &build_goos
+    goos:
       - linux
-    goarch: &build_goarch
+    goarch:
       - amd64
       - arm64
-    flags: &build_flags
+    flags:
       - -trimpath
-    # 把时区数据编进程序：机器上没装 tzdata 时，登记里的环境时区照样能用。
-    tags: &build_tags
+    # timetzdata：把时区数据编进程序，机器上没装 tzdata 时，登记里的环境时区照样能用。
+    # nomsgpack：不带 Gin 的 MessagePack 编解码（没有接口用它），程序小 6 MB。
+    # 和 Makefile 的 RELEASE_TAGS、Dockerfile 里写的保持一致。
+    tags:
       - timetzdata
+      - nomsgpack
     # 版本号要和标签一模一样（v1.2.3）：程序按它去取同一版本的使用手册。试打时写成快照版本。
-    ldflags: &build_ldflags
+    ldflags:
       - -s -w -X github.com/zed123-hub/simpleops-agent/internal/app.Version={{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}
-  - id: simpleops-check
-    dir: backend
-    main: ./cmd/simpleops-check
-    binary: simpleops-check
-    env: *build_env
-    goos: *build_goos
-    goarch: *build_goarch
-    flags: *build_flags
-    tags: *build_tags
-    ldflags: *build_ldflags
 
-# 文件名里不带版本号：README 里的安装命令用 releases/latest/download/<文件名>，每次发版都不用改。
+# 文件名里不带版本号：正式版的安装命令用 releases/latest/download/<文件名>；README 里写着版本号，发版时一起改。
 archives:
   - id: tar
-    ids: [simpleops-server, simpleops-check]
+    ids: [simpleops-server]
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
@@ -82,11 +75,12 @@ archives:
       - NOTICE
       - THIRD_PARTY_LICENSES
       - README.md
+      - README.zh-CN.md
       - CHANGELOG.md
 
 nfpms:
   - id: packages
-    ids: [simpleops-server, simpleops-check]
+    ids: [simpleops-server]
     package_name: simpleops-agent
     file_name_template: "{{ .PackageName }}-{{ .Os }}-{{ .Arch }}"
     formats:
@@ -136,6 +130,10 @@ nfpms:
         dst: /usr/share/simpleops-agent/NOTICE
       - src: THIRD_PARTY_LICENSES
         dst: /usr/share/simpleops-agent/THIRD_PARTY_LICENSES
+      # 预检命令：指向 simpleops-server 的链接（tar 包由 install.sh 建）。
+      - src: simpleops-server
+        dst: /usr/bin/simpleops-check
+        type: symlink
       # 装完后做设置的命令。
       - src: deploy/packaging/simpleops-agent-setup
         dst: /usr/bin/simpleops-agent-setup

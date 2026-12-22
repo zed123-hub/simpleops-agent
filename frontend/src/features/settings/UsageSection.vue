@@ -130,6 +130,10 @@ onMounted(load)
           </div>
         </div>
 
+        <p v-if="summary.total.estimated_tokens" class="muted small estimate-note">
+          {{ t('以上含约 {v} tokens 估算值：模型输出中途断掉时厂商不报用量，按发出去的内容和收到的部分估算（略偏大）。', { v: summary.total.estimated_tokens.toLocaleString() }) }}
+        </p>
+
         <div v-if="!summary.models.length" class="card empty-state">
           <p>{{ t('这段时间没有用量记录。') }}</p>
           <p class="muted small">{{ t('用真实大模型提问或调查故障后，这里会按模型统计。演示模型不报告用量，不计入。') }}</p>
@@ -167,6 +171,7 @@ onMounted(load)
               <b>{{ (hover.series === 'input' ? hover.row.input_tokens : hover.row.output_tokens).toLocaleString() }}</b> {{ t('tokens （{v}）', { v: share(hover.series === 'input' ? hover.row.input_tokens : hover.row.output_tokens, hover.row) }) }}
             </div>
             <div class="muted small">{{ t('{turns} 轮对话 · 调用模型 {calls} 次', { turns: hover.row.turns, calls: hover.row.calls }) }}</div>
+            <div v-if="hover.row.estimated_tokens" class="muted small">{{ t('含估算 {v} tokens（输出中途断掉的调用）', { v: hover.row.estimated_tokens.toLocaleString() }) }}</div>
           </div>
         </div>
 
@@ -235,4 +240,5 @@ onMounted(load)
 @media (max-width: 700px) {
   .tiles { grid-template-columns: 1fr; }
 }
+.estimate-note { margin: -4px 0 12px; }
 </style>

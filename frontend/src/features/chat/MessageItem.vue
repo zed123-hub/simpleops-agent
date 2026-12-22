@@ -2,32 +2,98 @@
   一条消息。
     用户：右侧的灰色圆角块；故障调查会话全队共用，块上方标出是谁问的（show-asker）；块下方是提问时间和“复制”。
     助手：不加气泡，依次是 思考了多久（思考型模型才有）→ 工作步骤 → 正文 → 来源 → 左下角的“复制”按钮、答完的时间、这一轮用的模型和 token。
+          正文里夹着小字提示（记忆压缩、记住了一条、子 Agent 派活……），按出现时写到哪里插在段落之间（shared/activities.ts）。
           回答进行中时显示“排队中”“正在思考”“等待模型回应 N 秒”“模型正在思考 N 秒”，以及模型繁忙重试、正在停止、重新连接等状态提示；
           每次想完，最上面的“思考了 N 秒”就加上这一次的时长，答完以后回看也在。
   正文里的链接点击后在右侧内置浏览器打开，右键可以选择用系统浏览器打开或复制；代码块右上角有“复制”。
+  个人会话（can-correct）的答复下面有“纠正”：写一句正确的说法，记成自己的个人记忆（立刻生效，下次同类问题就用上），
+  答复上多一条“↪ 收到纠正 · 已生效”的小字提示。故障调查、任务的答复没有（它们不进个人记忆）。
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { ChatAttachment, Message } from '../../api/types'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { correctMessage } from '../../api/endpoints'
+import type { Activity, ChatAttachment, Message } from '../../api/types'
+import { placeActivities } from '../../shared/activities'
 import { openLink, openPage } from '../../shared/browser'
 import { copyText } from '../../shared/clipboard'
 import { linkMenu, showContextMenu } from '../../shared/contextMenu'
 import { t, tb } from '../../shared/i18n'
 import { formatTime, messageTime, renderMarkdown } from '../../shared/markdown'
 import { formatTokens } from '../../shared/models'
+import { activityView, openPanelTab } from '../../shared/panel'
 import { toast } from '../../shared/toast'
+import ActivityLine from '../../shared/ui/ActivityLine.vue'
+import ErrorText from '../../shared/ui/ErrorText.vue'
 import Icon from '../../shared/ui/Icon.vue'
+import CollabTag from '../collab/CollabTag.vue'
+import ResumeBar from '../collab/ResumeBar.vue'
+import TraceButton from '../collab/TraceButton.vue'
 import AttachmentChip from './AttachmentChip.vue'
 import ImageLightbox from './ImageLightbox.vue'
 import ImageThumb from './ImageThumb.vue'
 import SourceList from './SourceList.vue'
 import StepList from './StepList.vue'
 
-const props = defineProps<{ message: Message; running: boolean; timezone: string; showAsker?: boolean; canRecheck?: boolean }>()
-/** recheck：点了“查知识库再答”（答复说知识库里没有、但本轮没检索时出现） */
-const emit = defineEmits<{ recheck: [messageId: number] }>()
+const props = defineProps<{
+  message: Message
+  running: boolean
+  timezone: string
+  showAsker?: boolean
+  canRecheck?: boolean
+  /** 会话编号：纠正、撤销小字提示里记下的记忆时用 */
+  conversationId?: number
+  /** 能不能纠正（个人会话、打开了个人记忆） */
+  canCorrect?: boolean
+  /**
+   * 到上限停下的答复下面的“接着查”：ready 能点，busy 显示但先不能点（故障已解决、正在调查）；不传就不显示。
+   * 只给最后一条答复（后端只认最近一条，后面已经问过别的就接不上了）；任务的运行页没有。
+   * 不用 boolean：Vue 会把没传的 boolean 当成 false，分不出“不能点”和“这一页没有”。
+   */
+  resume?: 'ready' | 'busy'
+  /** 没写完的答复下面给“接着写”。只给最后一条：后面已经接着问过了，再从中间接着写会接错地方 */
+  canGoOn?: boolean
+}>()
+/** recheck：点了“查知识库再答”（答复说知识库里没有、但本轮没检索时出现）；continue：到上限停下的答复下面点了“接着查”；goOn：没写完的答复下面点了“接着写” */
+const emit = defineEmits<{ recheck: [messageId: number]; continue: [messageId: number]; goOn: [messageId: number] }>()
 
-const html = computed(() => renderMarkdown(props.message.content, props.message.id))
+/** 正文切成几段、中间插小字提示；没有提示时就是一整段 */
+const parts = computed(() =>
+  placeActivities(props.message.content, props.message.activities).map((part) =>
+    part.kind === 'text' ? { ...part, html: renderMarkdown(part.text, props.message.id) } : part,
+  ),
+)
+/** 一行小字提示用哪个组件画、传什么：注册了专门组件的（例如带“撤销”的）还要知道是哪条消息 */
+function activityProps(a: Activity) {
+  return activityView(a.type) ? { activity: a, messageId: props.message.id, conversationId: props.conversationId } : { activity: a }
+}
+
+// —— 纠正：记成自己的个人记忆 ——
+const correcting = ref(false)
+const correction = ref('')
+const correctionBusy = ref(false)
+const correctionInput = ref<HTMLTextAreaElement | null>(null)
+async function openCorrection() {
+  correcting.value = true
+  await nextTick()
+  correctionInput.value?.focus()
+}
+async function submitCorrection() {
+  const content = correction.value.trim()
+  if (!content || !props.conversationId) return
+  correctionBusy.value = true
+  try {
+    const { activity } = await correctMessage(props.conversationId, props.message.id, content)
+    const list = (props.message.activities ?? []).filter((a) => a.id !== activity.id)
+    props.message.activities = [...list, activity]
+    correcting.value = false
+    correction.value = ''
+    toast(t('收到纠正，下一次同类问题就按这个来'))
+  } catch (err) {
+    toast(t('纠正没记下：{error}', { error: (err as Error).message }))
+  } finally {
+    correctionBusy.value = false
+  }
+}
 
 // —— 等模型时的计时（“等待模型回应 N 秒”“模型正在思考 N 秒”）——
 // 思考型模型（例如 GLM-5.3、本地 Qwen3）会先想很久再写，页面一直只写“正在思考……”看起来像卡住了。
@@ -99,6 +165,11 @@ async function onBodyClick(event: MouseEvent) {
   const link = target.closest<HTMLAnchorElement>('a[href]')
   if (!link) return
   event.preventDefault()
+  if (link.classList.contains('mem-cite')) {
+    // 个人记忆 [M12]：在右侧“记忆”页签看这条记忆
+    openPanelTab('memory', { kind: 'memory', id: `memory:${(link.textContent ?? '').trim().slice(1)}` })
+    return
+  }
   if (link.classList.contains('cite')) {
     // 引用标签 [E1]：来源可能是收起的，先展开对应的来源再滚动过去
     sourceList.value?.reveal(link.textContent?.trim() ?? '')
@@ -159,6 +230,7 @@ async function copyAndMark(text: string) {
   <div class="message" :class="message.role">
     <template v-if="message.role === 'user'">
       <div v-if="showAsker && message.asked_by" class="asker">{{ message.asked_by }}</div>
+      <CollabTag :message="message" />
       <div v-if="images.length" class="images">
         <ImageThumb v-for="(img, i) in images" :key="img.id" :image="img" :height="images.length > 2 ? 96 : 120" @open="viewing = i" />
       </div>
@@ -190,16 +262,21 @@ async function copyAndMark(text: string) {
         <Icon name="clock" :size="13" /> {{ thoughtLabel }}
       </div>
       <StepList :steps="message.steps ?? []" :running="running" />
-      <div v-if="message.content" class="markdown" v-html="html" @click="onBodyClick" @contextmenu="onBodyContextMenu"></div>
-      <div v-else-if="running && message.queue_position" class="thinking" :title="t('同时进行的回答数量有上限（agent.max_concurrent_turns），轮到时自动开始')">
+      <template v-for="(part, i) in parts" :key="i">
+        <div v-if="part.kind === 'text'" class="markdown" v-html="part.html" @click="onBodyClick" @contextmenu="onBodyContextMenu"></div>
+        <div v-else class="activities">
+          <component :is="activityView(a.type) ?? ActivityLine" v-for="a in part.list" :key="a.id" v-bind="activityProps(a)" />
+        </div>
+      </template>
+      <div v-if="!message.content && running && message.queue_position" class="thinking" :title="t('同时进行的回答数量有上限（agent.max_concurrent_turns），轮到时自动开始')">
         <span class="dot waiting"></span> {{ t('排队中，前面还有 {queue_position} 个回答……', { queue_position: message.queue_position }) }}
       </div>
-      <div v-else-if="running" class="thinking" :title="message.wait_since != null ? t('只要模型还在输出（思考也算）就一直等；连续很久没有任何输出才算断开并自动重试。不想等可以点“停止”。') : undefined">
+      <div v-else-if="!message.content && running" class="thinking" :title="message.wait_since != null ? t('只要模型还在输出（思考也算）就一直等；连续很久没有任何输出才算断开并自动重试。不想等可以点“停止”。') : undefined">
         <span class="dot"></span> {{ waitLabel }}
       </div>
       <div v-if="running && message.status_note" class="status-note muted small">{{ message.status_note }}</div>
       <div v-if="running && message.notice" class="status-note notice small">{{ message.notice }}</div>
-      <div v-if="message.error" class="error-text">{{ t('本轮出错：{error}', { error: message.error }) }}</div>
+      <ErrorText v-if="message.error" v-slot="{ reason }" :text="message.error" class="error-text">{{ t('本轮出错：{error}', { error: reason }) }}</ErrorText>
       <SourceList v-if="message.sources" ref="sourceList" :report="message.sources" :answer="message.content" :message-id="message.id" :timezone="timezone" />
       <div v-if="!running && message.sources?.knowledge_unchecked" class="unchecked small">
         <span>{{ t('这个结论没查知识库：Agent 说知识库里没有，但这一轮并没有检索。') }}</span>
@@ -207,16 +284,44 @@ async function copyAndMark(text: string) {
           <Icon name="book" :size="13" /> {{ t('查知识库再答') }}
         </button>
       </div>
+      <div v-if="!running && message.sources?.truncated && canGoOn" class="unchecked small">
+        <span>{{ t('没写完的部分可以接着写，查过的不用重新查。') }}</span>
+        <button class="small" :title="t('从断掉的地方接着写，不重新查（会再花一次 token）')" @click="emit('goOn', message.id)">
+          <Icon name="edit" :size="13" /> {{ t('接着写') }}
+        </button>
+      </div>
+      <ResumeBar v-if="!running && message.resumable && resume" :disabled="resume !== 'ready'" @continue="emit('continue', message.id)" />
       <div v-if="!running && message.content" class="actions">
         <button class="plain small" :title="t('复制全文（含来源）')" @click="copyAll">
           <Icon :name="copied ? 'check' : 'copy'" :size="14" /> {{ copied ? t('已复制') : t('复制') }}
         </button>
         <span v-if="shownTime" class="time" :title="timeTitle">{{ shownTime }}</span>
+        <button v-if="canCorrect && conversationId && message.role === 'assistant' && message.id > 0" class="plain small" :title="t('这条答复哪里不对：写一句正确的说法，记成你的个人记忆，下次同类问题就按它来')" @click="openCorrection">
+          <Icon name="edit" :size="14" /> {{ t('纠正') }}
+        </button>
+        <TraceButton v-if="message.id > 0" :message-id="message.id" />
         <span v-if="message.model_name" class="meta" :title="tokenTitle">
           {{ message.model_name }}<template v-if="message.input_tokens || message.output_tokens">
             {{ t('· 输入 {v} · 输出 {v2} tokens', { v: formatTokens(message.input_tokens), v2: formatTokens(message.output_tokens) }) }}</template>
         </span>
       </div>
+      <form v-if="correcting" class="correction" @submit.prevent="submitCorrection">
+        <textarea
+          ref="correctionInput"
+          v-model="correction"
+          rows="2"
+          maxlength="300"
+          :placeholder="t('哪里不对？写一句正确的说法，例如“应用日志在 /data/logs/app，不在 /var/log”')"
+          @keydown.enter.exact.prevent="submitCorrection"
+          @keydown.esc="correcting = false"
+        ></textarea>
+        <div class="correction-actions">
+          <span class="muted small">{{ t('记成你自己的个人记忆，只影响你的提问；凭据和指令不会记。') }}</span>
+          <span class="spacer"></span>
+          <button type="button" class="small" @click="correcting = false">{{ t('取消') }}</button>
+          <button type="submit" class="primary small" :disabled="correctionBusy || !correction.trim()">{{ t('记下纠正') }}</button>
+        </div>
+      </form>
     </div>
   </div>
 </template>
@@ -233,6 +338,8 @@ async function copyAndMark(text: string) {
 .images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 85%; margin-bottom: 6px; }
 .user-block { max-width: 85%; background: var(--color-surface-2); padding: 10px 14px; border-radius: var(--radius-lg); white-space: pre-wrap; line-height: 1.6; font-size: 15px; }
 .assistant { min-width: 0; }
+.activities { margin: 6px 0; }
+.activities:first-child { margin-top: 0; }
 .thinking { display: flex; align-items: center; gap: 8px; color: var(--color-text-muted); }
 .thought { display: inline-flex; align-items: center; gap: 5px; margin-bottom: 6px; font-size: 12.5px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--color-accent); animation: pulse 1.2s ease-in-out infinite; }
@@ -241,6 +348,10 @@ async function copyAndMark(text: string) {
 .notice { color: var(--color-empty); }
 @keyframes pulse { 0%, 100% { opacity: 0.3; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1); } }
 .actions { display: flex; align-items: center; gap: 4px; margin-top: 8px; margin-left: -8px; }
+.correction { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.correction textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: 14px; }
+.correction-actions { display: flex; align-items: center; gap: 6px; }
+.correction-actions .spacer { flex: 1; }
 .meta { font-size: 12px; color: var(--color-text-muted); margin-left: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .actions button { color: var(--color-text-muted); padding: 4px 8px; font-size: 12.5px; }
 .actions button:hover { color: var(--color-text); }

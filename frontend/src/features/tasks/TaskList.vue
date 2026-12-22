@@ -30,6 +30,7 @@ import {
   verdictText,
 } from './labels'
 import HooksDialog from './HooksDialog.vue'
+import { loadNotifyChoices, targetsText } from './notifyChoices'
 import TaskEditor from './TaskEditor.vue'
 
 const props = defineProps<{ scope: Scope; timezone: string }>()
@@ -85,6 +86,8 @@ function schedule() {
 
 watch(() => props.scope, refresh, { immediate: true })
 onMounted(schedule)
+// 通知渠道的名字（“通知”一栏悬停时显示发到哪里），有缓存
+onMounted(() => loadNotifyChoices())
 onBeforeUnmount(() => window.clearTimeout(timer))
 
 // —— 一句话建任务 ——
@@ -235,7 +238,11 @@ const examples = [
                   </template>
                   <span v-else class="muted">{{ t('还没运行过') }}</span>
                 </td>
-                <td class="muted small nowrap">{{ task.builtin ? t('按“调查完成”规则') : notifyText[task.notify_mode] }}</td>
+                <td v-if="task.builtin" class="muted small nowrap">{{ t('按“调查完成”规则') }}</td>
+                <td v-else-if="task.notify_mode !== 'none' && !task.notify_targets?.length" class="small nowrap warn" :title="targetsText(task.notify_targets)">
+                  {{ t('没勾通知方式') }}
+                </td>
+                <td v-else class="muted small nowrap" :title="task.notify_mode === 'none' ? '' : targetsText(task.notify_targets)">{{ notifyText[task.notify_mode] }}</td>
               </tr>
             </tbody>
           </table>
@@ -281,4 +288,5 @@ tr.clickable:hover td { background: var(--color-surface-2); }
 .when { margin-left: 6px; }
 .builtin { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
 .empty-state { padding: 28px 16px; text-align: center; margin: 0; }
+.warn { color: var(--color-empty); }
 </style>

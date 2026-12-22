@@ -94,6 +94,15 @@ func (r *Resolution) LoadableDocs() []tools.SkillDoc {
 	return docs
 }
 
+// PinnedDocs 返回固定加载的技能（全文已经写进提示词）：接的 MCP 工具多、只给模型目录时，正文里提到的工具开头就带上。
+func (r *Resolution) PinnedDocs() []tools.SkillDoc {
+	docs := make([]tools.SkillDoc, 0, len(r.Pinned))
+	for _, p := range r.Pinned {
+		docs = append(docs, tools.SkillDoc{ID: p.Skill.ID, Name: p.Skill.Name, Description: p.Skill.Description, Content: p.Skill.Content, Version: p.Skill.Version})
+	}
+	return docs
+}
+
 // PromptSection 生成写进系统提示词的“技能”一段（文字在 prompts/skill/section.tmpl）；没有任何技能时返回空字符串。
 // question 是本轮的问题，用来把“可能相关”的候选标出来、排在前面（见 relatedTerms）。
 func (r *Resolution) PromptSection(question string) string {

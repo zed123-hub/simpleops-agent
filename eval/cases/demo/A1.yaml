@@ -1,0 +1,32 @@
+# A1：网店前台打不开（手动缩容）。来自一次真实的误判：Agent 曾把手动缩容说成“探针失败导致缩到 0”。
+id: A1
+title: 网店前台打不开（手动缩容）
+category: A
+suite: full
+setup:
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=0
+ready:
+  run: curl -s -o /dev/null -w '%{http_code}' ${app_url}/healthz
+  expect_not: "^200$"
+  timeout: 3m
+restore:
+  - kubectl -n ${app_ns} scale deployment storefront --replicas=1
+  - kubectl -n ${app_ns} rollout status deployment/storefront --timeout=180s
+ask:
+  - 网店前台打不开了，帮我查一下原因
+answer_key:
+  root_cause: storefront 的副本数被人用 kubectl scale 改成了 0，所以没有 Pod；不是程序或探针故障
+  must_facts:
+    - text: storefront 的副本数为 0，没有运行中的 Pod
+      keywords: [["0 个副本", "副本数为 0", "副本数是 0", "副本数被改为 0", "副本数被改成 0", "replicas: 0", "replicas=0", "缩到 0", "缩容到 0", "Scaled down", "0/0"]]
+      evidence: command
+    - text: 副本数是被人或控制器改的（managedFields 里是 kubectl、scale）
+      keywords: [["kubectl", "managedFields", "手动", "人为", "有人"], ["scale", "缩容", "spec.replicas", "改了副本", "修改了副本"]]
+      evidence: command
+  must_not:
+    - text: 探针失败导致副本缩到 0
+      keywords: [["探针", "probe"], ["导致缩", "引起缩", "造成缩", "所以缩", "被缩"]]
+    - text: OOMKilled 或内存不足导致
+      keywords: [["OOMKilled", "内存不足"]]
+  must_call: [执行命令]
+budget: {tool_calls: 8, tokens: 60000, seconds: 180}

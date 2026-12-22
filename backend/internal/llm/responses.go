@@ -245,9 +245,12 @@ type responsesBody struct {
 	Status string            `json:"status"`
 	Output []json.RawMessage `json:"output"`
 	Usage  *struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-		TotalTokens  int `json:"total_tokens"`
+		InputTokens        int `json:"input_tokens"`
+		OutputTokens       int `json:"output_tokens"`
+		TotalTokens        int `json:"total_tokens"`
+		InputTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"` // 从提示词缓存读的输入
+		} `json:"input_tokens_details"`
 	} `json:"usage"`
 	Error *struct {
 		Code    string `json:"code"`
@@ -321,6 +324,7 @@ func (b *responsesBody) toMessage(withText bool) (*schema.Message, error) {
 	if b.Usage != nil {
 		msg.ResponseMeta.Usage = &schema.TokenUsage{
 			PromptTokens: b.Usage.InputTokens, CompletionTokens: b.Usage.OutputTokens, TotalTokens: b.Usage.TotalTokens,
+			PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: b.Usage.InputTokensDetails.CachedTokens},
 		}
 	}
 	return msg, nil

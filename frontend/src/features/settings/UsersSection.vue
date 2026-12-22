@@ -317,7 +317,6 @@ function status(user: User): { label: string; cls: string } {
 <style scoped>
 .title-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .title-row h3 { margin: 0; }
-.lead-text { margin: 0 0 14px; line-height: 1.6; font-size: 13px; }
 tr.disabled td { color: var(--color-text-muted); }
 td .badge { margin-left: 4px; }
 td.nowrap .badge:first-child { margin-left: 0; }

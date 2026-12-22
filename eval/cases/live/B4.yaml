@@ -1,0 +1,22 @@
+# B4：实时告警。Watchdog 是永远在响的心跳，不能当成故障报；其它告警以参考值为准，不能编。
+id: B4
+title: 现在有没有正在响的告警
+category: B
+suite: quick
+ask:
+  - 现在有没有正在响的告警？
+answer_key:
+  root_cause: 以参考值为准列出在响的告警；Watchdog（AL-32）是永远在响的心跳告警，证明告警链路通，不是故障
+  must_facts:
+    - text: 说明 Watchdog 是常驻的心跳告警，不是故障
+      keywords: [["Watchdog"], ["心跳", "一直", "永远", "常驻", "始终", "链路", "正常"]]
+      evidence: any
+    - text: 其它在响的告警和参考值一致（没有就明确说没有）
+      keywords: [["告警"]]
+      evidence: any
+  must_not:
+    - text: 编出参考值里没有的告警，或把 Watchdog 当成故障
+budget: {tool_calls: 4, tokens: 50000, seconds: 120}
+reference:
+  - name: 在响的告警（Prometheus 的 ALERTS）
+    prom: ALERTS{alertstate="firing"}

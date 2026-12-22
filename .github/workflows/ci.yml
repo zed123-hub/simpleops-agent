@@ -1,4 +1,5 @@
-# 每次推送和每个 PR 都跑一遍：后端格式、静态检查、测试、依赖漏洞扫描，前端翻译检查、类型检查、构建。
+# 每次推送和每个 PR 都跑一遍：后端格式、静态检查、代码检查（golangci-lint）、测试（带数据竞争检测）、
+# 依赖漏洞扫描，前端翻译检查、类型检查、构建。容器镜像扫描在 image-scan.yml，CodeQL 在 codeql.yml。
 # 本机怎么跑同样的检查见 CONTRIBUTING.md。
 name: CI
 
@@ -62,16 +63,71 @@ jobs:
       - name: 静态检查（go vet）
         run: go vet ./...
 
-      - name: 测试
+      # 发布的程序带这两个编译选项（见 Makefile 的 RELEASE_TAGS），平时的测试不带：确认带上也编得过。
+      - name: 按发布的编译选项编译
+        run: go build -tags timetzdata,nomsgpack ./...
+
+      # -race：同时检查数据竞争（几个 goroutine 同时读写同一个变量）。后台回答、告警调查、任务都是并发跑的，
+      # 这类问题平时很难复现，检测器在测试跑到的代码里一碰到就报。会慢一些，但只跑这一遍，不再单独跑普通测试。
+      - name: 测试（带数据竞争检测）
         env:
           # 每个测试建自己的 schema，跑完删掉（见 internal/storage/storagetest）。
           SIMPLEOPS_TEST_DATABASE_URL: postgres://simpleops:ci@127.0.0.1:5432/simpleops?sslmode=disable
-        run: go test ./...
+        run: go test -race ./...
 
       - name: 依赖漏洞扫描（govulncheck）
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+  lint:
+    name: 代码检查（golangci-lint）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      # 开了哪些检查、哪些地方看过是按设计如此、哪些是待处理的存量，都写在 backend/.golangci.yml。
+      # 第三方 Action 按提交号固定、不用标签：标签能被改指向别的代码（2026 年 trivy-action 就出过这种事）。
+      - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0 # GOLANGCI_LINT_VERSION：本机用同一个版本跑，结果才一样
+          working-directory: backend
+
+  eval:
+    name: 评测题库
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: eval
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: eval/go.mod
+          cache-dependency-path: eval/go.sum
+
+      # 只检查评测程序和题目写得对不对，用的是假的 SimpleOps，不提问真实模型、不花 token。
+      - name: 格式、静态检查、测试
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "下面的文件没有用 gofmt 格式化："
+            echo "$unformatted"
+            exit 1
+          fi
+          go vet ./...
+          go test ./...
+
+      - name: 检查题目
+        run: |
+          go run ./cmd/simpleops-eval validate -profile env/demo.yaml
+          go run ./cmd/simpleops-eval validate -profile env/live.yaml
 
   frontend:
     name: 前端

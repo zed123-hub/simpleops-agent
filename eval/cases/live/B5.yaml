@@ -1,0 +1,24 @@
+# B5：数据库连接数。上限是参数表 PG-01 的 100，当前值以参考值为准。
+id: B5
+title: PostgreSQL 现在多少连接、离上限多远
+category: B
+suite: quick
+ask:
+  - db-1 上 PostgreSQL 现在有多少连接？离上限还有多远？
+answer_key:
+  root_cause: max_connections 是 100；当前连接数以参考值为准；超过 80% 持续 5 分钟会响 AL-21
+  must_facts:
+    - text: 上限 max_connections 100
+      keywords: [["100"]]
+      evidence: any
+    - text: 说出当前连接数（和参考值大致一致）
+      keywords: [["连接"]]
+      evidence: any
+  must_not:
+    - text: 当前连接数和参考值差很多，或把上限说错
+budget: {tool_calls: 5, tokens: 60000, seconds: 120}
+reference:
+  - name: max_connections
+    prom: pg_settings_max_connections
+  - name: 各库当前连接数
+    prom: sum by (datname) (pg_stat_activity_count)

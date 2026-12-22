@@ -1,12 +1,16 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -74,5 +78,108 @@ func TestNoWebFiles(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("没有网页文件时应是 404，得到 %d", rec.Code)
+	}
+}
+
+// 网页的文字类文件（脚本、样式、页面）压缩后再传，首次打开快得多；内容和头不能因此变样。
+func TestWebFilesAreCompressed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := strings.Repeat("console.log('你好');\n", 500)
+	write("index.html", "<html>main"+strings.Repeat(" ", 2000)+"</html>")
+	write("assets/index-DfGh12_a.js", script)
+	write("assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap", strings.Repeat("x", 5000))
+	write("assets/tiny-AbCdEf12.css", "a{}")
+	router := gin.New()
+	serveWeb(router, os.DirFS(dir))
+
+	get := func(path string, header map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	unzip := func(rec *httptest.ResponseRecorder) string {
+		t.Helper()
+		r, err := gzip.NewReader(bytes.NewReader(rec.Body.Bytes()))
+		if err != nil {
+			t.Fatalf("不是 gzip 内容：%v", err)
+		}
+		raw, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	gz := map[string]string{"Accept-Encoding": "gzip, deflate, br"}
+
+	// 脚本：压缩后内容一样，类型、跨来源头照旧；文件名带内容哈希，可以一直缓存。
+	rec := get("/assets/index-DfGh12_a.js", gz)
+	if rec.Header().Get("Content-Encoding") != "gzip" || unzip(rec) != script || rec.Body.Len() > len(script)/5 {
+		t.Fatalf("脚本应压缩后传，得到 %v，%d 字节", rec.Header(), rec.Body.Len())
+	}
+	if !strings.Contains(rec.Header().Get("Content-Type"), "javascript") || rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		!strings.Contains(rec.Header().Get("Vary"), "Accept-Encoding") || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+		t.Errorf("压缩后的头不对：%v", rec.Header())
+	}
+	// 主页面：压缩、CSP 都在；每次都要问一下有没有新版本，不然升级后还会打开旧页面。
+	rec = get("/", gz)
+	if rec.Header().Get("Content-Encoding") != "gzip" || !strings.Contains(unzip(rec), "main") ||
+		rec.Header().Get("Content-Security-Policy") != mainCSP || rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("主页面应压缩、带 CSP、每次核对新版本：%v", rec.Header())
+	}
+	// 没变过的文件回 304，不重新传。
+	since := map[string]string{"Accept-Encoding": "gzip", "If-Modified-Since": rec.Header().Get("Last-Modified")}
+	if rec := get("/", since); rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Errorf("没变过应回 304：%d，%d 字节", rec.Code, rec.Body.Len())
+	}
+
+	// 浏览器不认 gzip、只要一段、二进制文件、很小的文件：照原样传。
+	for name, tc := range map[string]struct {
+		path, want string
+		header     map[string]string
+	}{
+		"不认 gzip":  {"/assets/index-DfGh12_a.js", script, nil},
+		"明确不要":     {"/assets/index-DfGh12_a.js", script, map[string]string{"Accept-Encoding": "br, gzip;q=0"}},
+		"只要一段":     {"/assets/index-DfGh12_a.js", script[:10], map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=0-9"}},
+		"二进制":      {"/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap", strings.Repeat("x", 5000), gz},
+		"很小，压了也不省": {"/assets/tiny-AbCdEf12.css", "a{}", gz},
+	} {
+		rec := get(tc.path, tc.header)
+		if rec.Header().Get("Content-Encoding") != "" || rec.Body.String() != tc.want {
+			t.Errorf("%s：应照原样传，得到 %v，%d 字节", name, rec.Header(), rec.Body.Len())
+		}
+	}
+	// 文件名里没有内容哈希的（pdf.js 的字体表）不能一直缓存：升级后内容可能变。
+	if cc := get("/assets/pdfjs/cmaps/Adobe-GB1-UCS2.bcmap", gz).Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("没有哈希的文件每次都要核对，得到 %q", cc)
+	}
+
+	// 升级后旧页面来要已经没有的脚本：回 404。以前回主页面，浏览器把网页当脚本执行，报错看不出原因。
+	if rec := get("/assets/old-12345678.js", gz); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "main") {
+		t.Errorf("不存在的脚本应回 404：%d %q", rec.Code, rec.Body.String())
+	}
+
+	// 开发时读目录：文件改了要传新的，不能还给压缩过的旧内容。
+	write("index.html", "<html>second"+strings.Repeat(" ", 2000)+"</html>")
+	later := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(filepath.Join(dir, "index.html"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	if body := unzip(get("/", gz)); !strings.Contains(body, "second") {
+		t.Errorf("文件改过后应传新内容，得到 %.40q", body)
 	}
 }

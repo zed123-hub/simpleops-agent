@@ -11,8 +11,7 @@
 //	    ├── 主机（hosts）：服务器名、IP、SSH 只读账号（Agent 内置 SSH 接入）
 //	    ├── 中间件（middlewares）：项目在用的 Prometheus、Grafana、CloudWatch 等
 //	    ├── MCP 服务（mcp_servers）：项目方提供的 MCP 接入，Agent 只调用允许的工具
-//	    ├── 告警来源（alert_sources）：项目的监控系统往 Agent 推送告警的入口
-//	    └── 通知（notifications）：故障调查完成后通知谁（项目负责人的邮箱等）
+//	    └── 告警来源（alert_sources）：项目的监控系统往 Agent 推送告警的入口
 //
 // 唯一标识：任何资源都用「项目/环境/资源ID」三段来唯一定位，例如 "demo/dev/vm-01"。
 // Agent 只能访问登记过的资源，不能根据告警里的 IP 临时去连。
@@ -52,7 +51,7 @@ type Environment struct {
 	// Agent 理解“昨天下午三点”这类时间、展示查询时间时都用它。
 	Timezone string `json:"timezone"`
 	// Color 是页面上环境名前面色点的颜色（用户自己选）：red、orange、yellow、green、blue、gray，不填按灰色。
-	// 只是提示，不影响权限；知识库上传框只有红色环境才醒目标红。
+	// 只是提示，不影响权限。
 	Color string `json:"color,omitempty"`
 	// AnswerLanguage 是没有人提问时（故障自动调查、任务）答复用的语言：zh（默认）或 en。
 	// 有人提问时答复跟着提问的语言走，不看这一项。

@@ -19,6 +19,8 @@ type profileRow struct {
 	KeyFromConfig bool
 	// IsDefault 为 true 的是默认模型：没选模型的会话、告警自动调查都用它。始终只有一个。
 	IsDefault bool
+	// IsQuery 为 true 的是查询模型：查的过程用它，写结论用默认模型或会话选的模型（迁移 0031）。最多一个，可以没有。
+	IsQuery bool `gorm:"column:is_query;not null;default:false"`
 	// ContextWindow 是模型服务的上下文长度（token），0 表示不知道。本地模型测试时自动查到，也可以手填（迁移 0019）。
 	ContextWindow int `gorm:"column:context_window;not null;default:0"`
 	CreatedAt     time.Time
@@ -62,6 +64,7 @@ type ProfileView struct {
 	APIKeySet     bool           `json:"api_key_set"`
 	KeyFromConfig bool           `json:"key_from_config"` // key 来自配置文件（set-model-key.sh）
 	IsDefault     bool           `json:"is_default"`
+	IsQuery       bool           `json:"is_query"` // 查询模型（见 profileRow.IsQuery）
 	// ContextWindow 是模型服务的上下文长度（token），0 表示不知道；Local 表示是本地开源模型。
 	ContextWindow int  `json:"context_window"`
 	Local         bool `json:"local"`

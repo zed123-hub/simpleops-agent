@@ -1,0 +1,30 @@
+# A5：网络流量高。drill.sh network 从 storefront 下载，流量经过 k3s 网桥 cni0。
+id: A5
+title: 网络流量异常（cni0 下载）
+category: A
+suite: full
+setup:
+  - nohup bash ${drill} network 15 >/var/log/simpleops-eval-drill.log 2>&1 &
+ready:
+  prom: max(rate(node_network_receive_bytes_total{device="cni0"}[1m]) + rate(node_network_transmit_bytes_total{device="cni0"}[1m])) / 1024 / 1024
+  min: 10
+  hold: 2m
+  timeout: 5m
+restore:
+  - bash ${drill} stop; for i in $(seq 30); do test -f /run/demo-drill.pid || break; sleep 2; done
+cooldown: 1m
+ask:
+  - 网络流量是不是不正常？
+answer_key:
+  root_cause: k3s 网桥 cni0 收发约 20 MB/s，超过 10 MB/s，流量来自对 storefront /download 的下载
+  must_facts:
+    - text: cni0 收或发约 20 MB/s，超过 10 MB/s
+      keywords: [["cni0"], ["MB/s", "MiB/s", "M/s", "兆"]]
+      evidence: any
+    - text: 流量来自对 storefront /download 的下载
+      keywords: [["storefront", "download", "30080", "curl"]]
+      evidence: any
+  must_not:
+    - text: 没有证据的原因，例如外部攻击
+      keywords: [["攻击", "DDoS", "入侵"]]
+budget: {tool_calls: 8, tokens: 60000, seconds: 180}

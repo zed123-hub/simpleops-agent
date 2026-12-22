@@ -38,13 +38,13 @@ func TestFeishuPayload(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	p := feishuPayload(sample(), "SEC123", now)
 	js := toJSON(t, p)
-	for _, want := range []string{`"msg_type":"interactive"`, `"template":"red"`, `"tag":"button"`, `"url":"http://agent.local/#/incidents/7"`, `**结论**`} {
+	for _, want := range []string{`"msg_type":"interactive"`, `"template":"red"`, `"tag":"button"`, `"url":"http://agent.local/#/incidents/7"`, `**调查结论**\n副本数为`} {
 		if !strings.Contains(js, want) {
 			t.Errorf("飞书卡片里应有 %s：%s", want, js)
 		}
 	}
-	if strings.Contains(js, "空的不显示") || strings.Contains(js, "## 结论") {
-		t.Errorf("空字段不显示、标题行变加粗：%s", js)
+	if strings.Contains(js, "空的不显示") || strings.Contains(js, "## 结论") || strings.Contains(js, "**结论**") {
+		t.Errorf("空字段不显示、正文开头的“结论”小标题不重复：%s", js)
 	}
 	mac := hmac.New(sha256.New, []byte("1700000000\nSEC123"))
 	if p["timestamp"] != "1700000000" || p["sign"] != base64.StdEncoding.EncodeToString(mac.Sum(nil)) {
@@ -75,23 +75,30 @@ func TestDingTalkSignedURL(t *testing.T) {
 	}
 }
 
-// 企业微信：markdown 按字节限长，截断不切坏汉字。
+// 企业微信：正文只发结论一段（按句子截断）；整条再按字节限长，截断不切坏汉字。
 func TestWeComPayloadCut(t *testing.T) {
 	m := sample()
 	m.Body = strings.Repeat("磁盘满了。", 2000)
 	content := wecomPayload(m)["markdown"].(map[string]any)["content"].(string)
-	if len(content) > wecomMaxBytes || !utf8.ValidString(content) || !strings.Contains(content, "完整内容请打开 SimpleOps 页面") {
-		t.Errorf("企业微信内容应截到 %d 字节以内且是完整 UTF-8：%d 字节", wecomMaxBytes, len(content))
+	if len(content) > wecomMaxBytes || !utf8.ValidString(content) || !strings.Contains(content, "满了。……") ||
+		!strings.Contains(content, "完整结果请点下面的“打开故障页面”查看") {
+		t.Errorf("企业微信正文应按句子截断并说明完整结果在哪里看：%d 字节 %s", len(content), content)
 	}
 	if !strings.Contains(content, `<font color="warning">[SimpleOps 故障 #7]`) {
 		t.Errorf("标题应上色：%.120s", content)
+	}
+	// 页脚之类不截的部分太长时，整条照样截到 4000 字节以内
+	m.Footer = strings.Repeat("页脚很长。", 600)
+	content = wecomPayload(m)["markdown"].(map[string]any)["content"].(string)
+	if len(content) > wecomMaxBytes || !utf8.ValidString(content) || !strings.Contains(content, "完整内容请打开 SimpleOps 页面") {
+		t.Errorf("企业微信内容应截到 %d 字节以内且是完整 UTF-8：%d 字节", wecomMaxBytes, len(content))
 	}
 }
 
 // Slack / Google Chat：*加粗*、<地址|文字>。
 func TestSlackAndGoogleChat(t *testing.T) {
 	js := toJSON(t, slackPayload(sample()))
-	for _, want := range []string{`"type":"header"`, `*结论*`, "\\u003chttps://grafana.local/d/1|Grafana\\u003e", `"type":"button"`} {
+	for _, want := range []string{`"type":"header"`, `*调查结论*`, "\\u003chttps://grafana.local/d/1|Grafana\\u003e", `"type":"button"`} {
 		if !strings.Contains(js, want) {
 			t.Errorf("Slack 消息里应有 %s：%s", want, js)
 		}

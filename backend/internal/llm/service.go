@@ -2,13 +2,10 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +26,9 @@ import (
 // ErrNotFound 表示模型配置不存在。
 var ErrNotFound = errors.New("模型不存在")
 
+// ErrNeedDefault 表示要删的是默认模型，还没选删除后用哪个当默认。
+var ErrNeedDefault = errors.New("这是默认模型，先选好删除后用哪个当默认模型")
+
 // active 是一个已经创建好客户端的模型（对应一条 model_profiles，或配置文件兜底）。
 type active struct {
 	id            uint // 0 表示配置文件兜底，不在数据库里
@@ -43,6 +43,7 @@ type active struct {
 	apiKey        string // 只在内存里，绝不返回给页面、不写日志
 	keyFromConfig bool
 	isDefault     bool
+	isQuery       bool // 查询模型（见 profileRow.IsQuery）
 	updatedAt     time.Time
 	// contextWindow 是模型服务的上下文长度（token），0 表示不知道（云端大模型一般都够长，不用管）。
 	// 本地模型测试连接时自动查，也可以在页面上手填；对话时据此缩小记忆和工具结果的预算。
@@ -70,7 +71,7 @@ func (a *active) view() ProfileView {
 		ID: a.id, Name: a.name, DisplayName: displayName(a.name, a.provider, a.modelID),
 		Provider: a.provider.ID, ProviderName: a.provider.Name, BaseURL: a.baseURL, Model: a.modelID,
 		ExtraFields: a.extraFields, API: a.api, APIKeySet: a.apiKey != "", KeyFromConfig: a.keyFromConfig,
-		IsDefault: a.isDefault, Error: a.err, UpdatedAt: a.updatedAt, ContextWindow: a.contextWindow, Local: a.provider.Local,
+		IsDefault: a.isDefault, IsQuery: a.isQuery, Error: a.err, UpdatedAt: a.updatedAt, ContextWindow: a.contextWindow, Local: a.provider.Local,
 	}
 }
 
@@ -86,6 +87,10 @@ type Service struct {
 	profiles []*active // 按 ID 从小到大
 	// fallback 只在“一个能用的模型都没有”时才有：用配置文件里的模型兜底，保证服务能启动。
 	fallback *active
+
+	// modelCatalog 是公开模型目录（models.dev）的缓存，获取模型列表时用，见 model_list.go。
+	catalogOnce  sync.Once
+	modelCatalog *modelCatalog
 }
 
 // NewService 读取模型配置并创建客户端。第一次启动（表为空）时导入配置文件里的模型。
@@ -167,7 +172,7 @@ func (s *Service) importFirst(ctx context.Context) (profileRow, bool, error) {
 	return row, true, nil
 }
 
-// ensureDefault 在没有默认模型时（例如刚删掉了默认模型），把第一个能用的设为默认。
+// ensureDefault 在启动时发现没有默认模型的话，把第一个能用的设为默认。
 // 默认模型只是暂时用不了（例如 key 读不出来）时不改动，Pick 会临时改用别的模型。
 func (s *Service) ensureDefault(ctx context.Context) {
 	s.mu.RLock()
@@ -209,6 +214,54 @@ func (s *Service) choiceOf(a *active) agent.ModelChoice {
 		choice.Model = &adaptiveModel{svc: s, id: a.id, inner: a.model}
 	}
 	return choice
+}
+
+// QueryChoice 返回查询模型（查的过程用它，写结论用 answerID 那个模型），没设、用不了、或者就是 answerID 本身时
+// 返回零值（Model 为 nil），这一轮只用一个模型。
+func (s *Service) QueryChoice(answerID uint) agent.ModelChoice {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, a := range s.profiles {
+		if a.isQuery && a.usable() && a.id != answerID {
+			return s.choiceOf(a)
+		}
+	}
+	return agent.ModelChoice{}
+}
+
+// SetQuery 把一个能用的模型设为查询模型（只能有一个）。
+func (s *Service) SetQuery(ctx context.Context, id uint) error {
+	if err := s.Usable(id); err != nil {
+		return err
+	}
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&profileRow{}).Where("is_query = ?", true).Update("is_query", false).Error; err != nil {
+			return err
+		}
+		return tx.Model(&profileRow{}).Where("id = ?", id).Update("is_query", true).Error
+	})
+	if err != nil {
+		return fmt.Errorf("设置查询模型失败: %w", err)
+	}
+	s.mu.Lock()
+	for _, a := range s.profiles {
+		a.isQuery = a.id == id
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// ClearQuery 取消查询模型：之后每一轮都只用一个模型（和以前一样）。
+func (s *Service) ClearQuery(ctx context.Context) error {
+	if err := s.db.WithContext(ctx).Model(&profileRow{}).Where("is_query = ?", true).Update("is_query", false).Error; err != nil {
+		return fmt.Errorf("取消查询模型失败: %w", err)
+	}
+	s.mu.Lock()
+	for _, a := range s.profiles {
+		a.isQuery = false
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // Usable 检查会话要选的模型是否存在、能用。
@@ -294,12 +347,12 @@ func (s *Service) Update(ctx context.Context, id uint, req Request) (ProfileView
 	if err != nil {
 		return ProfileView{}, err
 	}
-	row.ID, row.IsDefault = id, old.isDefault
+	row.ID, row.IsDefault, row.IsQuery = id, old.isDefault, old.isQuery
 	// Select("*")：把清空的字段（例如名称、密文）也写回去；Omit 保留创建时间。
 	if err := s.db.WithContext(ctx).Model(&row).Select("*").Omit("created_at").Updates(&row).Error; err != nil {
 		return ProfileView{}, fmt.Errorf("保存模型失败: %w", err)
 	}
-	next.id, next.isDefault, next.updatedAt = id, old.isDefault, time.Now()
+	next.id, next.isDefault, next.isQuery, next.updatedAt = id, old.isDefault, old.isQuery, time.Now()
 
 	s.mu.Lock()
 	for i, a := range s.profiles {
@@ -313,11 +366,15 @@ func (s *Service) Update(ctx context.Context, id uint, req Request) (ProfileView
 	return s.viewOf(id)
 }
 
-// Delete 删除一个模型。至少要留一个能用的模型；删的是默认模型时，把剩下第一个能用的设为默认。
-// 选了这个模型的会话之后自动改用默认模型（由调用方清掉会话上的选择）。
-func (s *Service) Delete(ctx context.Context, id uint) error {
+// Delete 删除一个模型。至少要留一个能用的模型。选了这个模型的会话之后自动改用默认模型（由调用方清掉会话上的选择）。
+//
+// 删的是默认模型时，newDefault 是删除后用哪个当默认，必须由人选好（没选返回 ErrNeedDefault）：
+// 没选模型的会话、自动调查、任务都用默认模型，程序悄悄挑一个的话，可能换成更贵的，也可能换成答复是假的演示模型。
+// 删别的模型时不用传（传了也不看）。
+func (s *Service) Delete(ctx context.Context, id, newDefault uint) error {
 	s.mu.RLock()
 	target := s.find(id)
+	replacement := s.find(newDefault)
 	othersUsable := false
 	for _, a := range s.profiles {
 		if a.id != id && a.usable() {
@@ -330,6 +387,18 @@ func (s *Service) Delete(ctx context.Context, id uint) error {
 	}
 	if !othersUsable {
 		return errors.New("至少要保留一个能用的模型，请先新增一个再删除这个")
+	}
+	if target.isDefault {
+		if newDefault == 0 {
+			return ErrNeedDefault
+		}
+		if newDefault == id || !replacement.usable() {
+			return errors.New("选的新默认模型不存在或用不了，换一个")
+		}
+		// 先换默认再删：中间出错时最多是默认已经换好、旧的还没删掉，不会没有默认模型
+		if err := s.markDefault(ctx, newDefault); err != nil {
+			return err
+		}
 	}
 	if err := s.db.WithContext(ctx).Delete(&profileRow{}, id).Error; err != nil {
 		return fmt.Errorf("删除模型失败: %w", err)
@@ -344,9 +413,6 @@ func (s *Service) Delete(ctx context.Context, id uint) error {
 	}
 	s.profiles = kept
 	s.mu.Unlock()
-	if target.isDefault {
-		s.ensureDefault(ctx)
-	}
 	log.Printf("已删除模型 %s", target.view().DisplayName)
 	return nil
 }
@@ -392,54 +458,6 @@ func (s *Service) Test(ctx context.Context, req Request) TestResult {
 	return s.ping(ctx, next)
 }
 
-// ListModels 从厂商接口（GET {base_url}/models）实时获取可用的模型名。
-func (s *Service) ListModels(ctx context.Context, req Request) ([]string, error) {
-	if req.Model == "" {
-		req.Model = "-" // 获取列表时还没选模型，给 resolve 一个占位值
-	}
-	next, err := s.resolve(ctx, req, req.ProfileID)
-	if err != nil {
-		return nil, err
-	}
-	if next.provider.ID == ProviderDemo {
-		return []string{"demo"}, nil
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, next.baseURL+"/models", nil)
-	if err != nil {
-		return nil, err
-	}
-	if next.apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+next.apiKey)
-	}
-	resp, err := http.DefaultClient.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("请求模型列表失败：%s", redact(err.Error(), next.apiKey))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("厂商返回 HTTP %d（key 不对、或这家厂商不提供模型列表接口，可以直接手动填写模型名）", resp.StatusCode)
-	}
-	var body struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return nil, fmt.Errorf("解析模型列表失败：%w", err)
-	}
-	ids := make([]string, 0, len(body.Data))
-	for _, item := range body.Data {
-		if item.ID != "" {
-			ids = append(ids, item.ID)
-		}
-	}
-	sort.Strings(ids)
-	return ids, nil
-}
-
 // ---- 内部 ----
 
 // resolve 把页面提交的设置补全、校验，并创建模型客户端（不保存）。editingID 是正在编辑的模型，0 表示新增。
@@ -460,7 +478,7 @@ func (s *Service) resolve(ctx context.Context, req Request, editingID uint) (*ac
 	if baseURL == "" {
 		baseURL = normalizeBaseURL(provider.BaseURL)
 	}
-	if parsed, err := url.Parse(baseURL); err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if !validBaseURL(baseURL) {
 		return nil, errors.New("请填写正确的接口地址，例如 https://api.deepseek.com")
 	}
 	modelID := strings.TrimSpace(req.Model)
@@ -580,13 +598,19 @@ func (s *Service) defaultProfile() *active {
 	return nil
 }
 
+// firstUsable 返回第一个能用的模型；演示模型的答复是假的，只有没有别的能用时才轮到它。
 func (s *Service) firstUsable() *active {
+	var demo *active
 	for _, a := range s.profiles {
-		if a.usable() {
+		switch {
+		case !a.usable():
+		case a.provider.ID != ProviderDemo:
 			return a
+		case demo == nil:
+			demo = a
 		}
 	}
-	return nil
+	return demo
 }
 
 // build 创建模型客户端：默认用 Chat Completions（各家兼容 OpenAI 的接口都支持），
@@ -717,7 +741,7 @@ func (s *Service) fromRow(ctx context.Context, row profileRow) *active {
 	}
 	a := &active{
 		id: row.ID, name: row.Name, provider: provider, baseURL: row.BaseURL, modelID: row.Model,
-		extraFields: row.ExtraFields, api: row.API, keyFromConfig: row.KeyFromConfig, isDefault: row.IsDefault, updatedAt: row.UpdatedAt,
+		extraFields: row.ExtraFields, api: row.API, keyFromConfig: row.KeyFromConfig, isDefault: row.IsDefault, isQuery: row.IsQuery, updatedAt: row.UpdatedAt,
 		contextWindow: row.ContextWindow,
 	}
 	if !ok {
@@ -790,6 +814,12 @@ func providerLabel(p Provider) string {
 // normalizeBaseURL 去掉首尾空白和末尾的斜杠，方便比较。
 func normalizeBaseURL(raw string) string {
 	return strings.TrimRight(strings.TrimSpace(raw), "/")
+}
+
+// validBaseURL 检查接口地址是不是 http(s)://主机 开头。
+func validBaseURL(baseURL string) bool {
+	parsed, err := url.Parse(baseURL)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }
 
 // redact 把错误信息里可能出现的 key 换成 ***（有的厂商会在报错里回显 key）。

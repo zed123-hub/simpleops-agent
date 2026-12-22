@@ -1,6 +1,6 @@
 #!/bin/sh
 # rpm/deb 安装或升级之后由包管理器运行。包管理器运行脚本时不能提问，所以分两种情况：
-#   新装：只建好运行服务的系统账号，然后提示管理员运行 simpleops-agent-setup（要选数据库，得有人回答）。
+#   新装：只建好运行服务的系统账号，然后提示管理员运行 simpleops-agent-setup（启动服务、打印网址；数据库在网页上接）。
 #   升级：以前设置过（已经有 /etc/simpleops-agent/config.yaml），直接重新运行设置脚本：
 #         更新 systemd 服务、重启服务。数据库表结构的变化在服务启动时自动执行。
 set -e
@@ -22,7 +22,7 @@ if [ -f /etc/simpleops-agent/config.yaml ]; then
 else
   cat <<'TIP'
 
-SimpleOps Agent 的程序已经装好，还差一步设置（选数据库、启动服务）：
+SimpleOps Agent 的程序已经装好，还差一步设置（启动服务，打印网址）：
 
     sudo simpleops-agent-setup
 

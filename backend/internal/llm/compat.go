@@ -43,7 +43,7 @@ type compatFix struct {
 }
 
 // knownFixes 是已知的兼容限制。报错同时满足几条时按顺序都会试，先成功的为准。
-// 报错原文出处：2026-12-08 用户和部署脚本实测 OpenAI 接口（gpt-6-luna、gpt-6.2-sol）。
+// 报错原文出处：2026-12-08 实测 OpenAI 接口（gpt-6-luna、gpt-6.2-sol）。
 var knownFixes = []compatFix{
 	{
 		// "Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions.

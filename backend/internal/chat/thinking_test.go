@@ -94,3 +94,19 @@ func TestReplayKeepsEveryThinkingDone(t *testing.T) {
 		t.Fatalf("补发记录不对：thinking %d 条、thinking_done 合计 %d", thinking, total)
 	}
 }
+
+// 重新打开页面补发进度时，每条事件带着“过去了多久”，页面上的“模型正在思考 N 秒”接着原来的时间算。
+func TestReplayCarriesHowLongAgo(t *testing.T) {
+	lt := &liveTurn{subs: map[chan event.Event]bool{}}
+	lt.publish(event.Event{Type: event.TypeStarted, Data: event.Started{}, At: time.Now().Add(-90 * time.Second)})
+	lt.publish(event.Event{Type: event.TypeThinking, Data: struct{}{}, At: time.Now().Add(-80 * time.Second)})
+	lt.publish(event.Event{Type: event.TypeToolStart, Data: event.ToolStart{CallID: "c"}}) // 没写时间：登记时记下当前时间
+	snapshot, _, unsubscribe, err := lt.subscribe("ops-li", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsubscribe()
+	if len(snapshot) != 3 || snapshot[0].AgoMS < 89_000 || snapshot[1].AgoMS < 79_000 || snapshot[1].AgoMS > 85_000 || snapshot[2].AgoMS > 5_000 {
+		t.Fatalf("补发的事件应带上过去了多久：%d %d %d", snapshot[0].AgoMS, snapshot[1].AgoMS, snapshot[2].AgoMS)
+	}
+}

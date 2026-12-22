@@ -6,6 +6,8 @@
 
 import { reactive } from 'vue'
 import { getKnowledgeLink } from '../api/endpoints'
+import { t } from './i18n'
+import { toast } from './toast'
 
 export const knowledgeLink = reactive({
   loaded: false,
@@ -41,4 +43,9 @@ export function openKnowledgePlatform(path = ''): boolean {
   if (!url) return false
   window.open(url, '_blank', 'noopener')
   return true
+}
+
+/** 在知识库平台里打开一篇文档（编辑、审核、看历史版本）；平台没接上时说一声，不会点了没反应 */
+export function openKnowledgeDocument(id: number) {
+  if (!openKnowledgePlatform(`#/knowledge/${id}`)) toast(t('知识库平台现在打不开，请到“设定 › 知识库”看看连接'))
 }

@@ -77,13 +77,15 @@ func streamText(t *testing.T, srv *httptest.Server, firstOutput, idle time.Durat
 }
 
 // 经过真正的模型客户端（eino-ext openai）：思考 + 正文总共比两个上限都长，但一直有输出，完整收到。
+// 两段输出之间隔 50ms、上限 500ms，留 10 倍余量：CI 带 -race 跑、机器又忙的时候偶尔会卡顿一两百毫秒，
+// 余量小了会误报“长时间没有输出”。总时长约 1 秒，仍然比两个上限都长。
 func TestModelClientThinkingLongerThanLimits(t *testing.T) {
-	srv := chunkServer(t, 8, 6, 30*time.Millisecond, 0) // 共约 0.42 秒
-	msg, err := streamText(t, srv, 150*time.Millisecond, 150*time.Millisecond)
+	srv := chunkServer(t, 12, 8, 50*time.Millisecond, 0) // 共约 1 秒
+	msg, err := streamText(t, srv, 500*time.Millisecond, 500*time.Millisecond)
 	if err != nil {
 		t.Fatalf("一直有输出时不应该断：%v", err)
 	}
-	if msg.Content != strings.Repeat("答", 6) || msg.ReasoningContent != strings.Repeat("想", 8) {
+	if msg.Content != strings.Repeat("答", 8) || msg.ReasoningContent != strings.Repeat("想", 12) {
 		t.Fatalf("内容不对：%q / %q", msg.Content, msg.ReasoningContent)
 	}
 }

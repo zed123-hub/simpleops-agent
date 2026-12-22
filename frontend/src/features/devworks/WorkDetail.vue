@@ -12,10 +12,13 @@ import {
   type DevWorkListResponse,
 } from '../../api/devworks'
 import type { Scope } from '../../api/types'
+import { splitError } from '../../shared/errors'
 import { t, tb } from '../../shared/i18n'
 import { formatTime } from '../../shared/markdown'
 import { canOperate } from '../../shared/me'
+import { scopeNav } from '../../shared/scopes'
 import { toast } from '../../shared/toast'
+import EnvTag from '../../shared/ui/EnvTag.vue'
 import HelpTip from '../../shared/ui/HelpTip.vue'
 import Icon from '../../shared/ui/Icon.vue'
 import { devHelp, stageKindText, stageStatusClass, stageStatusText, workStatusClass, workStatusText } from './labels'
@@ -42,6 +45,7 @@ const tokenRatio = computed(() => (work.value?.token_limit ? Math.min(1, work.va
 async function refresh() {
   try {
     const [w, m] = await Promise.all([getDevWork(props.id), meta.value ? Promise.resolve(null) : listDevWorks(props.scope)])
+    if (!work.value) scopeNav.follow(w)
     work.value = w
     if (m) meta.value = { focus_options: m.focus_options, default_stages: m.default_stages, limits: m.limits, layout: m.layout }
     error.value = ''
@@ -87,7 +91,7 @@ function closeConstraints() {
 <template>
   <div class="page">
     <div class="page-inner">
-      <nav class="crumb">
+      <nav class="crumb sticky">
         <button class="plain small" @click="emit('back')"><Icon name="arrow-left" :size="14" /> {{ t('开发单列表') }}</button>
       </nav>
       <p v-if="error" class="banner error">{{ error }}</p>
@@ -95,6 +99,7 @@ function closeConstraints() {
       <template v-if="work">
         <header class="head">
           <h2>{{ work.name }}</h2>
+          <EnvTag :env="work.environment" />
           <span class="badge" :class="workStatusClass[work.status]">{{ workStatusText[work.status] ?? work.status }}</span>
           <span class="spacer"></span>
           <button :title="t('网段规划、命名规范、安全基线等所有开发单都要遵守的要求')" @click="showConstraints = true"><Icon name="lock" /> {{ t('组织约束') }}</button>
@@ -163,7 +168,7 @@ function closeConstraints() {
               <span v-else-if="stage.category">· {{ t('新建一篇') }}</span>
             </div>
             <div v-if="stage.status === 'drafting'" class="stage-note running-text small"><span class="spinner"></span>{{ stage.gen_mode === 'revise' ? t('Agent 正在按意见修改……') : t('Agent 正在起草……') }}</div>
-            <div v-else-if="stage.last_error" class="stage-note error-text small">{{ tb(stage.last_error) }}</div>
+            <div v-else-if="stage.last_error" class="stage-note error-text small">{{ splitError(stage.last_error).reason }}</div>
             <div v-else-if="!stage.can_draft && stage.status === 'pending' && stage.block_reason" class="stage-note muted small">{{ tb(stage.block_reason) }}</div>
           </button>
           <div class="card stage future">

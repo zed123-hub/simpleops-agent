@@ -12,6 +12,8 @@
 //	read_attachment       按行读取用户在本会话上传的附件，只在会话里有附件时提供（见 read_attachment.go）
 //	read_simpleops_docs   查 SimpleOps 自己的官方文档（产品说明，不是本环境的资料），只在配置了来源时提供
 //	lookup_vendor_docs    按版本查软件的官方发布资料（发布说明、漏洞），只在“设定 › 联网资料”打开时提供（见 vendordocs 包）
+//	note_memory           记一笔：记下这位用户的偏好、习惯、他说过的情况（个人记忆，只在个人会话里提供，见 memory_tools.go）
+//	search_memory         查这位用户自己的记忆（同上）
 //	mcp_<接入ID>__<工具名>  项目方 MCP 服务里允许调用的工具（见 mcp_tools.go）
 //
 // 设定页面上可以停用内置工具、整个 MCP 接入或其中的某个工具（见 capability 包）。
@@ -63,11 +65,15 @@ var builtinLabels = map[string]string{
 	NameRunCommand:      "执行只读命令",
 	NameSearchKnowledge: "检索知识库",
 	NameLoadSkill:       "加载技能",
+	NameLoadTools:       "加载工具说明",
 	NameReadAttachment:  "读取附件",
 	// 官方文档和知识库分开显示，免得看成在查生产资料
 	NameReadSimpleOpsDocs: "查 SimpleOps 官方文档",
 	// 外部官方资料单独显示：说明的是软件本身，不是本环境
 	NameLookupVendorDocs: "查外部官方资料",
+	// 个人记忆：记的、查的都是这位用户自己的，不是系统的事实
+	NameNoteMemory:   "记一笔",
+	NameSearchMemory: "查记忆",
 }
 
 // BuiltinLabel 返回内置工具的中文显示名，不认识的工具直接用工具名。
@@ -116,6 +122,8 @@ type Turn struct {
 	Switches Switches
 	// Skills 是本轮可以按需加载的技能（自动匹配的候选），为空时不提供 load_skill 工具。
 	Skills []SkillDoc
+	// Pinned 是固定加载的技能（全文已经写进提示词）：启用工具目录时，正文里提到的工具开头就带完整说明（catalog.go）。
+	Pinned []SkillDoc
 	// Attachments 是会话里的附件，为空时不提供 read_attachment 工具。附件是用户自己给的材料，不受工具开关影响。
 	Attachments []AttachmentDoc
 	// Unattended 为 true 表示没有人看着（任务、故障自动调查）：联网查官方资料要在设定里单独允许，
@@ -129,6 +137,9 @@ type Turn struct {
 	// Actor 和 ConversationID 记进跨环境查询的操作日志：谁问的、哪个会话。
 	Actor          string
 	ConversationID uint
+	// Memory 是提问人的个人记忆（个人会话、有账号、环境打开了记忆时才有），为空时不提供 note_memory、search_memory。
+	// 不受工具开关影响：记忆的开关是记忆页上按环境的那一个。
+	Memory Memory
 }
 
 // Toolset 是一轮对话可用的全部工具。
@@ -144,6 +155,8 @@ type Toolset struct {
 	Logs bool
 	// VendorDocs 为 true 表示本轮提供了 lookup_vendor_docs，提示词据此加上外部官方资料的规则。
 	VendorDocs bool
+	// Memory 为 true 表示本轮提供了个人记忆的两个工具。
+	Memory bool
 	// Knowledge 为 true 表示本轮提供了 search_knowledge；为 false（没接知识库或停用了）时提示词换成没有知识库的规则。
 	Knowledge bool
 	// OtherEnvs 是本轮能跨过去查的同一项目别的环境；Isolated 是设了“不允许别的环境来查”的环境；
@@ -153,7 +166,14 @@ type Toolset struct {
 	OtherEnvs   []inventory.ScopeSummary
 	Isolated    []inventory.ScopeSummary
 	CrossEnvOff bool
-	labels      map[string]string
+	// Catalog 是只列在目录里、按需加载的 MCP 工具（UseCatalog 启用后才有，catalog.go），提示词据此写“按需加载的工具”一节。
+	// Preloaded 是启用目录时开头就带完整说明的 MCP 工具（预选的）和为什么选它。
+	Catalog   []CatalogGroup
+	Preloaded []evidence.ToolUse
+	labels    map[string]string
+	mcp       []*mcpTool // 本轮可用的 MCP 工具，按接入的登记顺序
+	sel       *selection // 启用目录时不为 nil
+	pinned    []SkillDoc // 固定加载的技能（Turn.Pinned）
 }
 
 // Label 返回工具的中文显示名，不认识的工具直接用工具名。
@@ -181,6 +201,8 @@ type runContext struct {
 	auditor        *Auditor
 	actor          string
 	conversationID uint
+	// toolset 是本轮的工具集合：load_skill 加载技能后，把正文里提到的目录里的工具一起加载（catalog.go）。
+	toolset *Toolset
 }
 
 // Output 是所有工具返回给模型的统一格式（会被序列化成 JSON）。
@@ -242,6 +264,8 @@ func Build(ctx context.Context, deps Deps, turn Turn) (*Toolset, error) {
 		builders = append(builders, builtinBuilder{NameLookupVendorDocs, newLookupVendorDocsTool})
 	}
 	ts := &Toolset{labels: map[string]string{}, OtherEnvs: reachableEnvironments(deps.Inventory, turn)}
+	rc.toolset = ts
+	ts.pinned = turn.Pinned
 	ts.CrossEnvOff = turn.Unattended && !turn.CrossEnv
 	for _, s := range deps.Inventory.Scopes() {
 		if s.ProjectID == turn.Scope.ProjectID && s.Environment != turn.Scope.Environment && s.Isolated {
@@ -280,9 +304,24 @@ func Build(ctx context.Context, deps Deps, turn Turn) (*Toolset, error) {
 	if len(turn.Attachments) > 0 {
 		ts.Tools = append(ts.Tools, newReadAttachmentTool(rc, turn.Attachments))
 	}
+	if turn.Memory != nil {
+		note, err := newNoteMemoryTool(turn.Memory)
+		if err != nil {
+			return nil, fmt.Errorf("创建工具失败: %w", err)
+		}
+		search, err := newSearchMemoryTool(turn.Memory)
+		if err != nil {
+			return nil, fmt.Errorf("创建工具失败: %w", err)
+		}
+		ts.Tools = append(ts.Tools, note, search)
+		ts.Memory = true
+	}
 
 	mcpTools, mcpLabels, unavailable, disabled := buildMCPTools(ctx, rc)
-	ts.Tools = append(ts.Tools, mcpTools...)
+	for _, t := range mcpTools {
+		ts.Tools = append(ts.Tools, t)
+	}
+	ts.mcp = mcpTools
 	for name, label := range mcpLabels {
 		ts.labels[name] = label
 	}

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""把演示项目的示例文档和评估题导入 SimpleOps Agent 的知识库（演示项目一侧的脚本，不属于 Agent）。
+"""把演示项目的示例文档和评估题导入知识库平台 SimpleOps Knowledge（演示项目一侧的脚本，不属于 SimpleOps）。
 
-在虚拟机上以 root 执行（读 /etc/simpleops-agent/simpleops.env 里的访问令牌，令牌不显示）：
+在装了知识库平台的机器上以 root 执行（读 /etc/simpleops-knowledge/knowledge.env 里的安装令牌，令牌不显示）：
 
     python3 knowledge/seed-knowledge.py
+
+平台上要先有项目 demo 和环境 dev（在平台的“项目和库”里建），项目、环境、地址可以用环境变量
+SIMPLEOPS_PROJECT、SIMPLEOPS_ENV、SIMPLEOPS_KNOWLEDGE_URL 改。
 
 做的事：
   1. 把 docs/ 打成 zip 上传到项目 demo 的 dev 环境库（知识库按环境分库；目录结构原样保留；
@@ -22,19 +25,19 @@ import uuid
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BASE = os.environ.get("SIMPLEOPS_URL", "http://127.0.0.1:18800")
+BASE = os.environ.get("SIMPLEOPS_KNOWLEDGE_URL", "http://127.0.0.1:18900")
 PROJECT = os.environ.get("SIMPLEOPS_PROJECT", "demo")
 ENVIRONMENT = os.environ.get("SIMPLEOPS_ENV", "dev")
-ENV_FILE = "/etc/simpleops-agent/simpleops.env"
+ENV_FILE = "/etc/simpleops-knowledge/knowledge.env"
 
 
 def read_token():
-    token = os.environ.get("SIMPLEOPS_ACCESS_TOKEN", "")
+    token = os.environ.get("SIMPLEOPS_KNOWLEDGE_TOKEN", "")
     if token or not os.path.exists(ENV_FILE):
         return token
     with open(ENV_FILE, encoding="utf-8") as f:
         for line in f:
-            if line.startswith("SIMPLEOPS_ACCESS_TOKEN="):
+            if line.startswith("SIMPLEOPS_KNOWLEDGE_TOKEN="):
                 return line.split("=", 1)[1].strip()
     return ""
 

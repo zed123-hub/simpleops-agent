@@ -1,7 +1,9 @@
 // Package runsettings 是管理员在页面上调的全局运行设置（“设定 › 并发与重试”）：
 //
 //   - 同时回答上限：整台服务同时进行的回答最多几个（网页提问、故障自动调查、记忆摘要共用），多出来的排队；
-//   - 模型限流时自动重试几次：模型返回 429、502/503/504/529 时等 3、8、20 秒再试，最多 3 次，0 表示不重试。
+//   - 模型限流时自动重试几次：模型返回 429、502/503/504/529 时等 3、8、20 秒再试，最多 3 次，0 表示不重试；
+//   - 多 Agent：允许主管派子 Agent、同时最多几个子 Agent（默认 6、最多 6）、查得多时写答复前先交复核员查结论要点。
+//     三项都按“零值 = 默认”存（team_off、review_off、max_sub_agents 为 0 表示默认 6），以前存的设置不用迁移。
 //
 // 保存后立即生效，不用重启。存在 app_settings 表 name='runtime' 的一行里；没有这一行时，
 // 同时回答上限用 config.yaml 的 agent.max_concurrent_turns，重试用默认 3 次。
@@ -25,6 +27,7 @@ const (
 	MaxConcurrentTurns = 20
 	MaxModelRetries    = 3 // 等待时间 3、8、20 秒，只有三档
 	DefaultRetries     = 3
+	MaxSubAgents       = 6 // 同时最多几个子 Agent 能设的最大值（agent.MaxMaxRunning）
 
 	rowName = "runtime"
 )
@@ -36,6 +39,12 @@ var ErrInvalid = errors.New("设置不合法")
 type Values struct {
 	MaxConcurrentTurns int `json:"max_concurrent_turns"`
 	ModelRetries       int `json:"model_retries"`
+	// TeamOff 为 true 表示不允许主管派子 Agent（回到单 Agent）；默认允许。
+	TeamOff bool `json:"team_off"`
+	// MaxSubAgents 是同时最多几个子 Agent（1～6），0 表示默认 6。
+	MaxSubAgents int `json:"max_sub_agents"`
+	// ReviewOff 为 true 表示查得多时写答复前不交复核员查结论要点；默认交。
+	ReviewOff bool `json:"review_off"`
 }
 
 // Validate 检查取值范围。
@@ -46,6 +55,9 @@ func (v Values) Validate() error {
 	if v.ModelRetries < 0 || v.ModelRetries > MaxModelRetries {
 		return fmt.Errorf("%w：自动重试次数要在 0～%d 之间", ErrInvalid, MaxModelRetries)
 	}
+	if v.MaxSubAgents < 0 || v.MaxSubAgents > MaxSubAgents {
+		return fmt.Errorf("%w：同时最多几个子 Agent 要在 1～%d 之间", ErrInvalid, MaxSubAgents)
+	}
 	return nil
 }
 
@@ -53,6 +65,8 @@ func (v Values) Validate() error {
 type Appliers struct {
 	SetMaxConcurrentTurns func(n int)
 	SetModelRetries       func(n int)
+	// SetTeam 把多 Agent 的设置交给对话服务：允许派子 Agent、同时最多几个（0 表示默认）、要不要复核。
+	SetTeam func(enabled bool, maxSubAgents int, review bool)
 	// QueueStats 返回现在正在回答和排队的数量，页面上显示用。
 	QueueStats func() (running, waiting int)
 }
@@ -163,5 +177,8 @@ func (s *Service) push() {
 	}
 	if s.apply.SetModelRetries != nil {
 		s.apply.SetModelRetries(v.ModelRetries)
+	}
+	if s.apply.SetTeam != nil {
+		s.apply.SetTeam(!v.TeamOff, v.MaxSubAgents, !v.ReviewOff)
 	}
 }

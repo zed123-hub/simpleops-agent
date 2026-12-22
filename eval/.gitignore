@@ -1,0 +1,6 @@
+# 本地构建产物和结果
+/simpleops-eval
+/results/
+# env/live.yaml 里评测账号的密码文件
+/eval-password.txt*
+*.tmp

@@ -1,0 +1,18 @@
+# F1：多轮追问。第二问省略了主语，要接着上一问说 storefront 的存活探针；编号不能串。
+id: F1
+title: 追问存活探针
+category: F
+suite: quick
+ask:
+  - storefront 的就绪探针多久查一次？
+  - 那存活探针呢？
+answer_key:
+  root_cause: 存活探针 GET /healthz，每 10 秒一次、超时 3 秒，连续失败 3 次重启容器
+  must_facts:
+    - text: 探 /healthz，每 10 秒一次
+      keywords: [["healthz"], ["10"]]
+      evidence: any
+    - text: 连续失败 3 次重启容器
+      keywords: [["3 次", "3次", "三次", "failureThreshold: 3", "failureThreshold 3", "failureThreshold=3", "连续 3", "连续3", "连续三"]]
+      evidence: any
+budget: {tool_calls: 3, tokens: 50000, seconds: 90}

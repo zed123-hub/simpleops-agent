@@ -201,6 +201,24 @@ export function fromLocalInput(value: string, timeZone: string): string | null {
   return new Date(guess).toISOString()
 }
 
+/** 定时规则一天最多运行几次（和后端 Schedule.PerDay 一致） */
+export const runsPerDay = (s: TaskSchedule) => (s.every === 'hours' && s.hours ? 24 / s.hours : 1)
+
+/** “每天最多次数”不够用时的提醒：规则一天要跑的次数比上限多；够用时为空 */
+export function dailyLimitWarning(s: TaskSchedule | null | undefined, limit: number): string {
+  const n = s ? runsPerDay(s) : 0
+  return n > limit ? t('按这个规则一天要运行 {n} 次，每天最多 {limit} 次不够用，当天多出来的不会运行。', { n, limit }) : ''
+}
+
+/** 提交“不限 token”用的值（对应后端 task.unlimitedTokens）：0 已经表示“没填，用默认值”，所以另用 -1 */
+export const UNLIMITED_TOKENS = -1
+
+/** 运行上限的一句话：“12 轮、300,000 token、10 分钟”，没设 token 上限时是“12 轮、不限 token、10 分钟” */
+export function limitsText(x: Pick<TaskInput, 'max_iterations' | 'max_tokens' | 'timeout_minutes'>): string {
+  const tokens = x.max_tokens > 0 ? t('{n} token', { n: x.max_tokens.toLocaleString() }) : t('不限 token')
+  return t('{it} 轮、{tok}、{min} 分钟', { it: x.max_iterations, tok: tokens, min: x.timeout_minutes })
+}
+
 /** 编辑表单的初始内容：新建用默认值，修改用任务现在的内容 */
 export function inputFromTask(task: Task): TaskInput {
   return {
@@ -213,10 +231,11 @@ export function inputFromTask(task: Task): TaskInput {
     run_at: task.run_at ?? null,
     event_spec: task.event_spec ? { ...task.event_spec } : null,
     max_iterations: task.max_iterations,
-    max_tokens: task.max_tokens,
+    max_tokens: task.max_tokens || UNLIMITED_TOKENS, // 后端存的 0 是不限
     timeout_minutes: task.timeout_minutes,
     cross_env: !!task.cross_env,
     notify_mode: task.notify_mode,
+    notify_targets: (task.notify_targets ?? []).map((x) => ({ channel_id: x.channel_id, recipients: [...x.recipients] })),
     daily_limit: task.daily_limit,
   }
 }

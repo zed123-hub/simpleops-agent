@@ -1,0 +1,111 @@
+# golangci-lint 的设置（v2 格式）。CI 的“代码检查”一步用它，本机在 backend 目录运行：
+#
+#   golangci-lint run ./...
+#
+# 版本和 .github/workflows/ci.yml 里写的一致（见那里的 GOLANGCI_LINT_VERSION），新版本可能多出规则。
+version: "2"
+
+run:
+  # 检查测试代码：测试里的问题也会让测试本身不可靠。
+  tests: true
+
+linters:
+  # standard = errcheck（返回的错误没处理）、govet、ineffassign（赋了值没用）、staticcheck、unused（没用到的代码）。
+  default: standard
+  enable:
+    - gosec # 安全检查：命令注入、SQL 拼接、弱加密、文件权限等
+
+  settings:
+    staticcheck:
+      # 和 staticcheck.conf 保持一致：关掉的几条都是“注释和报错文字的英文写法”规则，这里的注释和报错是中文。
+      # QF 开头的是“可以写得更简洁”的改写建议（编辑器里的快速修复），不算问题，也关掉。
+      checks: ["all", "-ST1000", "-ST1003", "-ST1005", "-ST1016", "-ST1020", "-ST1021", "-ST1022", "-QF*"]
+    gosec:
+      excludes:
+        - G104 # “错误没处理”：errcheck 已经查了，不重复报
+
+  exclusions:
+    # 某条排除规则一条问题都没匹配到时提示一下（存量改完了，就该删掉那一行）。
+    warn-unused: true
+    presets:
+      # 关闭文件、写日志/输出、删临时文件这类失败了也没法处理的调用，不要求检查返回的错误（golangci-lint 的通行做法）。
+      - std-error-handling
+      # gosec 里误报最多的三条：用变量启动程序（G204）、用变量打开文件（G304）、unsafe（G103）。
+      # 运维 Agent 本来就要按登记执行命令、按配置读文件，真正的约束在只读规则和死命令门里（sshexec 包，有测试）。
+      - common-false-positives
+
+    rules:
+      # ---- 测试和测试辅助代码不跑安全检查：里面是假的密码、临时目录、自签证书 ----
+      - path: _test\.go
+        linters: [gosec]
+      - path: internal/(storage/storagetest|prompts/prompttest|connector/mcpclient/mcptest)/
+        linters: [gosec]
+      - path: internal/vision/testimage\.go
+        linters: [gosec]
+      # 开发用的小工具（生成第三方许可清单等），不进安装包。
+      - path: internal/tools/
+        linters: [gosec]
+
+      # ---- 看过、按设计如此的地方（每条写明原因）----
+      # 更换数据库地址后原地重启自己：执行的是本程序（os.Executable），参数原样带上。
+      - path: cmd/simpleops-server/main\.go
+        linters: [gosec]
+        text: "G702"
+      # stdio 方式的 MCP 接入：按管理员登记的命令启动 MCP 服务。
+      - path: internal/connector/mcpclient/manager\.go
+        linters: [gosec]
+        text: "G204"
+      # 跳过主机指纹校验只在登记里明确写了 insecure_skip_host_key_check 时才用，登记校验会提示。
+      - path: internal/connector/sshexec/client\.go
+        linters: [gosec]
+        text: "G106"
+      # 误报：表里有 passwd、password 这样的键（死命令表、接口说明表），不是写死的密码。
+      - path: internal/(connector/sshexec/deadly|httpapi/middleware)\.go
+        linters: [gosec]
+        text: "G101"
+      # 渠道机密转成 JSON 是为了紧接着加密保存（secretbox），不会原样输出。
+      - path: internal/notify/service\.go
+        linters: [gosec]
+        text: "G117"
+      # SHA-1 只用来把超长的工具名缩短成不重复的后缀，和安全无关。
+      - path: internal/agent/tools/mcp_tools\.go
+        linters: [gosec]
+        text: "G401|G505"
+      # 重试次数、等待次数这类小整数转 int32，不会溢出。
+      - path: internal/(llm/retry|agent/stream_resume)\.go
+        linters: [gosec]
+        text: "G115"
+      # 压缩包里写的“解压后大小”只用来提前拒绝；真正读的时候还有 LimitReader 按上限截住，假的大小绕不过去。
+      - path: internal/docparse/ooxml\.go
+        linters: [gosec]
+        text: "G115"
+      # 资源登记的备份和登记文件本身一样是 0640：服务账号的组要能读（安装脚本这样设计）；凭据不在这里，在 credstore（0600）。
+      # 备份文件名是程序按时间生成的（inventory-时间.json），目录来自配置，不是外部输入（G703 误报）。
+      - path: internal/inventory/editor\.go
+        linters: [gosec]
+        text: "G306|G703"
+
+      # ---- 存量：接入这项检查之前就有的，等第二批处理（改完一处就删掉对应的行）----
+      # 都是低风险：测试代码里准备数据时没检查返回的错误，以及几处失败了也只影响显示的调用。
+      # 新写的文件不在这个名单里，照样要过检查。
+      - path: internal/(access/access|agent/tools/compare_environments|app/server|chat/turns|chat/usage|connector/sshexec/probe|dbsetup/dbsetup|dbswitch/dbswitch|docparse/diagram|docparse/docparse|httpapi/model_handler|httpapi/onboarding_handler|httpapi/trusted_proxy|jobs/jobs|notify/smtp|storage/create_database|storage/storage)_test\.go
+        linters: [errcheck]
+      - path: internal/storage/storagetest/storagetest\.go
+        linters: [errcheck]
+      - path: internal/access/users\.go
+        linters: [errcheck]
+        text: "bcrypt.CompareHashAndPassword"
+      - path: internal/dbswitch/(audit|cli|probe)\.go
+        linters: [errcheck]
+        text: "MarkLogged|c.status|Scan"
+      - path: internal/httpapi/(router|setup_router)\.go
+        linters: [errcheck]
+        text: "SetTrustedProxies"
+      - path: internal/storage/info\.go
+        linters: [errcheck]
+        text: "Scan"
+
+issues:
+  # 一次报全，不截断（默认每种只报 50 条、同一条只报 3 次）。
+  max-issues-per-linter: 0
+  max-same-issues: 0

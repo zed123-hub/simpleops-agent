@@ -98,3 +98,18 @@ func TestParseUnknownTypeAndBadBody(t *testing.T) {
 		t.Error("没有告警的请求应该报错")
 	}
 }
+
+// 常见的最高级写法都算严重；error 和认不出的算警告。
+func TestSeverityWords(t *testing.T) {
+	for want, words := range map[string][]string{
+		SeverityCritical: {"critical", "P0", "p1", "SEV0", "sev1", "Emergency", "emerg", "high", "disaster", " 致命 "},
+		SeverityWarning:  {"", "warning", "error", "average", "P2", "没见过的"},
+		SeverityInfo:     {"info", "notice", "low"},
+	} {
+		for _, w := range words {
+			if got := normalizeSeverity(w); got != want {
+				t.Errorf("%q 应算 %s，得到 %s", w, want, got)
+			}
+		}
+	}
+}

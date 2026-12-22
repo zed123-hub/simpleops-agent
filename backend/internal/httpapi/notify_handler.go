@@ -14,7 +14,8 @@ import (
 
 // 通知渠道和通知规则（设计见 docs/design/22-告警通知渠道.md）。
 //
-// 渠道是全局的（设定 › 通知，管理员）：邮件、飞书、企业微信、钉钉、Slack、Teams、Google Chat、通用 Webhook。
+// 渠道是全局的（设定 › 通知，管理员）：内置的网页提醒，加上邮件、飞书、企业微信、钉钉、Slack、Teams、Google Chat、通用 Webhook。
+// 配好渠道不代表会发：故障按环境的规则发，任务按自己勾选的通知方式发（docs/design/30-任务通知与网页提醒.md）。
 // 地址里带令牌、签名密钥、SMTP 密码都算机密：加密保存，接口只返回打了码的提示，修改时留空表示不改。
 // 规则按环境（资源管理 › 环境卡片 › 通知规则，管理员）：哪些事件发到哪个渠道、邮件发给谁。
 
@@ -34,6 +35,38 @@ func (h *Handlers) listNotifyChannels(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"channels": list, "summary": h.Notify.Summarize(c.Request.Context())})
+}
+
+// getNotifyOptions 返回全局通知选项（现在只有“通知里带不带 SimpleOps 链接”）。GET /api/v1/notify/options
+func (h *Handlers) getNotifyOptions(c *gin.Context) {
+	if !h.notifyReady(c) {
+		return
+	}
+	view, err := h.Notify.OptionsView(c.Request.Context())
+	if err != nil {
+		errorJSON(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, view)
+}
+
+// saveNotifyOptions 保存全局通知选项，下一条通知就按新的发，记操作日志。PUT /api/v1/notify/options
+func (h *Handlers) saveNotifyOptions(c *gin.Context) {
+	var in notify.Options
+	if !h.notifyReady(c) || !bindJSON(c, &in) {
+		return
+	}
+	before := h.Notify.Options(c.Request.Context())
+	view, err := h.Notify.SaveOptions(c.Request.Context(), in, actorOf(c))
+	if err != nil {
+		errorJSON(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	onOff := map[bool]string{true: "带", false: "不带"}
+	h.audit(c, "notify.options.update", "settings", "notify",
+		fmt.Sprintf("通知里%s SimpleOps 页面链接（原来%s）", onOff[in.IncludeLink], onOff[before.IncludeLink]),
+		gin.H{"include_link": in.IncludeLink})
+	c.JSON(http.StatusOK, view)
 }
 
 // createNotifyChannel 新建渠道。POST /api/v1/notify/channels
@@ -106,20 +139,36 @@ func (h *Handlers) switchNotifyChannel(c *gin.Context) {
 	c.JSON(http.StatusOK, ch)
 }
 
-// deleteNotifyChannel 删除渠道，用到它的规则一起删掉。DELETE /api/v1/notify/channels/:id
+// deleteNotifyChannel 删除渠道：用到它的规则一起删掉，勾了它的任务去掉它。内置的网页提醒不能删。
+// DELETE /api/v1/notify/channels/:id
 func (h *Handlers) deleteNotifyChannel(c *gin.Context) {
 	id, ok := idParam(c)
 	if !ok || !h.notifyReady(c) {
 		return
 	}
-	ch, rules, err := h.Notify.DeleteChannel(c.Request.Context(), id)
+	d, err := h.Notify.DeleteChannel(c.Request.Context(), id)
 	if err != nil {
 		notifyError(c, err)
 		return
 	}
 	h.audit(c, "notify.channel.delete", "notify_channel", strconv.Itoa(int(id)),
-		fmt.Sprintf("删除通知渠道「%s」（连带 %d 条通知规则）", ch.Name, rules), gin.H{"name": ch.Name, "kind": ch.Kind, "rules": rules})
-	c.JSON(http.StatusOK, gin.H{"deleted": true, "rules_deleted": rules})
+		fmt.Sprintf("删除通知渠道「%s」（连带 %d 条通知规则，%d 个任务不再发到这里）", d.Channel.Name, d.Rules, d.Tasks),
+		gin.H{"name": d.Channel.Name, "kind": d.Channel.Kind, "rules": d.Rules, "tasks": d.Tasks})
+	c.JSON(http.StatusOK, gin.H{"deleted": true, "rules_deleted": d.Rules, "tasks_changed": d.Tasks})
+}
+
+// listNotifyChoices 列出任务编辑页里能勾的通知方式（只有名字和种类，和通知规则里显示的一样，所有人都能看）。
+// GET /api/v1/notify/choices
+func (h *Handlers) listNotifyChoices(c *gin.Context) {
+	if !h.notifyReady(c) {
+		return
+	}
+	list, err := h.Notify.Choices(c.Request.Context())
+	if err != nil {
+		errorJSON(c, http.StatusInternalServerError, err.Error())
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"channels": list})
 }
 
 // testNotifyChannel 发一条测试消息：表单里还没保存的设置也能测（机密留空时用已保存的）。

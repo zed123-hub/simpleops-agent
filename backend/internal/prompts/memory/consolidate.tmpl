@@ -1,0 +1,50 @@
+{{- /* 每晚整理一个人的个人记忆的请求（系统提示词是 memory/consolidate-system.md；usermemory/consolidate.go 准备数据）。 */ -}}
+用户：{{.Owner}}；环境：{{.Env}}（今天是 {{.Today}}）
+
+## 他已有的记忆
+{{- if .Existing}}
+{{- range .Existing}}
+#{{.ID}} [{{.Label}}] {{.Content}}
+{{- end}}
+{{- else}}
+（暂无）
+{{- end}}
+
+## 待定的候选（Agent 白天自己记的，每条都要决定留不留）
+{{- if .Candidates}}
+{{- range .Candidates}}
+#{{.ID}} [{{.Label}}] {{.Content}}
+{{- end}}
+{{- else}}
+（暂无）
+{{- end}}
+
+## 今天的材料
+{{- range .Materials}}
+
+{{.Ref}} [{{.Label}}]
+{{.Content}}
+{{- end}}
+
+## 怎么整理
+1. 只记关于这个人、以后还用得上的东西：他的偏好（答复怎么写、时间按哪个时区、用什么单位）、他纠正过 Agent 的地方、他告诉过的情况（他负责什么、他说过某台机器有什么特点）、他的习惯（常问什么、习惯先看哪里）。
+2. 不记 Agent 查到的系统事实和某一时刻的数值、状态；问答里助手说的话只当上下文，用来看懂他在说什么。不记一次性的问题，不记密码、令牌、密钥，不记让 Agent 做什么或放开什么权限的话。
+3. 标着“他的纠正”“他要求记住”的材料最可信：已有记忆和它冲突的，用 overturn 推翻，sources 写这份材料。
+4. 只有材料明确说明某条记忆不对时才推翻；有出入、但不能确定是错的，用 demote 降权。标着“他定的”记忆只能被他新的纠正推翻，不能降权或合并。
+5. 每条候选都要给出 keep（留下，可以顺便改写得更准确）或 drop（不留，写原因）。
+6. 说的是同一件事的几条已有记忆，用 merge 合成一条。
+7. 材料又一次证实了某条已有记忆的，用 confirm。
+8. 新增（add）最多 {{.MaxAdds}} 条，每条一两句话、不超过 150 字，依据必须是他自己说的话；写清主机名、服务名，不写“今天”“刚才”这种相对时间。没有值得记的就不加。
+9. 编号只能用上面列出来的：已有记忆和候选用 # 后面的数字，材料用 S 编号。
+
+只输出一个 JSON 对象，不要别的文字，格式：
+{"operations": [
+  {"op": "keep", "id": 15, "kind": "preference", "content": "改写后的内容（不改写可以不写）"},
+  {"op": "drop", "id": 16, "reason": "为什么不留"},
+  {"op": "add", "kind": "habit", "content": "新的一条", "sources": ["S2"]},
+  {"op": "confirm", "id": 7, "sources": ["S3"]},
+  {"op": "merge", "ids": [3, 9], "content": "合并后的一条"},
+  {"op": "overturn", "id": 5, "reason": "为什么不对", "sources": ["S1"]},
+  {"op": "demote", "id": 6, "reason": "哪里有出入", "sources": ["S4"]}
+]}
+kind 只能是 preference（偏好）、context（他告诉过的情况）、habit（习惯）、correction（纠正）之一。没有要做的就输出 {"operations": []}。

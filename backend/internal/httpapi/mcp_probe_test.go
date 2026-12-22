@@ -36,8 +36,8 @@ func TestProbeMCPEndpoint(t *testing.T) {
 		tool := item.(map[string]any)
 		suggested[tool["name"].(string)] = tool["suggested"] == true
 	}
-	if len(tools) != 3 || !suggested["get_alerts"] || suggested["delete_dashboard"] || suggested["failing_query"] {
-		t.Fatalf("应列出全部工具并只建议勾选看名字像只读的：%v", tools)
+	if len(tools) != 3 || !suggested["get_alerts"] || !suggested["failing_query"] || suggested["delete_dashboard"] {
+		t.Fatalf("应列出全部工具，只建议勾选标了只读的（删除看板标了破坏性，不勾）：%v", tools)
 	}
 	if fake.Deleted.Load() != 0 {
 		t.Fatal("试连不应调用任何工具")

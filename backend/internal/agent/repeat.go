@@ -49,8 +49,12 @@ func (g *repeatGuard) observe(name, arguments string) int {
 // canonicalArguments 把参数 JSON 规范化（键排序、去掉空白），这样只是键的顺序、空格不同也算同样的参数。
 // 不是合法的 JSON 时按去掉首尾空白的原文比较。
 func canonicalArguments(arguments string) string {
+	// 用 UseNumber 保留数字原文：按 float64 解析时 9007199254740993 和 9007199254740992 会变成同一个数，
+	// 查询缓存的键就分不开两个不同的参数了。
 	var v any
-	if err := json.Unmarshal([]byte(arguments), &v); err != nil {
+	dec := json.NewDecoder(strings.NewReader(arguments))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil || dec.More() {
 		return strings.TrimSpace(arguments)
 	}
 	out, err := json.Marshal(v) // encoding/json 输出对象时按键排序

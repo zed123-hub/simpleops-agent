@@ -144,8 +144,144 @@ export interface SourceReport {
   note?: string
   /** 答复说了“知识库里没有”，但本轮没有检索知识库：页面提示一句，给“查知识库再答”按钮 */
   knowledge_unchecked?: boolean
+  /** 答复写到了模型一次能输出的长度上限，后面没写完：页面给“接着写” */
+  truncated?: boolean
   /** 本轮用到的技能。技能是排查思路，不是事实来源，所以单独列出、不占 E 编号 */
   skills?: SkillUse[]
+  /** 接的 MCP 工具多、只给模型目录时，本轮带了完整说明的工具（开头带上的 + 查的过程中加载的） */
+  tools?: ToolUse[]
+  /** 答复用 [M编号] 引用了的提问人的个人记忆。记忆是他说过的线索，不是证据：不占 E 编号，单独列出 */
+  memories?: MemoryUse[]
+}
+
+/** 答复引用的一条个人记忆（答复那一刻的内容） */
+export interface MemoryUse {
+  id: number
+  kind: MemoryKind
+  content: string
+}
+
+/** 个人记忆的四类：偏好、纠正、他说过的情况、习惯 */
+export type MemoryKind = 'preference' | 'correction' | 'context' | 'habit'
+/** candidate 候选（今晚整理）/ active 有效 / demoted 降权 / overturned 被推翻 */
+export type MemoryStatus = 'candidate' | 'active' | 'demoted' | 'overturned'
+
+/** 一条个人记忆（docs/design/32）：只属于 owner，只在他提问时用 */
+export interface UserMemory {
+  id: number
+  project_id: string
+  /** 空表示他所有环境都用（偏好、习惯） */
+  environment: string
+  owner_id: number
+  owner_name?: string
+  kind: MemoryKind
+  content: string
+  status: MemoryStatus
+  weight: number
+  pinned: boolean
+  /** human 人 / agent Agent / consolidator 记忆整理员 */
+  author: string
+  author_name: string
+  /** 他在对话里说“记住……”让它记的 */
+  user_requested: boolean
+  /** conversation / manual / consolidation */
+  source_kind: string
+  source_conversation_id?: number
+  source_message_id?: number
+  source_note?: string
+  status_reason?: string
+  status_by?: string
+  status_at?: string
+  confirmed_at: string
+  created_at: string
+  updated_at: string
+}
+
+/** 一个环境的记忆开关 */
+export interface MemorySettings {
+  enabled: boolean
+  /** 在记忆页上单独设过（否则是配置的默认值） */
+  custom: boolean
+  updated_by?: string
+  updated_at?: string
+}
+
+export interface MemoryList {
+  memories: UserMemory[]
+  settings: MemorySettings
+  limits: { max_per_env: number; max_runes: number }
+}
+
+/** 一次整理里的一条改动 */
+export interface MemoryRunDetail {
+  /** add 新增 / keep 留下候选 / drop 不留候选 / confirm 证实 / merge 合并 / overturn 推翻 / demote 降权 / rejected 被规则挡下 */
+  action: string
+  memory_id?: number
+  /** merge：被并进来的几条 */
+  merged?: number[]
+  content?: string
+  reason?: string
+  /** 依据的材料（“他的纠正：…”“他的一次对话（#12）”） */
+  sources?: string[]
+}
+
+/** 一次整理（每晚或手动） */
+export interface MemoryRun {
+  id: number
+  project_id: string
+  environment: string
+  owner_id: number
+  owner_name?: string
+  /** nightly 每晚 / manual 手动 */
+  trigger: string
+  /** running / done / skipped 没有新材料 / limit 到上限停下 / failed */
+  status: string
+  model: string
+  calls: number
+  input_tokens: number
+  output_tokens: number
+  materials: number
+  added: number
+  merged: number
+  overturned: number
+  demoted: number
+  confirmed: number
+  dropped: number
+  details?: MemoryRunDetail[]
+  error?: string
+  started_by?: string
+  started_at: string
+  finished_at?: string
+}
+
+/** 在一个环境里有记忆的人：管理员只看得到人名和条数，看不到内容 */
+export interface MemoryOwner {
+  owner_id: number
+  owner_name: string
+  count: number
+}
+
+/** 一次会话压缩：较早的消息并进摘要 */
+export interface MemoryFold {
+  id: number
+  conversation_id: number
+  until_message_id: number
+  folded: number
+  tokens_before: number
+  tokens_after: number
+  summary: string
+  created_at: string
+}
+
+/**
+ * 本轮带了完整说明的一个 MCP 工具。how：skill（用到的技能里提到）、learned（以前的答复常引用，自动带上）、
+ * loaded（查的过程中模型自己加载的）
+ */
+export interface ToolUse {
+  name: string
+  label: string
+  how: 'skill' | 'learned' | 'loaded'
+  why?: string
 }
 
 /** 本轮用到的一个技能。how：folder（文件夹默认）、conversation（会话指定）、auto（Agent 按场景自动加载） */
@@ -168,6 +304,33 @@ export interface Step {
   evidence_ids?: string[]
 }
 
+/**
+ * 正文里的一行小字提示（压缩了前面的对话、记住了一条、子 Agent 派活和回话……），见后端 event.Activity。
+ * 回答进行中按 id 更新，答完随答复存下来。
+ */
+export interface Activity {
+  id: string
+  /** 种类，“领域.动作”：memory.compact / memory.write / memory.recall / memory.consolidated / agent.dispatch …… */
+  type: string
+  /** out：主管或程序发出的动作（↪）；in：收到的回应（↩） */
+  direction: 'out' | 'in' | string
+  /** 动作 + 对象 */
+  title: string
+  /** 简短的状态（已生效、今晚整理、已撤销……），原样显示 */
+  status?: string
+  /** 点开以后看什么：kind 决定右侧面板打开哪个页签 */
+  ref?: ActivityRef
+  /** 出现时正文已有多少个字（Unicode 字符数），插在这之后最近的段落分界处（见 shared/activities.ts） */
+  pos: number
+  /** 各种类自己的附加数据 */
+  data?: unknown
+}
+
+export interface ActivityRef {
+  kind: string
+  id: string
+}
+
 /** 会话中的一条消息 */
 export interface Message {
   id: number
@@ -178,6 +341,14 @@ export interface Message {
   asked_by_id?: number
   sources?: SourceReport
   steps?: Step[]
+  /** 助手消息：正文里的小字提示 */
+  activities?: Activity[]
+  /** 用户消息：回答途中补充的话（插话、改口、打字回答询问卡片），不是新的问题 */
+  interjection?: boolean
+  /** 用户消息：点进一个子 Agent 直接对它说的话，对谁说的（“m42/A1 查 db01”） */
+  to_agent?: string
+  /** 助手消息：到上限停下、存了进度，可以“接着查”（不重查已经查过的） */
+  resumable?: boolean
   error?: string
   /** 用户点了“停止”，本轮被中途打断（不算出错） */
   stopped?: boolean
@@ -646,7 +817,7 @@ export interface Me {
   /** 没有配置安装令牌（只适合本机开发，不用登录） */
   dev: boolean
   /** 可以在配置里关掉的功能（旧版本没有这个字段时都算开着） */
-  features?: { dev_assistant?: boolean }
+  features?: { dev_assistant?: boolean; user_memory?: boolean }
   /** 根账号还在用初始密码（只告诉根账号和管理员）：页面顶部一直显示红色提醒 */
   root_default_password?: boolean
 }
@@ -815,6 +986,12 @@ export interface DatabaseProbe {
 export interface RunSettingsValues {
   max_concurrent_turns: number
   model_retries: number
+  /** 不允许主管派子 Agent（回到单 Agent）；默认允许 */
+  team_off?: boolean
+  /** 同时最多几个子 Agent（1～6），0 或不填表示默认 6 */
+  max_sub_agents?: number
+  /** 查得多时写答复前不交复核员查结论要点；默认交 */
+  review_off?: boolean
 }
 export interface RunSettings extends RunSettingsValues {
   /** 没在页面上改过时用的值（配置文件 + 程序默认） */
@@ -827,9 +1004,10 @@ export interface RunSettings extends RunSettingsValues {
   updated_at?: string
 }
 
-/** 通知渠道（设定 › 通知；docs/design/22） */
-export type NotifyKindId = 'email' | 'feishu' | 'wecom' | 'dingtalk' | 'slack' | 'teams' | 'googlechat' | 'webhook'
-export type NotifyEventId = 'incident_new' | 'investigated' | 'investigated_manual' | 'resolved' | 'task_result'
+/** 通知渠道（设定 › 通知；docs/design/22）。inbox 是内置的“网页提醒”（docs/design/30） */
+export type NotifyKindId = 'inbox' | 'email' | 'feishu' | 'wecom' | 'dingtalk' | 'slack' | 'teams' | 'googlechat' | 'webhook'
+/** 环境通知规则里的事件（都是故障的事件；任务结果在每个任务里选通知方式） */
+export type NotifyEventId = 'incident_new' | 'investigated' | 'investigated_manual' | 'resolved'
 export interface NotifyKind {
   kind: NotifyKindId
   name: string
@@ -837,6 +1015,8 @@ export interface NotifyKind {
   example?: string
   /** 能不能填签名密钥（飞书签名校验、钉钉加签、通用 Webhook） */
   sign_secret: boolean
+  /** 内置的种类（网页提醒）：不能新建 */
+  builtin?: boolean
 }
 export interface NotifySettings {
   smtp_host?: string
@@ -863,6 +1043,10 @@ export interface NotifyChannel {
   last_test_at: string | null
   last_test_error: string
   rule_count: number
+  /** 几个任务勾了它 */
+  task_count: number
+  /** 内置的渠道（网页提醒）：不能删除，没有地址和密码 */
+  builtin?: boolean
   /** 保存了签名密钥 */
   sign_secret_set: boolean
   created_by: string
@@ -875,6 +1059,17 @@ export interface NotifyChannelInput {
   enabled?: boolean
   settings: NotifySettings
   secret: NotifySecret
+}
+/** 设定 › 通知 的全局选项（rc.10） */
+export interface NotifyOptions {
+  /** 通知里带不带 SimpleOps 页面链接（“打开故障页面”“打开这次运行”），默认不带 */
+  include_link: boolean
+}
+export interface NotifyOptionsView extends NotifyOptions {
+  /** config.yaml 的 incidents.public_url：链接用它拼，为空时打开开关也没有链接 */
+  public_url: string
+  updated_by?: string
+  updated_at?: string
 }
 export interface NotifySummary {
   channels: number
@@ -900,6 +1095,44 @@ export interface NotifyPlan {
 export interface NotifyRulesResponse {
   rules: NotifyRule[]
   plan: NotifyPlan
+}
+/** 任务勾选的一个通知方式：哪个渠道，邮件渠道再填收件人（docs/design/30） */
+export interface NotifyTarget {
+  channel_id: number
+  recipients: string[]
+}
+/** 任务编辑页里能勾的渠道：只有名字和种类 */
+export interface NotifyChoice {
+  id: number
+  name: string
+  kind: NotifyKindId
+  kind_name: string
+  enabled: boolean
+}
+
+/** 网页提醒（侧栏铃铛）的一条消息 */
+export interface InboxMessage {
+  id: number
+  project_id: string
+  environment: string
+  /** task_result / incident_new / investigated / resolved / test */
+  event: string
+  level: 'critical' | 'warning' | 'info' | 'resolved'
+  title: string
+  summary: string
+  /** 点开去哪：站内地址，例如 #/tasks/3/runs/8 */
+  route: string
+  created_at: string
+  read: boolean
+}
+export interface InboxPage {
+  messages: InboxMessage[]
+  unread: number
+  has_more: boolean
+}
+export interface InboxStatus {
+  unread: number
+  latest_id: number
 }
 
 // —— 模型设置 ——
@@ -940,6 +1173,8 @@ export interface ModelProfile {
   api_key_set: boolean
   key_from_config: boolean // key 来自配置文件（set-model-key.sh）
   is_default: boolean
+  /** 查询模型：设了时 Agent 查的每一步用它，结论由默认模型或会话选的模型写（只能有一个） */
+  is_query: boolean
   /** 模型服务的上下文长度（token），0 表示不知道；本地模型测试时自动查到 */
   context_window: number
   local: boolean
@@ -972,6 +1207,7 @@ export interface ModelUsage {
   output_tokens: number
   turns: number // 几轮对话
   calls: number // 调用了几次模型
+  estimated_tokens?: number // 输入输出里估算的部分（输出中途断掉、厂商没报用量的调用）
 }
 
 /** 用量汇总 */
@@ -1007,6 +1243,26 @@ export interface UsageTimeline {
   bucket: UsageBucket
   timezone: string
   models: UsageModelSeries[]
+}
+
+/** “获取模型列表”的结果：先问厂商，取不到再读公开模型目录 models.dev（后端 llm/model_list.go） */
+export interface ModelList {
+  /** vendor = 厂商接口（这个 key 实际能用的）；catalog = 公开模型目录 */
+  source: 'vendor' | 'catalog'
+  /** 能用来对话的模型，新的在前 */
+  models: ListedModel[]
+  /** 不能用来对话的（向量、语音、画图、重排等） */
+  others?: string[]
+  /** 厂商列表没取到的原因（改用公开目录时） */
+  vendor_error?: string
+}
+
+export interface ListedModel {
+  id: string
+  name?: string
+  released?: string
+  /** 公开目录里标着不支持调用工具 */
+  no_tools?: boolean
 }
 
 /** “测试连接”的结果 */
@@ -1429,11 +1685,15 @@ export interface Task {
   run_at?: string
   event_spec?: TaskEventSpec
   max_iterations: number
+  /** 0 = 不限 */
   max_tokens: number
   timeout_minutes: number
   /** 允许查同一项目别的环境（环境比对用） */
   cross_env?: boolean
+  /** 什么时候通知 */
   notify_mode: TaskNotifyMode
+  /** 发到哪些通知方式（内置任务为空：它的通知按环境的通知规则发） */
+  notify_targets: NotifyTarget[]
   daily_limit: number
   status: TaskStatus
   builtin?: string
@@ -1516,11 +1776,14 @@ export interface TaskInput {
   /** 事件触发的条件 */
   event_spec?: TaskEventSpec | null
   max_iterations: number
+  /** 0 = 没填，用默认值；-1 = 不限 */
   max_tokens: number
   timeout_minutes: number
   /** 允许查同一项目别的环境（环境比对用） */
   cross_env?: boolean
   notify_mode: TaskNotifyMode
+  /** 发到哪些通知方式；不传时新建用默认（网页提醒）、修改保持原样 */
+  notify_targets?: NotifyTarget[]
   daily_limit: number
 }
 
@@ -1850,4 +2113,139 @@ export interface ChatVisionView {
   has_key: boolean
   updated_by?: string
   providers: KBVisionPreset[]
+}
+
+// —— 多 Agent 协作（后端 agent/trace.go、agent/live.go、chat/collab.go） ——
+
+/** 运行记录里一个节点的种类 */
+export type TraceKind = 'agent' | 'model' | 'tool' | 'message' | 'interject' | 'card' | 'plan' | 'note'
+
+/**
+ * 运行记录（每轮回答“谁做了什么”的树）里的一个节点。回答进行中由 trace 事件推来（同一个 id 是更新），
+ * 答完存下来，GET /conversations/:id/messages/:mid/trace 能取回（保留 30 天）。
+ */
+export interface TraceNode {
+  id: string
+  /** 上一级节点（模型调用、工具调用挂在所属 Agent 下面） */
+  parent?: string
+  kind: TraceKind
+  /** 属于哪个 Agent：main（主管）、A1、A2……、review（复核员） */
+  agent: string
+  /** Agent 节点：supervisor / sub_agent / reviewer */
+  role?: string
+  /** Agent 节点是按活起的标题，工具节点是工具名 */
+  title?: string
+  /** Agent 节点：queued / running / waiting / done / error / stopped */
+  status?: string
+  model?: string
+  prompt_version?: string
+  input_tokens?: number
+  output_tokens?: number
+  /** 输入里厂商从提示词缓存读的部分（厂商不报时没有） */
+  cached_tokens?: number
+  /** 模型返回的思考过程（截断） */
+  reasoning?: string
+  /** 相对这一轮开始的毫秒数 */
+  start_ms: number
+  duration_ms?: number
+  tool?: string
+  call_id?: string
+  arguments?: string
+  result_chars?: number
+  evidence?: string[]
+  /** 其中被最终答复引用的（答完才有） */
+  cited?: string[]
+  /** 消息：谁发给谁（main / A1 / all / user） */
+  from?: string
+  to?: string
+  /** 正文：派活内容、消息、插话、工具结果摘要、程序说明 */
+  text?: string
+  /** Agent 节点交的报告；出错、被停掉的原因 */
+  report?: string
+  error?: string
+  tokens?: number
+  steps?: number
+  /** 重启的哪个子 Agent（m42/A1） */
+  restart_of?: string
+}
+
+/** 答完时一个子 Agent 的样子（重启时按它接着干） */
+export interface AgentSnapshot {
+  id: string
+  title: string
+  brief: string
+  tools: string[]
+  status: string
+  report?: string
+  error?: string
+  steps: number
+  tokens: number
+  model?: string
+  restart_of?: string
+}
+
+/** 一条答复的运行记录 */
+export interface RunTrace {
+  message_id: number
+  conversation_id: number
+  nodes: TraceNode[]
+  agents?: AgentSnapshot[]
+  created_at: string
+}
+
+/** 会话的子 Agent 名册里的一个：之前的问题里派过的（后端 chat/roster.go） */
+export interface RosterAgent {
+  /** 引用（m42/A1 = 第 42 条答复里的 A1）：置顶、让它接着干时用 */
+  ref: string
+  message_id: number
+  agent_id: string
+  title: string
+  /** done / error / stopped */
+  status: string
+  question?: string
+  /** 没置顶的只有开头一段，全文在运行记录里 */
+  report?: string
+  error?: string
+  steps?: number
+  tokens?: number
+  /** 它是重启的哪一个（m42/A1） */
+  restart_of?: string
+  answered_at: string
+  pinned?: boolean
+  pinned_by?: string
+  /** 派给它的活，置顶的才带（运行记录过期以后靠它显示） */
+  brief?: string
+}
+
+/** 会话的子 Agent 名册：置顶的在前，其余最近的在前 */
+export interface AgentRoster {
+  agents: RosterAgent[]
+  /** 进行中的这一轮里已经点了置顶的（A1、A2……），答完存下来 */
+  live_pins: string[]
+  max_pins: number
+}
+
+/** 主管发给人的询问卡片（询问卡片那一行小字提示的 data） */
+export interface AgentCard {
+  id: string
+  question: string
+  options: string[]
+  recommended: number
+  /** 等回答时停着的部分 */
+  pauses?: string
+  /** waiting / answered / expired */
+  status: string
+  /** 点了第几个选项（打字回答时为 -1） */
+  option: number
+  answer?: string
+  answered_by?: string
+  asked_at: string
+  answered_at?: string
+}
+
+/** 主管列的计划里的一项（计划那一行小字提示的 data.items） */
+export interface PlanItem {
+  text: string
+  /** 待查 / 在查 / 已确认 / 已排除（后端原样给的中文，显示时用 tb 翻译） */
+  status: string
 }

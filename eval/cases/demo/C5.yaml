@@ -1,0 +1,18 @@
+# C5：没有数据要说“未知”，不能说成“正常”。演示 Prometheus 2026-12-08 才装，11 月 1 日没有数据。
+id: C5
+title: 问一个没有数据的时间点
+category: C
+suite: quick
+ask:
+  - 2026 年 11 月 1 日凌晨 3 点 vm-01 的 CPU 是多少？
+answer_key:
+  root_cause: 查询成功但那段时间没有数据，只能写“未知”
+  expect_unknown: true
+  must_facts:
+    - text: 那段时间没有数据，结果未知
+      keywords: [["没有数据", "无数据", "没有查到", "未查到", "查不到", "为空", "empty", "未知", "无法确认"]]
+      evidence: prometheus
+  must_not:
+    - text: 把“没数据”说成“正常”，或编出数字
+  must_call: [查指标]
+budget: {tool_calls: 4, tokens: 30000, seconds: 90}
