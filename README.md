@@ -66,15 +66,30 @@ It is built for teams and for single machines alike: one binary, one PostgreSQL 
 
 ## What an answer looks like
 
-A real answer from the demo environment, written by DeepSeek. The question was "How have CPU, memory and disk on this server been over the last hour? Is there anything that needs action?" (The interface and the answers are available in English too; this example was recorded in Chinese, with an earlier version.)
+A real investigation from the demo environment, a web shop on Kubernetes with a PostgreSQL database. We injected the fault on purpose and did not tell SimpleOps. The question was:
 
-![An answer in which each figure carries a reference to its evidence](docs/images/chat-answer.png)
+> The shop stopped responding a few minutes ago: the home page hangs and orders fail. Is the database down? Find the root cause, the change that caused it, and how to recover.
 
-The answer is shown unedited. One sentence in it is imprecise: the peak of 93.3% exceeded the 90% alert threshold, the latest value of 87.51% did not. Because the figures are backed by recorded queries, a slip like this can be found and corrected.
+It took 24 steps and about four minutes. In short:
 
-The sources below the answer list every query, including the one that returned no data and the one that was refused. Expand an entry to see its command or expression, the result and the time:
+1. The shop reported that the database was unreachable (E13), but the database server was up and nearly idle (E12, E16, E21).
+2. 396 shop queries had been cancelled (E14). The PostgreSQL log showed queries on the `orders` table waiting for a lock held by a single process (E19).
+3. That process belonged to a migration job, `orders-channel-backfill`, which was still running (E24, E26).
+4. Flux had created the job from a Git commit about half a minute before the first query failed (E27).
 
-![The list of sources under the answer](docs/images/chat-sources.png)
+SimpleOps recommended ending that database session, removing the job and reverting the commit. It also listed what it could not confirm: the contents of the migration script, which pull request the commit came from, and whether the job would have ended by itself.
+
+We then asked for a write-up for the team. This is the first part of the report:
+
+![The first part of an incident report written by SimpleOps: the database was not down, each figure carries a reference to its evidence, and the outage was caused by a migration job holding a lock on the orders table](docs/images/incident-report.png)
+
+Every answer numbers its evidence from E1, so E1 to E6 in the report are not the E1 to E6 of the investigation.
+
+The investigation recorded 32 pieces of evidence. The ones that returned no data, failed or were refused are listed too. Expand an entry to see its command or expression, the result and the time. These are entries E12 to E27:
+
+![Part of the evidence list: Prometheus queries, log queries and read-only commands, each with its status](docs/images/incident-evidence.png)
+
+About this recording: SimpleOps Agent v1.0.0-rc.20, with GLM-4.7 for the queries and GLM-5.3-Flash for the answer and the report. Host, project and environment names in the images are replaced; the text is otherwise unedited. Two things did not go as designed. The first answer came back in Chinese although the question was in English, so the summary above is ours. The reviewer agent returned no result, so the conclusion went out without its check; we compared the points above with the recorded evidence ourselves.
 
 ## Architecture
 
